@@ -3,8 +3,6 @@ from __future__ import annotations
 import atexit
 import builtins as _builtins
 import concurrent.futures as _futures
-import hashlib
-import json
 import os
 import queue
 import sys
@@ -16,56 +14,63 @@ from . import browser_identity as _bid
 from . import profile_lock as _profile_lock
 
 # ---------------------------------------------------------------------------
-# MangaFire `vrf` request signer.
+# MangaFire API reader.
 #
-# What this module owns: minting the `vrf=` query parameter that mangafire.to
-# requires on every `/api/*` call since 2026-08. Without it the API answers
-# `403 {"message":"Missing token."}`; with a token that doesn't match the
-# request's params, `403 {"message":"Invalid token."}`.
+# What this module owns: every read of mangafire.to's `/api/v2/*` JSON API.
+# Since the 2026-12-03 redeploy a read needs THREE things only the site's own
+# code can do: sign the request (`vrf=` query token), send it from a client
+# Cloudflare has cleared, and DECRYPT the response (success bodies are
+# `application/octet-stream` + `x-enc: 1` ciphertext; error bodies stay plain
+# JSON). So the read itself happens inside a live mangafire.to page and Python
+# only ever sees decoded JSON.
 #
-# Who reads from it: sites/mangafire.py only (grep `sign_api_query`). Nothing
-# else should need a vrf.
+# Who reads from it: sites/mangafire.py only (grep `api_get_many`).
 #
-# Depends on: patchright (preferred) or playwright, lazily imported. A run that
+# Depends on: patchright (preferred) or playwright, lazily imported, or an
+# embedder backend (Android WebView, sites/browser_backend.py). A run that
 # never touches mangafire never launches a browser — the worker thread and the
-# Chromium process are both created on first sign, not at import.
+# Chromium process are both created on first read, not at import.
 #
 # ---------------------------------------------------------------------------
-# WHY A BROWSER, when the rest of the handler is a plain JSON client
+# HOW: rebuild the site's API client from its own exports
 #
-# The token is NOT a hash we could reimplement. It is a stream cipher over the
-# request path + serialized query (ciphertext length == plaintext length,
-# exactly), and the implementing code ships as a *virtualized bytecode* blob:
-# a custom binary deserializer, seed-derived 512-entry opcode permutation
-# tables, a VM dispatch loop, plus DisableDevtool anti-analysis. The opcode
-# tables re-seed per build, so a transcription would break on every deploy.
+# The site's entry chunk (`main-*.js`) imports three things from a library
+# chunk (currently named `polyfill-*.js`, a decoy name) and wires them up:
+#     ue = axios.create({baseURL:`/api/v2`, ...})
+#     ue.interceptors.request.use(e => signer(e, e => ue.getUri(e)))
+#     ue.interceptors.response.use(e => (buildCheck(e), decoder(e)))
+# _BOOTSTRAP_JS imports the library chunks again (same URLs) and finds the
+# three by BEHAVIOUR, never by export name or file name (both are build
+# artifacts that rotate): axios = an export with `.create`; signer = a 2-arg
+# export whose result `.url` carries `vrf=`; decoder = a 1-arg export that
+# turns a real encrypted probe response into an object. It then reads with
+# `fetch(signedUrl)` + decoder. The site's `buildCheck` is deliberately not
+# called: on a build mismatch it drives the site's own "new version" UI.
 #
-# So we don't reimplement it — we call it. The signer is an ordinary ES module
-# that the site loads, and its export installs an axios REQUEST INTERCEPTOR.
-# Handing that export a fake axios instance hands us the interceptor, and
-# calling the interceptor with a config yields `config.params.vrf`. Verified
-# byte-for-byte against tokens the real site emitted.
+# The signer and cipher are VM-obfuscated bytecode re-seeded per build;
+# reversing them was tried and abandoned 2026-08-02 (memory
+# mangafire-vrf-returned). We call them, we don't reimplement them.
 #
-# WHAT MAKES THIS CHEAP (and why this is not the comix DOM-scrape pattern):
-#   * Signing is an in-page function call, NOT a page load. One browser boot
-#     per process, then every subsequent sign is a single page.evaluate; a
-#     whole chapter list's worth signs in one round-trip via sign_api_queries.
-#   * Tokens are session-independent — a token minted here replays fine from a
-#     cold, cookieless curl_cffi session. So ONLY the signing needs a browser;
-#     all real fetching (and every image download) stays on the fast path.
-#   * Tokens carry no timestamp or nonce (the length equality above leaves no
-#     room for one), so they never expire and are safely cacheable on disk.
-# That is why mangafire keeps EXPENSIVE_PROBE=False and stays a normal search
-# participant, instead of paying comix's ~30-90s per-series browser cost.
+# NEVER import the ENTRY chunk (`<script type="module" src>`). On desktop,
+# Patchright's evaluate runs in an ISOLATED world with its own module map, so
+# importing the entry re-runs the whole app against the shared DOM — measured
+# 2026-12-03: the page body went from ~160 KB to 141 bytes. Library chunks are
+# side-effect free to re-run, which is why the isolated world is otherwise the
+# ideal place for this (the site's scripts can't see anything we create).
+# On Android the same JS runs in the main world, where re-importing a loaded
+# URL returns the existing instance.
 #
-# THE SECOND THING THIS BROWSER NOW DOES: get past Cloudflare, and then serve
-# the API reads too. mangafire.to went behind a Managed Challenge sitewide
-# (including /api/*) around 2026-08-16, and no headless client can pass it, so
-# the browser is the only client that can read this site at all while the
-# challenge is up. `fetch_api` does that read same-origin from the cleared page
-# — see its docstring for why the alternative (transplanting cf_clearance into
-# cloudscraper) is the thing comix already proved does not work. When Cloudflare
-# is off, sites/mangafire.py never calls it and the fast path is unchanged.
+# Tokens are NOT cacheable any more: `1zh.<base36(client Date.now()/600 s)>.<16>`,
+# valid for ~10-20 min and timed by the DEVICE clock. Signing and fetching
+# happen in the same evaluate, milliseconds apart, so expiry never matters —
+# unless the device clock is >~10 min off, which _SignerSession.get_many
+# reports by name instead of retrying (user decision 2026-12-03: report the
+# clock, never patch the page's clock).
+#
+# THE OTHER JOB OF THIS BROWSER: get past Cloudflare. mangafire.to sits behind
+# a Managed Challenge sitewide (since ~2026-08-16) that no headless client
+# passes; see _ensure_cleared. Images live on a separate, unchallenged CDN and
+# stay on the inherited curl_cffi fast path in sites/base.py.
 #
 # Cross-file: the daemon-thread + queue bridge below mirrors
 # sites/comix.py:_ComixBrowserBridge (grep `_comix_worker_loop`) — Patchright's
@@ -73,7 +78,6 @@ from . import profile_lock as _profile_lock
 # that thread own an asyncio loop, which probe-pool and image-prefetch threads
 # satisfy for neither. Keep the two structurally similar.
 # ---------------------------------------------------------------------------
-
 
 def _stderr_print(*args, **kwargs):
     """Same stdout-protection rule as sites/mangafire.py: diagnostics must not
@@ -88,7 +92,9 @@ print = _stderr_print  # noqa: A001 — intentional shadow of builtins.print
 _BASE_URL = "https://mangafire.to"
 
 # Wall-clock cap on one bridge call. Bootstrap (browser launch + page load +
-# module probe) is the slow one; steady-state signing is milliseconds.
+# module scan) is the slow one; a steady-state read is ~100-200 ms. Reads go
+# through api_get_many, which adds a per-item allowance (grep
+# _PER_ITEM_TIMEOUT_S); this default covers the other bridge calls.
 _SIGN_TIMEOUT_S = 90.0
 _BOOTSTRAP_TIMEOUT_S = 120.0
 
@@ -180,9 +186,9 @@ _PROFILE_WAIT_DEFAULT_S = 25.0
 #
 # The wait above cannot help the case that actually happens: a DOWNLOAD holds the
 # profile for its whole run (minutes), so a search or an update check behind it
-# used to wait 25s and then fail. Signing does not need the shared profile's
-# saved session — tokens are session-independent (see the module header) — so a
-# loser now launches on a private, throwaway profile instead (grep
+# used to wait 25s and then fail. Reading does not need the shared profile's
+# saved session beyond its Cloudflare clearance — tokens are minted fresh per
+# read in whatever page we have (see the module header) — so a loser now launches on a private, throwaway profile instead (grep
 # _acquire_ephemeral). Measured 2026-10-17: a full search on a brand-new profile
 # cleared Cloudflare on its own and returned the right hits, ~1.5s slower than on
 # the shared profile.
@@ -267,8 +273,8 @@ def _channel_unsupported(exc: BaseException) -> bool:
 _INTERACTIVE_VIEWPORT = {"width": 1280, "height": 720}
 
 
-# Why the signer is unusable, if it is. Written by the worker thread when it
-# reaches a sticky verdict, read by sign_api_query on the caller thread so the
+# Why the reader is unusable, if it is. Written by the worker thread when it
+# reaches a sticky verdict, read by _SignerSession._unavailable_message so the
 # raised error names the actual cause (missing browser binary, disabled by env,
 # …) instead of a generic "unavailable". Plain str assignment — no lock needed.
 _LAST_UNAVAILABLE_REASON: Optional[str] = None
@@ -282,29 +288,120 @@ _PROFILE_CONTENDED = False
 
 
 class MangaFireSigningError(RuntimeError):
-    """Raised when a vrf could not be produced. Callers in sites/mangafire.py
-    let this propagate on download paths (a chapter that can't be signed must
+    """The API cannot be read at all right now: no browser, a Cloudflare wall,
+    the site's signer/decoder not found, or a token the server keeps rejecting
+    (including because the device clock is off). Callers in sites/mangafire.py
+    let this propagate on download paths (a chapter that can't be read must
     fail loudly, not return an empty page list) and swallow it in search()."""
 
 
+class MangaFireReadError(RuntimeError):
+    """One read failed in a way a later retry may fix: rate limited (429),
+    server error (5xx), no HTTP answer, an undecodable body, or the bridge
+    timed out. Download paths let it propagate so the chapter watchdog retries
+    the chapter; a chapter LIST must never be returned short because of it.
+    ``status`` is the HTTP status, 0 when there was none."""
+
+    def __init__(self, message: str, *, status: int = 0) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+# Above this device-clock offset a token rejection is blamed on the clock and
+# not retried. Tokens are bucketed by the DEVICE clock in 10-minute steps and
+# the server also takes the previous bucket, so real breakage starts around
+# 10 min; 60 s only decides how a rejection is WORDED, so it errs towards
+# naming the clock. User decision 2026-12-03: report it, never patch the
+# page's clock.
+_CLOCK_SKEW_LIMIT_S = 60
+
+
+def _is_token_rejection(result: Dict[str, Any]) -> bool:
+    """A 403 whose JSON names a token problem. The v2 API says
+    `{"message":"Invalid token.","code":"invalid_token"}`; match the code when
+    there is one, the message otherwise (`Missing token.` has been seen without
+    a code). Kept narrow so a Cloudflare 403 page is never read as one."""
+    if int(result.get("status") or 0) != 403:
+        return False
+    code = str(result.get("code") or "").lower()
+    if code:
+        return "token" in code
+    return "token" in str(result.get("message") or "").lower()
+
+
+def _is_cloudflare_block(result: Dict[str, Any]) -> bool:
+    """A 403 that is not the API's own JSON: Cloudflare's block or challenge
+    page, i.e. the clearance this page held has lapsed. Retryable after a
+    fresh navigation (see get_many), unlike a token rejection."""
+    return int(result.get("status") or 0) == 403 and not isinstance(result.get("data"), dict)
+
+
+def _clock_message(offset_s: float) -> str:
+    direction = "behind" if offset_s > 0 else "ahead of"
+    return (
+        f"MangaFire rejected the API token because this device's clock is "
+        f"{abs(int(offset_s))}s {direction} the site's. MangaFire's tokens are "
+        f"timed by the device clock; set the clock automatically and retry"
+    )
+
+
+def _describe_bootstrap(info: Dict[str, Any]) -> str:
+    """One line naming each part the in-page scan found — the triage step from
+    memory diagnosing-site-changes: a missing chunk list means the page was not
+    ready; chunks but no signer means the export changed shape; a signer but a
+    failed probe means tokens or the clock."""
+    yn = lambda v: "yes" if v else "no"  # noqa: E731
+    parts = [
+        f"chunks {info.get('chunks', 0)} (entry skipped {info.get('entries', 0)})",
+        f"axios {yn(info.get('axios'))}",
+        f"signer {info.get('signer') or 'no'}",
+        f"decoder {yn(info.get('decoder') or info.get('plain'))}",
+    ]
+    if info.get("probeStatus") or info.get("probeCode"):
+        parts.append(f"probe {info.get('probeStatus') or '-'} {info.get('probeCode') or ''}".rstrip())
+    offset = info.get("offsetS")
+    if isinstance(offset, (int, float)):
+        parts.append(f"clock offset {int(offset)}s")
+    msg = "site reader not found: " + "; ".join(parts) + f" [{info.get('page', '')}]"
+    if (
+        isinstance(offset, (int, float))
+        and abs(offset) > _CLOCK_SKEW_LIMIT_S
+        and "token" in str(info.get("probeCode") or "")
+    ):
+        msg = _clock_message(offset) + f" ({msg})"
+    return msg
+
+
+def _discard_legacy_token_cache() -> None:
+    """Delete the pre-2026-12-03 `vrf-cache.json` token cache. Tokens now
+    expire in minutes, so every entry in it is a guaranteed 403; nothing reads
+    it any more. Best effort and idempotent."""
+    try:
+        os.remove(os.path.join(_profile_dir(), "vrf-cache.json"))
+    except OSError:
+        pass
+
+
 # ---------------------------------------------------------------------------
-# The in-page bootstrap.
+# The in-page bootstrap. See the module header for the mechanism; this block
+# is the contract with _SignerSession._bootstrap.
 #
-# Deliberately discovers the signer BEHAVIOURALLY rather than by filename. The
-# chunk currently ships as `polyfill-<hash>.js` — which is a decoy name, it is
-# not a polyfill — and both the hash and the name are build artifacts we must
-# not hardcode. So: collect every module URL the page loaded, import each, and
-# for every exported function ask "does handing you a fake axios instance get
-# me an interceptor that produces a vrf?". First one that does, wins.
+# Returns a plain object (never throws for "not found" — the Python side words
+# the failure): {ok, base, signer, chunks, entries, axios, decoder, plain,
+# probeStatus, probeCode, offsetS, build, page}. `offsetS` is server Date minus
+# device clock, from the probe response, so a token rejection can be blamed on
+# the clock by name. Installs window.__aioMfGetMany on success.
 #
-# Returns the serialized query too, not just the token: the cipher covers the
-# serialized query string, so echoing back exactly what the signer serialized
-# removes any chance of a Python/JS urlencode mismatch (`[` -> %5B, space -> +)
-# desyncing us from what the server will decrypt and compare against.
+# Per-call timeouts on every export we call: a candidate that is not the
+# signer may return a promise that never settles, and an evaluate that hangs
+# costs the caller its whole bridge timeout.
 # ---------------------------------------------------------------------------
 _BOOTSTRAP_JS = r"""
 () => {
-  window.__aioMfSignReady = (async () => {
+  window.__aioMfReady = (async () => {
+    const entrySrcs = () => new Set(
+      [...document.querySelectorAll('script[type="module"][src]')].map((el) => el.src)
+    );
     const collect = () => {
       const seen = new Set();
       const out = [];
@@ -323,25 +420,16 @@ _BOOTSTRAP_JS = r"""
       return out;
     };
 
-    // WAIT for the chunk list instead of reading it once.
-    //
-    // The scan legitimately runs against a document that is still PARSING:
-    // measured 2026-08-20 on a cold profile, the moment Cloudflare's challenge
-    // clears it replaces the document and `_ensure_cleared` returns while
-    // readyState is still 'loading'. A one-shot read there can see zero module
-    // tags and an empty resource timeline, and the old code turned that into a
-    // hard "no vrf signer among 0 module candidates" that failed the series —
-    // the transient this loop exists to absorb. Same absorption covers a slow
-    // s.mfcdn.nl (the chunks are on a DIFFERENT origin than the page).
+    // WAIT for the chunk list instead of reading it once: right after
+    // Cloudflare clears, the document is replaced and may still be parsing
+    // (measured 2026-08-20), and the chunks come from a different origin
+    // (s.mfcdn.nl) that can be slow. A one-shot read there sees nothing.
     let urls = collect();
     const deadline = Date.now() + 15000;
     while (urls.length === 0 && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 150));
       urls = collect();
     }
-    // Parsing may still be adding <script type="module"> tags after the first
-    // one shows up; let it settle so the real signer chunk is in the list
-    // rather than probing a partial one and giving up.
     if (document.readyState === 'loading') {
       await new Promise((resolve) => {
         const done = () => resolve();
@@ -351,79 +439,199 @@ _BOOTSTRAP_JS = r"""
       urls = collect();
     }
 
-    const makeFake = (sink) => ({
-      interceptors: {
-        request: { use: (f) => { sink.fn = f; } },
-        response: { use: () => {} },
-      },
-      defaults: {},
-      get() {}, post() {}, put() {}, delete() {},
-    });
+    const withTimeout = (p, ms) => Promise.race([
+      Promise.resolve(p),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms)),
+    ]);
+    const entries = entrySrcs();
+    const info = {
+      ok: false, base: '', signer: '', chunks: 0, entries: entries.size,
+      axios: false, decoder: false, plain: false, probeStatus: 0, probeCode: '',
+      offsetS: null, build: '',
+      page: 'readyState=' + document.readyState +
+        ' scripts=' + document.querySelectorAll('script').length +
+        ' url=' + location.href,
+    };
 
+    // The base path the site's own client uses, read from the entry chunk's
+    // text (`.create({baseURL:`/api/v2`` today). Fetching a URL the page
+    // already loaded is a cache hit and runs nothing. Falls back to the last
+    // known value so a minified-differently build still gets a try.
+    info.base = '/api/v2';
+    for (const u of entries) {
+      try {
+        const src = await (await fetch(u)).text();
+        const m = src.match(/\.create\(\{\s*baseURL:\s*[`'"]([^`'"]+)[`'"]/);
+        if (m) { info.base = m[1]; break; }
+      } catch (e) {}
+    }
+
+    const axes = [];
+    const fns1 = [];
+    const fns2 = [];
     for (const u of urls) {
+      if (entries.has(u)) continue;  // never re-run the app: see module header
       let mod;
       try { mod = await import(u); } catch (e) { continue; }
+      info.chunks += 1;
       let names;
       try { names = Object.keys(mod); } catch (e) { continue; }
       for (const key of names) {
-        let exported;
-        try { exported = mod[key]; } catch (e) { continue; }
-        if (typeof exported !== 'function') continue;
-        const sink = {};
-        try { exported(makeFake(sink)); } catch (e) { continue; }
-        if (typeof sink.fn !== 'function') continue;
-        try {
-          const probe = await sink.fn({ url: '/titles', method: 'get', params: {}, headers: {} });
-          const vrf = probe && probe.params && probe.params.vrf;
-          if (typeof vrf !== 'string' || vrf.length < 4) continue;
-          window.__aioMfSign = async (path, pairs) => {
-            const params = {};
-            for (const [k, v] of pairs) params[k] = v;
-            const out = await sink.fn({ url: path, method: 'get', params, headers: {} });
-            const p = (out && out.params) || {};
-            if (typeof p.vrf !== 'string' || !p.vrf) return null;
-            return { vrf: p.vrf, query: new URLSearchParams(p).toString() };
-          };
-          return { moduleUrl: u, exportName: key };
-        } catch (e) { /* not the signer; keep probing */ }
+        let v;
+        try { v = mod[key]; } catch (e) { continue; }
+        if (!v) continue;
+        if (typeof v.create === 'function') axes.push(v);
+        if (typeof v !== 'function') continue;
+        if (v.length === 2) fns2.push([u, key, v]);
+        else if (v.length === 1) fns1.push(v);
       }
     }
-    // Say WHAT the page was, not just that nothing matched. "0 candidates"
-    // alone reads as a site change when it is nearly always a document that
-    // was not ready (or was replaced) under the scan.
-    throw new Error(
-      'no vrf signer among ' + urls.length + ' module candidates' +
-      ' [readyState=' + document.readyState +
-      ' scripts=' + document.querySelectorAll('script').length +
-      ' url=' + location.href + ']'
-    );
+
+    let inst = null;
+    let signer = null;
+    let probe = null;
+    outer: for (const ax of axes) {
+      let candidate;
+      try { candidate = ax.create({ baseURL: info.base }); } catch (e) { continue; }
+      if (!candidate || typeof candidate.getUri !== 'function') continue;
+      info.axios = true;
+      for (const [u, key, f] of fns2) {
+        try {
+          const out = await withTimeout(f(
+            { url: '/titles', method: 'get', params: { limit: 1 }, headers: {}, baseURL: info.base },
+            (c) => candidate.getUri(c)
+          ), 5000);
+          if (out && typeof out.url === 'string' && /[?&]vrf=/.test(out.url)) {
+            inst = candidate;
+            signer = f;
+            probe = out.url;
+            info.signer = u.split('/').pop().split('?')[0] + '#' + key;
+            break outer;
+          }
+        } catch (e) { /* not the signer */ }
+      }
+    }
+    if (!signer) return info;
+
+    // Self-test read. Proves the decoder and measures the clock in one go.
+    let resp;
+    try {
+      resp = await fetch(probe, { credentials: 'include', headers: { Accept: 'application/json' } });
+    } catch (e) {
+      info.probeCode = 'network: ' + String(e).slice(0, 120);
+      return info;
+    }
+    info.probeStatus = resp.status;
+    info.build = resp.headers.get('x-build') || '';
+    const served = Date.parse(resp.headers.get('date') || '');
+    if (!Number.isNaN(served)) info.offsetS = Math.round((served - Date.now()) / 1000);
+    const buf = await resp.arrayBuffer();
+    const enc = resp.headers.get('x-enc');
+    const decodeWith = async (f, data, status, encHeader, ctype) => {
+      const r = await withTimeout(f({
+        data, status, statusText: '',
+        headers: { 'x-enc': encHeader, 'content-type': ctype },
+        config: {}, request: {},
+      }), 5000);
+      return (r && r.data && typeof r.data === 'object' && !(r.data instanceof ArrayBuffer))
+        ? r.data : null;
+    };
+    let decoder = null;
+    if (resp.ok && enc) {
+      const ctype = resp.headers.get('content-type') || '';
+      for (const f of fns1) {
+        try {
+          const d = await decodeWith(f, buf.slice(0), resp.status, enc, ctype);
+          if (d && Array.isArray(d.data)) { decoder = f; break; }
+        } catch (e) { /* not the decoder */ }
+      }
+      info.decoder = !!decoder;
+      if (!decoder) return info;
+    } else {
+      const text = new TextDecoder().decode(buf);
+      let body = null;
+      try { body = JSON.parse(text); } catch (e) {}
+      if (!resp.ok) {
+        info.probeCode = (body && body.code) || ('http ' + resp.status);
+        return info;
+      }
+      // The site served plain JSON: encryption dropped. Readable without a
+      // decoder; reads that do come back encrypted later will say so.
+      if (!body || !Array.isArray(body.data)) return info;
+      info.plain = true;
+    }
+
+    const one = async (path, pairs) => {
+      const params = {};
+      for (const [k, v] of (pairs || [])) params[k] = v;
+      let signed;
+      try {
+        signed = await withTimeout(signer(
+          { url: path, method: 'get', params, headers: {}, baseURL: info.base },
+          (c) => inst.getUri(c)
+        ), 10000);
+      } catch (e) {
+        return { status: 0, error: 'sign: ' + String(e).slice(0, 200) };
+      }
+      if (!signed || typeof signed.url !== 'string') {
+        return { status: 0, error: 'signer returned no url' };
+      }
+      let r;
+      try {
+        r = await fetch(signed.url, { credentials: 'include', headers: { Accept: 'application/json' } });
+      } catch (e) {
+        return { status: 0, error: 'network: ' + String(e).slice(0, 200) };
+      }
+      const body = await r.arrayBuffer();
+      const out = { status: r.status, build: r.headers.get('x-build') || '' };
+      const encHeader = r.headers.get('x-enc');
+      if (r.ok && encHeader) {
+        if (!decoder) { out.error = 'encrypted response but no decoder was found at bootstrap'; return out; }
+        try {
+          const d = await decodeWith(decoder, body, r.status, encHeader, r.headers.get('content-type') || '');
+          if (d) out.data = d; else out.error = 'decoder returned nothing';
+        } catch (e) {
+          out.error = 'decode: ' + String(e).slice(0, 200);
+        }
+        return out;
+      }
+      const text = new TextDecoder().decode(body);
+      try { out.data = JSON.parse(text); } catch (e) {}
+      if (!r.ok) {
+        const d = out.data;
+        out.code = (d && typeof d === 'object' && d.code) ? String(d.code) : '';
+        out.message = (d && typeof d === 'object' && d.message) ? String(d.message) : '';
+        out.text = text.slice(0, 400);
+      } else if (out.data === undefined) {
+        out.error = 'unparseable body: ' + text.slice(0, 200);
+      }
+      return out;
+    };
+    // Sequential on purpose: the site rate-limits bursts ("Too many
+    // attempts"), and gapMs carries sites/mangafire.py's MANGAFIRE_DELAY_REQUEST
+    // throttle into the batch, which would otherwise bypass it.
+    window.__aioMfGetMany = async (specs, gapMs) => {
+      const res = [];
+      for (let i = 0; i < specs.length; i++) {
+        if (i && gapMs > 0) await new Promise((r) => setTimeout(r, gapMs * (0.7 + 0.6 * Math.random())));
+        res.push(await one(specs[i][0], specs[i][1]));
+      }
+      return res;
+    };
+    info.ok = true;
+    return info;
   })();
-  return window.__aioMfSignReady;
+  return window.__aioMfReady;
 }
 """
 
-_SIGN_BATCH_JS = r"""
-async (specs) => {
-  await window.__aioMfSignReady;
-  if (typeof window.__aioMfSign !== 'function') throw new Error('signer missing after bootstrap');
-  const out = [];
-  for (const spec of specs) out.push(await window.__aioMfSign(spec[0], spec[1]));
-  return out;
+_GET_MANY_JS = r"""
+async ([specs, gapMs]) => {
+  await window.__aioMfReady;
+  if (typeof window.__aioMfGetMany !== 'function') throw new Error('reader missing after bootstrap');
+  return await window.__aioMfGetMany(specs, gapMs);
 }
 """
-
-
-_FETCH_API_JS = r"""
-async (url) => {
-  const r = await fetch(url, {
-    credentials: 'include',
-    headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-  });
-  const body = await r.text();
-  return { status: r.status, body: body };
-}
-"""
-
 
 def _may_prompt() -> Optional[str]:
     """None when a verification window may be opened right now, else the reason
@@ -478,13 +686,6 @@ def _profile_dir() -> str:
             os.path.expanduser("~"), ".cache"
         )
     return os.path.join(root, "AIO-Webtoon-Downloader", "mangafire-profile")
-
-
-def _cache_path() -> str:
-    # Always the SHARED profile's file, also for a session on a temporary
-    # profile: tokens are session-independent, so every process may read and
-    # merge into one cache (see _flush_cache for why concurrent writers are safe).
-    return os.path.join(_profile_dir(), "vrf-cache.json")
 
 
 def _ephemeral_root() -> str:
@@ -556,18 +757,6 @@ def _sweep_ephemeral_profiles() -> None:
 _EVAL_NOARG = object()
 
 
-def _cache_key(path: str, pairs: Sequence[Tuple[str, Any]]) -> str:
-    """Cache identity for one signable request.
-
-    Order-sensitive ON PURPOSE: the cipher covers the serialized query, so two
-    different orderings of the same params are two different tokens. Callers in
-    sites/mangafire.py build their param lists in a fixed order, so this is
-    stable in practice.
-    """
-    body = path + "|" + "&".join(f"{k}={v}" for k, v in pairs)
-    return hashlib.sha256(body.encode("utf-8", "replace")).hexdigest()[:32]
-
-
 class _SignerSession:
     """Patchright lifecycle owner. Every method here runs on the `mangafire-pw`
     daemon worker (see _worker_loop), never on a caller thread."""
@@ -593,11 +782,14 @@ class _SignerSession:
         # touchpoint below routes here instead of through Patchright; the
         # Patchright fields above stay None and _cleanup skips them.
         self._backend = None
-        # Identity of the bundle the live page bootstrapped against. Namespaces
-        # the disk cache: a deploy that rotates the key or the cipher must not
-        # serve stale tokens.
-        self._namespace: Optional[str] = None
-        self._signer_desc: str = ""
+        # Does the live page carry a bootstrapped reader (window.__aioMfGetMany)?
+        # Verified with _alive before reuse; cleared whenever an evaluate fails.
+        self._ready = False
+        # What the last successful scan found (signer export, API base, clock
+        # offset, x-build). Read by get_many to word a token rejection.
+        self._reader_info: Dict[str, Any] = {}
+        # One-line reason the last bootstrap failed; get_many raises it.
+        self._reader_error = ""
         # Sticky "there is no usable browser here" verdict, set once per
         # process. WHY: without it every _api_get retries the whole Chromium
         # launch — a 13-page chapter list on a machine with patchright
@@ -623,99 +815,6 @@ class _SignerSession:
         # identity must not be treated as authoritative — chiefly the UA cache,
         # which the fallback would otherwise poison for every later process.
         self._identity_degraded = False
-        self._cache: Dict[str, Dict[str, str]] = {}
-        self._cache_loaded = False
-        self._cache_dirty = False
-
-    # ----------------------------- cache -----------------------------
-
-    def _load_cache(self) -> None:
-        if self._cache_loaded:
-            return
-        self._cache_loaded = True
-        try:
-            with open(_cache_path(), "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-            if isinstance(data, dict):
-                self._cache = {
-                    k: v for k, v in data.items() if isinstance(v, dict)
-                }
-        except Exception:
-            self._cache = {}
-
-    def _flush_cache(self, *, merge: bool = True) -> None:
-        """Write the cache, MERGING with what is on disk now.
-
-        Two processes can write this file at once since temporary profiles exist
-        (a session on one is not holding the shared profile's lock). The merge
-        keeps a writer from dropping tokens a peer minted after we loaded, and
-        the per-writer tmp name keeps two writers from interleaving into one tmp
-        file; os.replace makes each write atomic. Last writer still wins on a
-        true race, which can only lose tokens — a re-mint, never a wrong token.
-
-        ``merge=False`` is purge_namespace's: it is DELETING entries, and a
-        merge would read them straight back from disk.
-        """
-        if not self._cache_dirty:
-            return
-        try:
-            if merge and self._namespace:
-                try:
-                    with open(_cache_path(), "r", encoding="utf-8") as fh:
-                        disk = json.load(fh)
-                except Exception:
-                    disk = {}
-                theirs = disk.get(self._namespace) if isinstance(disk, dict) else None
-                if isinstance(theirs, dict):
-                    ours = self._cache.get(self._namespace) or {}
-                    self._cache[self._namespace] = {**theirs, **ours}
-            os.makedirs(_profile_dir(), exist_ok=True)
-            tmp = f"{_cache_path()}.{os.getpid()}.{threading.get_ident()}.tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(self._cache, fh)
-            os.replace(tmp, _cache_path())
-            self._cache_dirty = False
-        except Exception:
-            # A cache we can't persist is a performance loss, never a
-            # correctness one — the browser can always re-mint.
-            pass
-
-    def _cached(self, key: str) -> Optional[Dict[str, str]]:
-        if not self._namespace:
-            return None
-        self._load_cache()
-        entry = self._cache.get(self._namespace) or {}
-        raw = entry.get(key)
-        if not raw:
-            return None
-        try:
-            vrf, query = raw.split("\x1f", 1)
-        except ValueError:
-            return None
-        return {"vrf": vrf, "query": query}
-
-    def _remember(self, key: str, signed: Dict[str, str]) -> None:
-        if not self._namespace:
-            return
-        self._load_cache()
-        self._cache.setdefault(self._namespace, {})[key] = (
-            f"{signed.get('vrf', '')}\x1f{signed.get('query', '')}"
-        )
-        self._cache_dirty = True
-
-    def purge_namespace(self) -> None:
-        """Drop every cached token for the current bundle and force the next
-        call to re-bootstrap (nulling _namespace fails _bootstrap's fast path).
-        Called when the server rejects a token we believed was good — i.e. the
-        site redeployed mid-run and our namespace is stale."""
-        # Load first: purging before anything has read the cache would leave the
-        # stale entries sitting on disk to be served by the next process.
-        self._load_cache()
-        if self._namespace and self._namespace in self._cache:
-            self._cache.pop(self._namespace, None)
-            self._cache_dirty = True
-            self._flush_cache(merge=False)
-        self._namespace = None
 
     # ----------------------------- browser -----------------------------
 
@@ -1143,8 +1242,8 @@ class _SignerSession:
     def _mark_cf_blocked(self, reason: str, *, background: bool = False) -> None:
         """Record a Cloudflare wall in both places: on the session (so later
         calls fail fast instead of re-polling) and in the module global that
-        sign_api_query's error message reads, so the user is told about
-        Cloudflare rather than about a missing signer.
+        _unavailable_message reads, so the user is told about Cloudflare
+        rather than about a missing signer.
 
         ``background`` marks a verdict that only holds because this call was not
         allowed to interrupt anyone — provisional, not final.
@@ -1447,14 +1546,12 @@ class _SignerSession:
         return True
 
     # -------------------- driver-agnostic touchpoints --------------------
-    # The four operations this signer needs, routed to whichever driver _start
+    # The operations this reader needs, routed to whichever driver _start
     # established. Everything below here is written against these, so adding a
-    # driver means implementing BrowserBackend — not editing _bootstrap/sign.
+    # driver means implementing BrowserBackend — not editing _bootstrap/get_many.
 
     def _eval(self, script: str, arg=_EVAL_NOARG):
         if self._backend is not None:
-            from . import browser_backend as _bb
-
             return (
                 self._backend.evaluate(script)
                 if arg is _EVAL_NOARG
@@ -1473,32 +1570,35 @@ class _SignerSession:
         self._page.goto(url, wait_until="domcontentloaded", timeout=45000)
 
     def _alive(self) -> bool:
-        """True when the live page still carries a bootstrapped signer. A SPA
+        """True when the live page still carries a bootstrapped reader. A SPA
         navigation (or a crash-and-reload) wipes window globals, so the fast
         path has to verify rather than assume."""
         try:
-            return bool(self._eval("() => typeof window.__aioMfSign === 'function'"))
+            return bool(self._eval("() => typeof window.__aioMfGetMany === 'function'"))
         except Exception:
             return False
 
-    def _bootstrap(self) -> bool:
-        """Load a mangafire.to page and install window.__aioMfSign.
+    def _bootstrap(self, *, force: bool = False) -> bool:
+        """Load a mangafire.to page and install window.__aioMfGetMany.
 
-        The page load is what makes the chunk list discoverable (we read the
-        module URLs the real document pulled, rather than hardcoding a
-        build-stamped filename), and it puts the import on the site's own
-        origin with its cookies. Whether the signer additionally needs that
-        origin at runtime is untested — loading the page is cheap and removes
-        the question, so don't "optimize" it into an about:blank import
-        without checking.
+        ``force`` re-navigates even when the live page looks ready — the
+        token-rejection path uses it to get a fresh document and a fresh scan
+        (the site may have redeployed under us).
+
+        On failure, self._reader_error holds a one-line reason that names each
+        part the scan did or did not find; get_many raises it. Cloudflare and
+        no-browser verdicts keep their own wording (_LAST_UNAVAILABLE_REASON).
         """
+        self._reader_error = ""
         if not self._start():
             return False
-        try:
-            if self._alive() and self._namespace:
-                return True
-        except Exception:
-            pass
+        if not force:
+            try:
+                if self._ready and self._alive():
+                    return True
+            except Exception:
+                pass
+        self._ready = False
         # Navigate + scan is RETRIED as a unit. The in-page wait absorbs a
         # still-parsing document, but it cannot help when the document is
         # REPLACED under the scan (Cloudflare clearing mid-evaluate does exactly
@@ -1507,155 +1607,129 @@ class _SignerSession:
         # rather than failing the series on a transient. Cloudflare verdicts are
         # NOT retried here: _ensure_cleared already owns that decision, and
         # re-asking would re-poll a wall we have been told about.
-        info = None
+        info: Optional[Dict[str, Any]] = None
         for attempt in range(_BOOTSTRAP_ATTEMPTS):
+            last = attempt == _BOOTSTRAP_ATTEMPTS - 1
             try:
                 self._goto(_BASE_URL + "/")
             except Exception as e:
-                print(f"[!] MangaFire: could not load {_BASE_URL} for signing: {e}")
-                if attempt == _BOOTSTRAP_ATTEMPTS - 1:
+                self._reader_error = f"could not load {_BASE_URL}: {e}"
+                print(f"[!] MangaFire: {self._reader_error}")
+                if last:
                     return False
                 time.sleep(_BOOTSTRAP_RETRY_DELAY_S)
                 continue
-            # Cloudflare first. Probing the DOM while the interstitial is up
-            # finds zero module candidates and reports it as a signer fault —
-            # the exact misdiagnosis this guard exists to prevent.
+            # Cloudflare first. Probing while the interstitial is up finds
+            # nothing and would be reported as a site change — the exact
+            # misdiagnosis this guard exists to prevent.
             if not self._ensure_cleared():
                 return False
             try:
                 info = self._eval(_BOOTSTRAP_JS)
             except Exception as e:
                 info = None
-                last = attempt == _BOOTSTRAP_ATTEMPTS - 1
-                print(
-                    f"[!] MangaFire: vrf signer bootstrap failed"
-                    f"{'' if last else ' (retrying)'}: {e}"
-                )
-                if last:
-                    return False
-                time.sleep(_BOOTSTRAP_RETRY_DELAY_S)
-                continue
-            if isinstance(info, dict) and info.get("moduleUrl"):
+                self._reader_error = f"reader bootstrap failed: {e}"
+            if isinstance(info, dict) and info.get("ok"):
                 break
-            info = None
-            if attempt == _BOOTSTRAP_ATTEMPTS - 1:
-                print("[!] MangaFire: vrf signer bootstrap returned nothing usable.")
+            if isinstance(info, dict):
+                self._reader_error = _describe_bootstrap(info)
+            elif not self._reader_error:
+                self._reader_error = "reader bootstrap returned nothing usable"
+            print(
+                f"[!] MangaFire: {self._reader_error}"
+                f"{'' if last else ' (retrying)'}"
+            )
+            if last:
                 return False
             time.sleep(_BOOTSTRAP_RETRY_DELAY_S)
-        if not isinstance(info, dict) or not info.get("moduleUrl"):
+        if not isinstance(info, dict) or not info.get("ok"):
             return False
 
-        # Disk-cache namespace = the identity of the code that mints the tokens.
-        # The chunk URL carries a content hash, so ANY redeploy of the signer
-        # lands in a fresh namespace and stale tokens are never served.
-        #
-        # NOT keyed on window.__build / window.__config: the site DELETES both
-        # globals once its bundle has read them (verified 2026-08-02 — they are
-        # present in the shell HTML and `undefined` by the time a page.evaluate
-        # can run), so they read as empty here and would collapse every deploy
-        # into one constant namespace. The residual case this misses — same
-        # chunk, rotated key — is covered by the token-rejection backstop in
-        # sites/mangafire.py:_api_get, which purges the namespace and re-signs.
-        module_url = str(info.get("moduleUrl") or "")
-        export_name = str(info.get("exportName") or "")
-        self._namespace = hashlib.sha256(
-            f"{module_url}#{export_name}".encode()
-        ).hexdigest()[:16]
-        self._signer_desc = f"{module_url.rsplit('/', 1)[-1]}#{export_name}"
-
-        # Tokens minted under a superseded bundle can never be useful again, so
-        # drop every other namespace rather than letting the file accumulate one
-        # dead generation per site deploy.
-        self._load_cache()
-        if any(ns != self._namespace for ns in self._cache):
-            self._cache = {self._namespace: self._cache.get(self._namespace, {})}
-            self._cache_dirty = True
-
-        print(f"[*] MangaFire: vrf signer ready ({self._signer_desc})")
+        self._ready = True
+        self._reader_error = ""
+        self._reader_info = dict(info)
+        _discard_legacy_token_cache()
+        mode = "plain JSON" if info.get("plain") else "decoder found"
+        print(
+            f"[*] MangaFire: API reader ready ({info.get('signer')}, "
+            f"{info.get('base')}, {mode})"
+        )
         return True
 
-    def sign(self, specs: Sequence[Tuple[str, Sequence[Tuple[str, Any]]]]) -> List[Optional[Dict[str, str]]]:
-        """Sign a batch. Returns one {'vrf','query'} dict (or None) per spec,
-        index-aligned. Cache hits never touch the browser, and a batch whose
-        entries all hit the cache never launches one."""
-        self._load_cache()
-        results: List[Optional[Dict[str, str]]] = [None] * len(specs)
-        pending: List[int] = []
-        keys: List[str] = []
-        for i, (path, pairs) in enumerate(specs):
-            key = _cache_key(path, pairs)
-            keys.append(key)
-            hit = self._cached(key)
-            if hit is not None:
-                results[i] = hit
-            else:
-                pending.append(i)
+    def get_many(
+        self,
+        specs: Sequence[Tuple[str, Sequence[Tuple[str, Any]]]],
+        gap_s: float = 0.0,
+    ) -> List[Dict[str, Any]]:
+        """Read a batch of API paths, in order, in ONE evaluate.
 
-        if not pending:
-            return results
+        Returns one dict per spec: {"status": int, "data"?: Any, "code"?: str,
+        "message"?: str, "text"?: str, "error"?: str, "build"?: str}. HTTP
+        failures come back as data, not exceptions — api_get_many (the public
+        wrapper) decides which of them are retryable.
 
-        if not self._bootstrap():
-            return results
-
-        # Re-check the cache: _bootstrap may have just established the
-        # namespace (first call of the process), so entries that looked like
-        # misses above can now resolve without a browser round-trip.
-        still: List[int] = []
-        for i in pending:
-            hit = self._cached(keys[i])
-            if hit is not None:
-                results[i] = hit
-            else:
-                still.append(i)
-        if not still:
-            return results
-
-        payload = [[specs[i][0], [list(p) for p in specs[i][1]]] for i in still]
-        try:
-            signed = self._eval(_SIGN_BATCH_JS, payload)
-        except Exception as e:
-            print(f"[!] MangaFire: vrf signing call failed: {e}")
-            return results
-        if not isinstance(signed, list):
-            return results
-        for slot, out in zip(still, signed):
-            if isinstance(out, dict) and out.get("vrf"):
-                entry = {"vrf": str(out.get("vrf")), "query": str(out.get("query") or "")}
-                results[slot] = entry
-                self._remember(keys[slot], entry)
-        self._flush_cache()
-        return results
-
-    def fetch_api(self, url: str) -> Optional[Dict[str, Any]]:
-        """GET *url* from inside the live mangafire page.
-
-        Same-origin, so it carries the profile's cf_clearance, the browser's own
-        TLS fingerprint and its client hints — which is the entire point.
-        Handing that clearance to cloudscraper instead is the transplant comix
-        already proved cannot work (grep _waf_recover_once in sites/comix.py):
-        the cookie is bound to the client that earned it, and OpenSSL/urllib3 is
-        not that client by any measure the edge uses.
-
-        Returns {"status": int, "body": str}, or None when no browser could be
-        brought up. Callers: sites/mangafire.py:_api_get, only once a plain HTTP
-        attempt has come back challenged.
+        Raises MangaFireSigningError when no reader can be brought up, and for
+        a token the server still rejects after a fresh bootstrap. A rejected
+        token is retried ONCE with a fresh navigation + scan (the site may have
+        redeployed mid-run) — UNLESS the device clock is off, which no
+        re-bootstrap can fix (tokens are bucketed by the device clock).
+        Raises MangaFireReadError when the evaluate itself fails (see
+        _run_batch).
         """
         if not self._bootstrap():
-            return None
+            raise MangaFireSigningError(self._unavailable_message())
+        payload = [[path, [[k, v] for k, v in pairs]] for path, pairs in specs]
+        gap_ms = max(0, int(gap_s * 1000))
+        results = self._run_batch(payload, gap_ms)
+
+        rejected = [i for i, r in enumerate(results) if _is_token_rejection(r)]
+        if any(_is_cloudflare_block(r) for r in results):
+            # Clearance lapsed mid-run. The read is retryable (api_get_many
+            # raises on it); make the NEXT call re-navigate, which re-runs
+            # _ensure_cleared, instead of reusing this page.
+            self._ready = False
+        if not rejected:
+            return results
+        offset = (self._reader_info or {}).get("offsetS")
+        if isinstance(offset, (int, float)) and abs(offset) > _CLOCK_SKEW_LIMIT_S:
+            raise MangaFireSigningError(_clock_message(offset))
+        build_before = (self._reader_info or {}).get("build") or "?"
+        print("[*] MangaFire: API token rejected - reloading the site's signer once.")
+        if not self._bootstrap(force=True):
+            raise MangaFireSigningError(self._unavailable_message())
+        retry = self._run_batch([payload[i] for i in rejected], gap_ms)
+        for slot, out in zip(rejected, retry):
+            results[slot] = out
+        if any(_is_token_rejection(r) for r in retry):
+            info = self._reader_info or {}
+            offset = info.get("offsetS")
+            if isinstance(offset, (int, float)) and abs(offset) > _CLOCK_SKEW_LIMIT_S:
+                raise MangaFireSigningError(_clock_message(offset))
+            raise MangaFireSigningError(
+                "MangaFire rejected the API token even after reloading the site's "
+                f"signer (build {build_before} -> {info.get('build') or '?'}; "
+                f"clock offset {offset if offset is not None else '?'}s) - the "
+                "site's signing has likely changed"
+            )
+        return results
+
+    def _run_batch(self, payload: List[Any], gap_ms: int) -> List[Dict[str, Any]]:
+        """One evaluate over the in-page reader. A failed evaluate (page
+        crashed, document replaced) marks the reader stale so the next call
+        re-bootstraps, and surfaces as a retryable read error."""
         try:
-            out = self._eval(_FETCH_API_JS, url)
+            out = self._eval(_GET_MANY_JS, [payload, gap_ms])
         except Exception as e:
-            print(f"[!] MangaFire: in-page API fetch failed: {e}")
-            return None
-        if not isinstance(out, dict):
-            return None
-        try:
-            return {
-                "status": int(out.get("status") or 0),
-                "body": str(out.get("body") or ""),
-            }
-        except Exception:
-            return None
+            self._ready = False
+            raise MangaFireReadError(f"in-page API read failed: {e}") from e
+        if not isinstance(out, list) or len(out) != len(payload):
+            self._ready = False
+            raise MangaFireReadError("in-page API read returned a malformed batch")
+        return [r if isinstance(r, dict) else {"status": 0, "error": "malformed"} for r in out]
+
+    def _unavailable_message(self) -> str:
+        why = self._reader_error or _LAST_UNAVAILABLE_REASON or "browser-backed reader unavailable"
+        return f"could not read the MangaFire API ({why})"
 
     def _cleanup(self) -> None:
         """Tear the live context down — WITHOUT giving the profile back.
@@ -1685,7 +1759,6 @@ class _SignerSession:
         self._headless = None
 
     def close(self) -> None:
-        self._flush_cache()
         self._cleanup()
         # Release AFTER the context is closed: context.close() is what flushes
         # the cookie jar to the profile dir, so handing the lock over any
@@ -1792,59 +1865,82 @@ def _call(fn_name: str, *args, _timeout_s: float = _SIGN_TIMEOUT_S, **kwargs):
 
 # ----------------------------- public API -----------------------------
 
+# HTTP statuses a read may recover from by being retried later: rate limiting
+# and server-side failure. 0 is the in-page reader's "no HTTP answer at all"
+# (network error, signer threw, decode failed).
+_RETRYABLE_STATUSES = frozenset({0, 408, 425, 429})
 
-def sign_api_queries(
+# Per-item allowance on top of the bridge timeout: a batch evaluate reads its
+# items sequentially, so a fixed timeout would fail long batches that are
+# merely long. Generous on purpose — a hang still ends, a slow page does not
+# get killed mid-list.
+_PER_ITEM_TIMEOUT_S = 10.0
+
+
+def _is_retryable(result: Dict[str, Any]) -> bool:
+    status = int(result.get("status") or 0)
+    if status in _RETRYABLE_STATUSES or status >= 500:
+        return True
+    # Cloudflare's page instead of the API's JSON: clearance lapsed mid-run.
+    # get_many has already marked the page stale, so a retry re-navigates.
+    if _is_cloudflare_block(result):
+        return True
+    # A 200 we could not turn into JSON (decoder threw, body unparseable) is
+    # not the caller's "empty answer"; treating it as data would let a
+    # chapter list end early. Retry it like a transport failure.
+    return 200 <= status < 300 and "data" not in result
+
+
+def api_get_many(
     specs: Sequence[Tuple[str, Sequence[Tuple[str, Any]]]],
-) -> List[Optional[Dict[str, str]]]:
-    """Sign a batch of API requests in one browser round-trip.
+    *,
+    gap_s: float = 0.0,
+) -> List[Dict[str, Any]]:
+    """Read several API paths in ONE browser round-trip, all-or-nothing.
 
-    Each spec is ``(path, pairs)`` where `path` is the API path WITHOUT the
-    `/api` prefix (e.g. `/titles/dkw/chapters`) and `pairs` is an ordered
-    sequence of (key, value) query params. Returns one dict per spec with
-    `vrf` and the fully serialized `query` (vrf included), or None where
-    signing failed.
+    Each spec is ``(path, pairs)``: `path` is relative to the site's API base
+    (e.g. `/titles/dkw/chapters`; the base, `/api/v2` today, is discovered
+    from the site's own bundle) and `pairs` an ordered sequence of query
+    params. `gap_s` spaces the reads inside the batch (callers pass their
+    MANGAFIRE_DELAY_REQUEST throttle).
 
-    Order of `pairs` matters — see _cache_key.
+    Returns one dict per spec: {"status", "data", "code", "message", ...}.
+    4xx answers other than rate limiting (404 for an unknown id, say) come
+    back as results — the caller knows whether "missing" is an answer.
+
+    Raises:
+      MangaFireReadError — any item rate-limited (429), server-failed (5xx),
+        unreachable, undecodable, or the bridge timed out. All-or-nothing ON
+        PURPOSE: a chapter list with a missing page must fail and be retried,
+        never be returned (and persisted) short.
+      MangaFireSigningError — no reader could be brought up (no browser,
+        Cloudflare, the site's signer not found, token rejected after a fresh
+        bootstrap, device clock off).
     """
+    specs = [(path, list(pairs)) for path, pairs in specs]
     if not specs:
         return []
-    timeout = _BOOTSTRAP_TIMEOUT_S if not _WORKER_STARTED else _SIGN_TIMEOUT_S
+    timeout = _BOOTSTRAP_TIMEOUT_S + _PER_ITEM_TIMEOUT_S * len(specs) + gap_s * len(specs)
     try:
-        return _call("sign", list(specs), _timeout_s=timeout)
-    except Exception as e:
-        print(f"[!] MangaFire: vrf signing unavailable: {e}")
-        return [None] * len(specs)
+        results = _call("get_many", specs, gap_s, _timeout_s=timeout)
+    except _futures.TimeoutError as e:
+        raise MangaFireReadError(
+            f"MangaFire API read timed out after {timeout:.0f}s ({len(specs)} request(s))"
+        ) from e
+    for (path, _pairs), result in zip(specs, results):
+        if _is_retryable(result):
+            detail = result.get("error") or result.get("message") or ""
+            raise MangaFireReadError(
+                f"MangaFire API read of {path} failed with status "
+                f"{result.get('status') or 'none'}{': ' + str(detail)[:160] if detail else ''}",
+                status=int(result.get("status") or 0),
+            )
+    return results
 
 
-def sign_api_query(path: str, pairs: Sequence[Tuple[str, Any]] = ()) -> Dict[str, str]:
-    """Single-request convenience wrapper. Raises MangaFireSigningError rather
-    than returning None so download paths fail loudly (an unsigned request
-    would 403, and a silently empty page list would be mistaken for a
-    legitimately empty chapter — see sites/comix.py's empty_content trap)."""
-    out = sign_api_queries([(path, list(pairs))])
-    signed = out[0] if out else None
-    if not signed or not signed.get("vrf"):
-        why = _LAST_UNAVAILABLE_REASON or "browser-backed signer unavailable"
-        raise MangaFireSigningError(
-            f"could not sign MangaFire API request for {path} — the site requires "
-            f"a per-request vrf token ({why})"
-        )
-    return signed
-
-
-def fetch_api_json(url: str) -> Optional[Dict[str, Any]]:
-    """Fetch *url* through the signer's browser page. See _SignerSession.fetch_api.
-
-    Returns None rather than raising: sites/mangafire.py:_api_get has already
-    tried plain HTTP by the time it calls this, and treats None as "that
-    attempt produced nothing" so its existing non-200 handling applies.
-    """
-    timeout = _BOOTSTRAP_TIMEOUT_S if not _WORKER_STARTED else _SIGN_TIMEOUT_S
-    try:
-        return _call("fetch_api", url, _timeout_s=timeout)
-    except Exception as e:
-        print(f"[!] MangaFire: browser-backed API fetch unavailable: {e}")
-        return None
+def api_get(path: str, pairs: Sequence[Tuple[str, Any]] = ()) -> Dict[str, Any]:
+    """Single-read convenience over api_get_many; same contract and errors."""
+    return api_get_many([(path, list(pairs))])[0]
 
 
 def profile_contended() -> bool:
@@ -1852,17 +1948,6 @@ def profile_contended() -> bool:
     another AIO process. A failure after that may be the contention's doing
     rather than the site's — sites/mangafire.py:search reports it as busy."""
     return _PROFILE_CONTENDED
-
-
-def invalidate() -> None:
-    """Forget every cached token for the current bundle and force the next call
-    to re-bootstrap. Called by sites/mangafire.py when the server rejects a
-    token we thought was valid (the site redeployed mid-run)."""
-    try:
-        _call("purge_namespace", _timeout_s=15.0)
-    except Exception:
-        pass
-
 
 # How long interpreter exit waits for a session on a TEMPORARY profile to close
 # and delete its folder. Measured 2026-10-17: without the wait the daemon died

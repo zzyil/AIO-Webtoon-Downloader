@@ -28,7 +28,8 @@ main() — and fixes up the four things that assumption breaks on Android:
   3. Progress. Desktop scrapes stdout with regexes. In-process we install a
      structured event sink instead.
   4. The browser. Patchright cannot run here; a WebView can. We register a
-     BrowserBackend so the vrf signer and the Cloudflare solver keep working.
+     BrowserBackend so MangaFire's API reader and the Cloudflare solver keep
+     working.
 
 ---------------------------------------------------------------------------
 THE JNI BOUNDARY
@@ -53,9 +54,9 @@ this boundary grows a Python-shaped argument it stops working from Kotlin.
 
 `forProfile` is the ONE structural concession, and it earns its place: Android
 has a single Chromium, but the profile names sites/browser_backend.py hands out
-("mangafire", "fetch", "cf") are genuinely separate SESSIONS. MangaFire's signer
-bootstraps `window.__aioMfSign` into a live page and reuses it for the whole
-run, so an unrelated fetch_html_playwright navigation sharing that WebView would
+("mangafire", "fetch", "cf") are genuinely separate SESSIONS. MangaFire's API
+reader bootstraps `window.__aioMfGetMany` into a live page and reuses it for the
+whole run, so an unrelated fetch_html_playwright navigation sharing that WebView would
 wipe it — intermittently, depending on which sites a run happened to touch.
 Cookies stay shared across all of them regardless (CookieManager is
 process-global), which is what makes one solved challenge count everywhere.
@@ -409,8 +410,9 @@ class _WebViewBackend:
             return json.loads(raw)
         except (TypeError, ValueError):
             # A non-JSON return means the page handed back something
-            # unserializable. Surface the string rather than raising — the vrf
-            # bootstrap checks isinstance(dict) and reports its own error.
+            # unserializable. Surface the string rather than raising — the
+            # MangaFire reader bootstrap checks isinstance(dict) and reports its
+            # own error.
             return raw
 
     def content(self) -> str:
@@ -2982,7 +2984,7 @@ def delete_resumable(tmp_dir: str) -> str:
     Same containment reasoning as delete_series, with one extra gate: the
     directory must be named `tmp_*`. The library guard protects the user's
     books; this one protects the working directory itself, which also holds the
-    browser profiles and the vrf cache — a path that arrives here malformed must
+    browser profiles — a path that arrives here malformed must
     not be able to take those with it.
     """
     import shutil

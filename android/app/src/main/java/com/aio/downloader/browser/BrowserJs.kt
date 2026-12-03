@@ -23,9 +23,9 @@ package com.aio.downloader.browser
  * promise before handing the value back. `WebView.evaluateJavascript` does NOT
  * — its callback fires with the SYNCHRONOUS result, so an async function comes
  * back as the string `{}` (a stringified un-awaited Promise). MangaFire's
- * `_BOOTSTRAP_JS` returns a promise and `_SIGN_BATCH_JS` is an async function,
- * so without this wrapper every signature comes back null and the failure looks
- * like a broken signer rather than a broken bridge.
+ * `_BOOTSTRAP_JS` returns a promise and `_GET_MANY_JS` is an async function,
+ * so without this wrapper every API read comes back empty and the failure looks
+ * like a changed site rather than a broken bridge.
  *
  * @param callbackId  correlates the async settle back to a waiting caller.
  * @param script      a JS **function expression** ("() => …", "async (a) => …"),
@@ -40,7 +40,7 @@ fun buildEvalScript(callbackId: String, script: String, argJson: String): String
     val arg = if (argJson.isEmpty()) "" else "JSON.parse(${jsQuote(argJson)})"
     // `__settle` decides ok/failure INSIDE the page, because a result that
     // cannot be JSON-serialized has to come back as an error rather than as a
-    // silent null — otherwise a caller sees "the signer returned nothing" and
+    // silent null — otherwise a caller sees "the reader returned nothing" and
     // goes looking at the site.
     return """
 (function () {

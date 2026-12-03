@@ -34,9 +34,10 @@ def _is_api_token_rejection(resp) -> bool:
     that happens to contain the word still falls through to the normal
     rate-limit handling below.
 
-    Cross-file: sites/mangafire.py:_is_token_rejection makes the same
-    determination handler-side to decide whether to re-sign; keep the two in
-    agreement.
+    Cross-file: sites/mangafire_vrf.py:_is_token_rejection makes the same
+    call for MangaFire's in-page reads (which never pass through here), keyed
+    on the v2 API's `code` field first; a change to what counts as a token
+    error belongs in both.
     """
     try:
         ct = ((getattr(resp, "headers", {}) or {}).get("content-type", "") or "").lower()

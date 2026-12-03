@@ -265,8 +265,8 @@ def _search_make_request_factory(timeout: float, attempts: int = 2):
     cache catches dead sites returning CF 522 / 503. Without this, a
     handler would just see a response, parse zero results from the error
     page, and return [] — looking identical to "no match for query" and
-    leaving the cache empty. 4xx-as-dead-host is per-handler (e.g.,
-    mangafire's 403 JSON marker) since some 4xx codes are legit per-query.
+    leaving the cache empty. 4xx-as-dead-host is per-handler since some 4xx
+    codes are legit per-query.
     """
     pause_s = 0.5
 

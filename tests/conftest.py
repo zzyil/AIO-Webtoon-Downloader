@@ -18,13 +18,14 @@ _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
-# No test may launch a browser. mangafire.to signs every /api/* call with a
-# `vrf=` token minted by driving Chromium (sites/mangafire_vrf.py), so ANY test
-# that calls a MangaFire handler method would otherwise boot a real browser and
-# hit the network — silently passing on a dev machine and failing in CI, where
-# no browser binary is installed. Tests that need signing to succeed must stub
-# `mangafire_vrf.sign_api_query` (see tests/test_mangafire_vrf.py's fake_signer
-# fixture and the MangaFire cases in tests/test_komikku_metadata.py).
+# No test may launch a browser. Every mangafire.to API read runs inside a
+# Chromium page (sites/mangafire_vrf.py), so ANY test that calls a MangaFire
+# handler method would otherwise boot a real browser and hit the network —
+# silently passing on a dev machine and failing in CI, where no browser binary
+# is installed. Tests that need reads to succeed fake the browser worker
+# (`mangafire_vrf._call`: tests/test_mangafire_vrf.py's `reader` fixture,
+# tests/test_mangafire_volumes.py) or the single-read entry point
+# (`mangafire_vrf.api_get`: the MangaFire cases in tests/test_komikku_metadata.py).
 os.environ["AIO_MANGAFIRE_NO_SIGNER"] = "1"
 
 

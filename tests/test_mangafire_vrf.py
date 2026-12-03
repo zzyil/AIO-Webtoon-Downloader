@@ -1,37 +1,43 @@
-"""Offline coverage for MangaFire's `vrf` request signing (2026-08).
+"""Offline coverage for MangaFire's browser-backed API reader and its handler.
 
-mangafire.to began requiring a per-request `vrf=` signature on every `/api/*`
-call: `403 {"message":"Missing token."}` without one, `"Invalid token."` when
-the token doesn't match the params sent. Minting it needs a browser (the cipher
-ships as virtualized bytecode — see sites/mangafire_vrf.py's header), so
-everything here fakes the signer. No browser, no network.
+Since the 2026-12-03 redeploy every mangafire.to API read happens inside a
+browser page, using the site's own exported request signer (`vrf=` tokens that
+expire within minutes) and response decoder (success bodies are encrypted).
+See sites/mangafire_vrf.py's header. Nothing here starts a browser or touches
+the network: the browser worker behind `mangafire_vrf._call` is faked, and the
+REAL `api_get_many` runs on top of the fake, so its contract is under test too.
 
 What these lock down:
-  * the signed URL the handler actually builds,
-  * order-sensitivity of the token cache key (the cipher covers the serialized
-    query, so re-ordered params are a DIFFERENT token, not a cache hit),
-  * the token-rejection backstop: re-sign exactly once, then give up,
-  * that a token 403 is NOT classified as rate limiting — otherwise
-    sites/hardening.py retries it 4x at 12/24/48s (~84s) for a response that
-    can never change, which blows the search fan-out barrier and the chapter
-    watchdog,
-  * search() degrading to [] instead of raising when signing is unavailable,
-  * the Cloudflare layer added 2026-08-19: the interstitial must be DETECTED
-    rather than probed for modules, must never prompt from a background
-    operation, and once it challenges the HTTP path the reads must move to the
-    browser.
+  * which reader results are retryable (429, 5xx, no answer, undecodable,
+    Cloudflare page) and that a batch is all-or-nothing,
+  * token rejection: one forced re-bootstrap, only the rejected reads re-sent;
+    a second rejection names the build change; an off device clock is reported
+    by name and skips the useless re-bootstrap (user decision D1),
+  * the handler's list contract: chapter/volume lists are complete or raise,
+    pages 2..N go in ONE batch carrying the throttle (decision D2), a list that
+    grows mid-read is followed to its end,
+  * the v2 field mapping (snake_case, `data[]`, `/chapter/` reader URLs),
+  * search() degrading to [] without a reader, and SiteBusyError on contention,
+  * that a token 403 is NOT classified as rate limiting by sites/hardening.py
+    (comix's signed API still goes through it),
+  * the Cloudflare layer: the interstitial must be DETECTED rather than
+    scanned for modules, and must never prompt from a background operation.
 
-Cross-file: sites/mangafire.py:_api_get, sites/mangafire_vrf.py:sign_api_query,
-sites/hardening.py:_is_api_token_rejection.
+Cross-file: sites/mangafire.py (_api_get, _api_get_all), sites/mangafire_vrf.py
+(api_get_many, _SignerSession.get_many), sites/hardening.py:_is_api_token_rejection.
+Plan: sync-temp/plans/mangafire-v2-api.md.
 """
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 
 import pytest
 
+from sites import mangafire
 from sites import mangafire_vrf
+from sites.base import SiteBusyError, SiteComicContext
 from sites.hardening import _is_api_token_rejection, looks_like_cloudflare_rate_limit
 from sites.mangafire import MangaFireSiteHandler
 
@@ -41,6 +47,8 @@ from sites.mangafire import MangaFireSiteHandler
 # ────────────────────────────────────────────────────────────────────────
 
 class FakeResponse:
+    """requests-shaped response, for the sites/hardening.py tests only."""
+
     def __init__(self, status=200, payload=None, ctype="application/json", text=None):
         self.status_code = status
         self._payload = payload
@@ -53,17 +61,51 @@ class FakeResponse:
         return self._payload
 
 
-class Recorder:
-    """Stands in for aio-dl.py:make_request. Serves canned responses in order
-    and records every URL it was asked for."""
+def ok(data):
+    """A reader result for a 2xx read (shape: _BOOTSTRAP_JS's `one`)."""
+    return {"status": 200, "data": data, "build": "b1"}
 
-    def __init__(self, responses):
-        self.responses = list(responses)
-        self.urls = []
 
-    def __call__(self, url, scraper):
-        self.urls.append(url)
-        return self.responses.pop(0) if self.responses else FakeResponse(404, {})
+def err(status, message="", code=""):
+    """A reader result for an HTTP error the API answered in JSON."""
+    body = {"message": message, **({"code": code} if code else {})}
+    return {"status": status, "data": body, "message": message, "code": code,
+            "text": json.dumps(body)}
+
+
+class FakeReader:
+    """Stands in for the browser worker behind mangafire_vrf._call.
+
+    `route(path, params_dict)` returns one reader result per spec. Records every
+    batch as (specs, gap_s) so tests can see how reads were grouped."""
+
+    def __init__(self, route):
+        self.route = route
+        self.batches = []
+
+    def __call__(self, fn_name, *args, _timeout_s=None, **kwargs):
+        assert fn_name == "get_many", fn_name
+        specs, gap_s = args
+        self.batches.append(([(p, list(q)) for p, q in specs], gap_s))
+        return [self.route(p, dict(q)) for p, q in specs]
+
+    @property
+    def paths(self):
+        return [p for specs, _ in self.batches for p, _q in specs]
+
+
+@pytest.fixture
+def reader(monkeypatch):
+    """install(route) → FakeReader wired in as mangafire_vrf._call."""
+    def install(route):
+        fake = FakeReader(route)
+        monkeypatch.setattr(mangafire_vrf, "_call", fake)
+        return fake
+    return install
+
+
+def _no_http(url, scraper):
+    raise AssertionError(f"plain HTTP used for {url}; every API read must go through the reader")
 
 
 @pytest.fixture
@@ -74,109 +116,406 @@ def handler():
     return h
 
 
-@pytest.fixture
-def fake_signer(monkeypatch):
-    """Deterministic stand-in for the browser-backed signer."""
-    calls = []
-
-    def _sign(path, pairs=()):
-        calls.append((path, list(pairs)))
-        query = "&".join(f"{k}={v}" for k, v in pairs)
-        vrf = f"TOKEN{len(calls)}"
-        query = f"{query}&vrf={vrf}" if query else f"vrf={vrf}"
-        return {"vrf": vrf, "query": query}
-
-    monkeypatch.setattr(mangafire_vrf, "sign_api_query", _sign)
-    monkeypatch.setattr(mangafire_vrf, "invalidate", lambda: None)
-    return calls
-
-
-# ────────────────────────────────────────────────────────────────────────
-# Cache key
-# ────────────────────────────────────────────────────────────────────────
-
-def test_cache_key_is_order_sensitive():
-    """The cipher covers the SERIALIZED query, so a different param order is a
-    different plaintext and therefore a different token. Treating the two as
-    one cache entry would serve a token the server rejects."""
-    a = mangafire_vrf._cache_key("/titles/x/chapters", [("page", 1), ("limit", 100)])
-    b = mangafire_vrf._cache_key("/titles/x/chapters", [("limit", 100), ("page", 1)])
-    assert a != b
-
-
-def test_cache_key_distinguishes_path_and_values():
-    base = mangafire_vrf._cache_key("/titles/aaa", [])
-    assert base != mangafire_vrf._cache_key("/titles/bbb", [])
-    assert mangafire_vrf._cache_key("/titles", [("page", 1)]) != mangafire_vrf._cache_key(
-        "/titles", [("page", 2)]
+def _ctx(slug="psyren", hid="zx3", has_volumes=True):
+    return SiteComicContext(
+        comic={"slug": slug, "_has_volumes": has_volumes}, title="T", identifier=hid
     )
 
 
-def test_cache_key_is_stable():
-    pairs = [("language", "en"), ("page", 3)]
-    assert mangafire_vrf._cache_key("/t", pairs) == mangafire_vrf._cache_key("/t", pairs)
+def _chapter_row(cid, number, type_="official", created_at=1):
+    return {"id": cid, "number": number, "name": f"Ch {number}", "language": "en",
+            "type": type_, "created_at": created_at}
+
+
+def _paged(pages, *, total_pages=True):
+    """Route for a paginated list: `pages` is {page_no: [rows]}."""
+    last = max(pages)
+
+    def route(path, q):
+        n = int(q["page"])
+        meta = {"page": n, "has_more": n < last}
+        if total_pages and q.get("with_total") == 1:
+            meta.update(total=sum(len(r) for r in pages.values()), last_page=last)
+        return ok({"data": pages[n], "meta": meta})
+    return route
 
 
 # ────────────────────────────────────────────────────────────────────────
-# Signed URL construction
+# api_get_many: what is retryable, and all-or-nothing
 # ────────────────────────────────────────────────────────────────────────
 
-def test_api_get_appends_signed_query(handler, fake_signer):
-    req = Recorder([FakeResponse(200, {"ok": True})])
-    out = handler._api_get(
-        "/titles/dkw/chapters",
-        [("language", "en"), ("page", 1)],
-        object(),
-        req,
-        label="chapters",
+def test_empty_batch_never_starts_a_browser(monkeypatch):
+    """A run that touches no MangaFire URL must never pay a Chromium launch."""
+    monkeypatch.setattr(mangafire_vrf, "_call", lambda *a, **k: pytest.fail("worker called"))
+    assert mangafire_vrf.api_get_many([]) == []
+
+
+@pytest.mark.parametrize("result", [
+    {"status": 429, "data": {"message": "Too many attempts."}},
+    {"status": 503},
+    {"status": 0, "error": "network: TypeError: Failed to fetch"},
+    {"status": 200, "error": "decode: bad"},             # undecodable success
+    {"status": 403, "text": "<html>Just a moment...</html>"},  # Cloudflare page
+])
+def test_retryable_results_raise_read_error(reader, result):
+    reader(lambda p, q: result)
+    with pytest.raises(mangafire_vrf.MangaFireReadError) as exc:
+        mangafire_vrf.api_get("/titles/zx3")
+    assert exc.value.status == int(result.get("status") or 0)
+
+
+@pytest.mark.parametrize("result", [
+    err(404, "Not found."),
+    ok({"data": []}),
+])
+def test_answers_come_back_as_results(reader, result):
+    """A 404 or an empty list is the server's answer, not a failure: the
+    caller decides whether "missing" is acceptable."""
+    reader(lambda p, q: result)
+    assert mangafire_vrf.api_get("/titles/zx3") == result
+
+
+def test_batch_is_all_or_nothing(reader):
+    """One rate-limited page fails the whole batch: a chapter list missing a
+    page must be retried, never returned short."""
+    reader(lambda p, q: err(429, "Too many attempts.") if q.get("page") == 3 else ok({"data": []}))
+    with pytest.raises(mangafire_vrf.MangaFireReadError):
+        mangafire_vrf.api_get_many([("/t", [("page", n)]) for n in (2, 3, 4)])
+
+
+def test_bridge_timeout_is_a_read_error(monkeypatch):
+    def _hang(*a, **k):
+        raise concurrent.futures.TimeoutError()
+    monkeypatch.setattr(mangafire_vrf, "_call", _hang)
+    with pytest.raises(mangafire_vrf.MangaFireReadError, match="timed out"):
+        mangafire_vrf.api_get("/titles/zx3")
+
+
+@pytest.mark.parametrize("result,expected", [
+    (err(403, "Invalid token.", "invalid_token"), True),
+    (err(403, "Missing token."), True),                 # seen without a code
+    (err(403, "Forbidden", "forbidden"), False),        # code wins over message
+    ({"status": 403, "text": "<html>csrf token</html>"}, False),  # not the API's JSON
+    (err(401, "Invalid token.", "invalid_token"), False),
+])
+def test_token_rejection_classification(result, expected):
+    assert mangafire_vrf._is_token_rejection(result) is expected
+
+
+# ────────────────────────────────────────────────────────────────────────
+# _SignerSession.get_many: token rejection, clock, stale page
+# ────────────────────────────────────────────────────────────────────────
+
+class _ScriptedSession(mangafire_vrf._SignerSession):
+    """A session whose bootstrap always succeeds and whose in-page batches are
+    scripted. get_many's control flow runs for real."""
+
+    def __init__(self, batches, *, offsets=(0,), builds=("b1", "b2")):
+        super().__init__()
+        self.batches = list(batches)
+        self.offsets = list(offsets)
+        self.builds = list(builds)
+        self.bootstraps = []
+        self.sent = []
+
+    def _bootstrap(self, *, force=False):
+        n = len(self.bootstraps)
+        self.bootstraps.append(force)
+        self._ready = True
+        self._reader_info = {
+            "offsetS": self.offsets[min(n, len(self.offsets) - 1)],
+            "build": self.builds[min(n, len(self.builds) - 1)],
+        }
+        return True
+
+    def _run_batch(self, payload, gap_ms):
+        self.sent.append([p for p, _ in payload])
+        return self.batches.pop(0)
+
+
+def test_token_rejection_rebootstraps_once_and_resends_only_rejected():
+    """The site redeployed mid-run: one fresh navigation + scan, and only the
+    rejected reads go again (the others already have their answers)."""
+    s = _ScriptedSession([
+        [ok({"a": 1}), err(403, "Invalid token.", "invalid_token")],
+        [ok({"b": 2})],
+    ])
+    out = s.get_many([("/a", []), ("/b", [])])
+    assert out == [ok({"a": 1}), ok({"b": 2})]
+    assert s.bootstraps == [False, True]
+    assert s.sent == [["/a", "/b"], ["/b"]]
+
+
+def test_second_rejection_names_the_build_change():
+    s = _ScriptedSession([
+        [err(403, "Invalid token.", "invalid_token")],
+        [err(403, "Invalid token.", "invalid_token")],
+    ])
+    with pytest.raises(mangafire_vrf.MangaFireSigningError, match=r"b1 -> b2"):
+        s.get_many([("/a", [])])
+    assert s.bootstraps == [False, True]
+
+
+def test_off_clock_is_named_and_skips_the_rebootstrap():
+    """Tokens are timed by the device clock, so a fresh scan cannot help;
+    the message must point at the clock (decision D1: report, never patch)."""
+    s = _ScriptedSession([[err(403, "Invalid token.", "invalid_token")]], offsets=(-3600,))
+    with pytest.raises(mangafire_vrf.MangaFireSigningError, match=r"3600s ahead of"):
+        s.get_many([("/a", [])])
+    assert s.bootstraps == [False], "re-bootstrapped although the clock was the cause"
+
+
+def test_small_clock_offset_still_gets_the_rebootstrap():
+    s = _ScriptedSession([[err(403, "Invalid token.", "invalid_token")], [ok({})]], offsets=(30,))
+    assert s.get_many([("/a", [])]) == [ok({})]
+    assert s.bootstraps == [False, True]
+
+
+def test_cloudflare_page_mid_run_marks_the_reader_stale():
+    """The read itself is retryable (api_get_many raises); the next call must
+    re-navigate (re-running the Cloudflare check) instead of reusing the page."""
+    s = _ScriptedSession([[{"status": 403, "text": "<html>Just a moment...</html>"}]])
+    s.get_many([("/a", [])])
+    assert s._ready is False
+
+
+def test_failed_evaluate_is_a_read_error_and_marks_stale():
+    class _Broken(mangafire_vrf._SignerSession):
+        def _eval(self, script, arg=mangafire_vrf._EVAL_NOARG):
+            raise RuntimeError("Execution context was destroyed")
+
+    s = _Broken()
+    s._ready = True
+    with pytest.raises(mangafire_vrf.MangaFireReadError):
+        s._run_batch([["/a", []]], 0)
+    assert s._ready is False
+
+
+def test_bootstrap_failure_names_each_part_found():
+    """The triage line from memory diagnosing-site-changes: chunks but no
+    signer means the export changed shape — say so, not just 'no signer'."""
+    msg = mangafire_vrf._describe_bootstrap(
+        {"chunks": 4, "entries": 1, "axios": True, "signer": "", "page": "readyState=complete"}
     )
-    assert out == {"ok": True}
-    assert req.urls == [
-        "https://mangafire.to/api/titles/dkw/chapters?language=en&page=1&vrf=TOKEN1"
+    assert "chunks 4" in msg and "axios yes" in msg and "signer no" in msg
+    assert "decoder no" in mangafire_vrf._describe_bootstrap(
+        {"chunks": 4, "axios": True, "signer": "polyfill.js#a", "decoder": False}
+    )
+
+
+def test_bootstrap_probe_token_failure_with_off_clock_names_the_clock():
+    msg = mangafire_vrf._describe_bootstrap(
+        {"chunks": 4, "axios": True, "signer": "p.js#a", "probeStatus": 403,
+         "probeCode": "invalid_token", "offsetS": 900}
+    )
+    assert msg.startswith("MangaFire rejected the API token because this device's clock is 900s behind")
+
+
+def test_legacy_token_cache_is_deleted(monkeypatch, tmp_path):
+    """Tokens expire in minutes now; every entry of the old disk cache is a
+    guaranteed 403. Deleting it must be idempotent."""
+    monkeypatch.setenv("AIO_MANGAFIRE_PROFILE_DIR", str(tmp_path))
+    (tmp_path / "vrf-cache.json").write_text("{}", encoding="utf-8")
+    mangafire_vrf._discard_legacy_token_cache()
+    assert not (tmp_path / "vrf-cache.json").exists()
+    mangafire_vrf._discard_legacy_token_cache()
+
+
+def test_bootstrap_never_imports_the_entry_chunk():
+    """Importing the entry (`main-*.js`) in Patchright's isolated world boots a
+    second copy of the app, which wipes the live page (measured 2026-12-03:
+    page body ~160 000 chars → 141). The scan must skip it; this pins the guard
+    in the JS the bootstrap sends."""
+    js = mangafire_vrf._BOOTSTRAP_JS
+    assert "if (entries.has(u)) continue;" in js
+    assert js.index("if (entries.has(u)) continue;") < js.index("await import(u)")
+
+
+# ────────────────────────────────────────────────────────────────────────
+# Handler: v2 mapping and the list contract
+# ────────────────────────────────────────────────────────────────────────
+
+def test_detail_maps_the_v2_fields(handler, reader):
+    fake = reader(lambda p, q: ok({"data": {
+        "id": "zx3", "slug": "psyren", "url": "/title/zx3-psyren", "title": "PSYREN",
+        "status": "finished", "year": 2007, "poster": {"large": "https://s/p.webp"},
+        "synopsis_html": "A &quot;game&quot;.<br>Two.", "alt_titles": ["サイレン", " "],
+        "authors": [{"name": "Iwashiro"}], "artists": [{"name": "Iwashiro"}],
+        "genres": [{"name": "Action"}, {"title": "v1-shaped, ignored"}],
+        "languages": ["en", "ja"], "has_volumes": True,
+    }}))
+    ctx = handler.fetch_comic_context("https://mangafire.to/manga/psyren.zx3", object(), _no_http)
+    c = ctx.comic
+    assert fake.paths == ["/titles/zx3"]
+    assert (ctx.identifier, c["title"], c["status"], c["year"]) == ("zx3", "PSYREN", "Completed", 2007)
+    assert c["authors"] == ["Iwashiro"] and c["artists"] == ["Iwashiro"] and c["genres"] == ["Action"]
+    assert c["alt_names"] == ["サイレン"]
+    assert c["desc"] == 'A "game".\nTwo.'
+    assert c["_has_volumes"] is True
+    assert c["url"] == "https://mangafire.to/title/zx3-psyren"
+
+
+def test_unknown_series_raises(handler, reader):
+    reader(lambda p, q: err(404, "Not found."))
+    with pytest.raises(RuntimeError, match="empty/invalid detail"):
+        handler.fetch_comic_context("https://mangafire.to/title/zzzz-x", object(), _no_http)
+
+
+def test_chapters_page_one_then_rest_in_one_batch(handler, reader, monkeypatch):
+    monkeypatch.setattr(mangafire, "_MF_DELAY_REQUEST", 0.0)
+    pages = {
+        1: [_chapter_row("a1", 1, "unofficial", 5), _chapter_row("a2", 1, "official", 3)],
+        2: [_chapter_row("b1", 2)],
+        3: [_chapter_row("c1", 2.5, "unofficial")],
+    }
+    fake = reader(_paged(pages))
+    chapters = handler.get_chapters(_ctx(), object(), "en", _no_http)
+
+    assert len(fake.batches) == 2, "pages 2..N must go in ONE batch"
+    first_specs, _ = fake.batches[0]
+    assert dict(first_specs[0][1]) == {"language": "en", "sort": "number", "order": "asc",
+                                       "limit": 100, "page": 1, "with_total": 1}
+    rest_specs, _ = fake.batches[1]
+    assert [dict(q)["page"] for _p, q in rest_specs] == [2, 3]
+    assert [c["chap"] for c in chapters] == ["1", "2", "2.5"]
+    one = chapters[0]
+    assert one["hid"] == "a2", "official scan should win over unofficial"
+    assert one["url"] == "https://mangafire.to/title/zx3-psyren/chapter/a2"
+    assert one["uploaded"] == 3
+
+
+def test_throttle_reaches_inside_the_batch(handler, reader, monkeypatch):
+    """MANGAFIRE_DELAY_REQUEST must space reads inside a batch too, or
+    batching would silently bypass it."""
+    monkeypatch.setattr(mangafire, "_MF_DELAY_REQUEST", 0.25)
+    monkeypatch.setattr(mangafire.time, "sleep", lambda s: None)
+    fake = reader(_paged({1: [_chapter_row("a", 1)], 2: [_chapter_row("b", 2)]}))
+    handler.get_chapters(_ctx(), object(), "en", _no_http)
+    assert fake.batches[1][1] == 0.25
+
+
+def test_failing_list_page_raises_instead_of_truncating(handler, reader):
+    """THE contract change: a list page that fails must not end the list early.
+    A short list is persisted as the series' chapter set."""
+    route = _paged({1: [_chapter_row("a", 1)], 2: [_chapter_row("b", 2)], 3: [_chapter_row("c", 3)]})
+    reader(lambda p, q: {"status": 503} if q["page"] == 2 else route(p, q))
+    with pytest.raises(mangafire_vrf.MangaFireReadError):
+        handler.get_chapters(_ctx(), object(), "en", _no_http)
+
+
+def test_unexpected_4xx_on_a_list_page_raises(handler, reader):
+    route = _paged({1: [_chapter_row("a", 1)], 2: [_chapter_row("b", 2)]})
+    reader(lambda p, q: err(400, "Bad page.") if q["page"] == 2 else route(p, q))
+    with pytest.raises(mangafire.MangaFireApiAnswerError, match="HTTP 400"):
+        handler.get_chapters(_ctx(), object(), "en", _no_http)
+
+
+def test_list_that_grows_mid_read_is_followed_to_its_end(handler, reader):
+    """A chapter uploaded between page 1 and the batch pushes a row past the
+    last_page page 1 promised; that page then says has_more."""
+    def route(path, q):
+        n = int(q["page"])
+        rows = {1: [_chapter_row("a", 1)], 2: [_chapter_row("b", 2)], 3: [_chapter_row("c", 3)]}[n]
+        meta = {"page": n, "has_more": n < 3}
+        if n == 1:
+            meta.update(last_page=2)
+        return ok({"data": rows, "meta": meta})
+    fake = reader(route)
+    assert [c["chap"] for c in handler.get_chapters(_ctx(), object(), "en", _no_http)] == ["1", "2", "3"]
+    assert len(fake.batches) == 3
+
+
+def test_list_without_last_page_reads_sequentially(handler, reader):
+    reader(_paged({1: [_chapter_row("a", 1)], 2: [_chapter_row("b", 2)]}, total_pages=False))
+    assert [c["chap"] for c in handler.get_chapters(_ctx(), object(), "en", _no_http)] == ["1", "2"]
+
+
+def test_chapter_images_read_the_nested_page_list(handler, reader):
+    reader(lambda p, q: ok({"data": {"pages": {"items": [
+        {"url": "https://cdn/1.jpg"}, {"url": ""}, {"nourl": 1}, {"url": "https://cdn/2.jpg"},
+    ]}}}))
+    assert handler.get_chapter_images({"hid": "nxnxx0y"}, object(), _no_http) == [
+        "https://cdn/1.jpg", "https://cdn/2.jpg",
     ]
 
 
-def test_api_get_paramless_path_still_carries_vrf(handler, fake_signer):
-    req = Recorder([FakeResponse(200, {"data": {}})])
-    handler._api_get("/chapters/99", [], object(), req, label="pages")
-    assert req.urls == ["https://mangafire.to/api/chapters/99?vrf=TOKEN1"]
+def test_missing_chapter_is_empty_not_an_error(handler, reader):
+    reader(lambda p, q: err(404, "Not found."))
+    assert handler.get_chapter_images({"hid": "gone"}, object(), _no_http) == []
+
+
+def test_download_path_propagates_reader_failure(handler, monkeypatch):
+    """Download paths must fail LOUDLY. Returning [] would make pages_total==0,
+    and the completeness gate never fires on a zero-page chapter — the
+    empty_content trap documented for comix."""
+    def _boom(*a, **k):
+        raise mangafire_vrf.MangaFireSigningError("no browser")
+    monkeypatch.setattr(mangafire_vrf, "_call", _boom)
+    with pytest.raises(mangafire_vrf.MangaFireSigningError):
+        handler.get_chapter_images({"hid": "123"}, object(), _no_http)
 
 
 # ────────────────────────────────────────────────────────────────────────
-# Token-rejection backstop
+# Handler: search
 # ────────────────────────────────────────────────────────────────────────
 
-def test_token_rejection_triggers_exactly_one_resign(handler, fake_signer):
-    """A rejected token means the site redeployed and rotated the key under our
-    cached token. Re-sign once against the fresh bundle; the retry must carry
-    the NEW token, not the rejected one."""
-    req = Recorder([
-        FakeResponse(403, {"message": "Invalid token."}),
-        FakeResponse(200, {"data": {"title": "X"}}),
-    ])
-    out = handler._api_get("/titles/dkw", [], object(), req, label="detail")
-    assert out == {"data": {"title": "X"}}
-    assert len(fake_signer) == 2, "should have re-signed once"
-    assert req.urls[0].endswith("vrf=TOKEN1")
-    assert req.urls[1].endswith("vrf=TOKEN2")
+def test_search_maps_v2_rows(handler, reader):
+    fake = reader(lambda p, q: ok({"data": [
+        {"id": "zx3", "title": "PSYREN", "url": "/title/zx3-psyren", "latest_chapter": 146,
+         "year": 2007, "poster": {"medium": "https://s/m.webp"}},
+        {"id": "zx3", "title": "dup", "url": "/title/zx3-psyren?x=1"},
+    ], "meta": {"has_more": False}}))
+    hits = handler.search("psyren", object(), _no_http, limit=5)
+    assert fake.batches[0][0] == [("/titles", [("keyword", "psyren"), ("limit", 5)])]
+    assert [(h.title, h.url, h.chapter_count_hint, h.year) for h in hits] == [
+        ("PSYREN", "https://mangafire.to/title/zx3-psyren", 146, 2007),
+    ]
 
 
-def test_token_rejection_gives_up_after_second_failure(handler, fake_signer):
-    """Two rejections in a row is not a rotation — stop, don't loop."""
-    req = Recorder([
-        FakeResponse(403, {"message": "Missing token."}),
-        FakeResponse(403, {"message": "Missing token."}),
-    ])
-    assert handler._api_get("/titles/dkw", [], object(), req, label="detail") is None
-    assert len(req.urls) == 2
-    assert len(fake_signer) == 2
+def test_search_degrades_to_empty_without_a_reader(handler, monkeypatch):
+    """Raising here would let search_orchestrator's persistent ProbeFailureCache
+    blocklist mangafire.to for an hour (threshold 2, TTL 1h) — including after
+    the user installs the missing browser dependency. Same deliberate override
+    of base.py:search's propagate rule that sites/comix.py:search makes."""
+    def _boom(*a, **k):
+        raise mangafire_vrf.MangaFireSigningError("no browser")
+    monkeypatch.setattr(mangafire_vrf, "_call", _boom)
+    assert handler.search("frieren", object(), _no_http, limit=5) == []
 
 
-def test_non_token_403_is_not_retried(handler, fake_signer):
-    """A plain 403 (a real block) must not burn a second signing round-trip."""
-    req = Recorder([FakeResponse(403, {"message": "Forbidden"})])
-    assert handler._api_get("/titles/dkw", [], object(), req, label="detail") is None
-    assert len(fake_signer) == 1
+def test_search_propagates_a_retryable_failure(handler, reader):
+    """A 5xx is the site being down: the orchestrator's failure cache should
+    see it, as it saw make_request's HTTP errors before."""
+    reader(lambda p, q: {"status": 502})
+    with pytest.raises(mangafire_vrf.MangaFireReadError):
+        handler.search("frieren", object(), _no_http, limit=5)
+
+
+def test_search_4xx_is_no_hits_not_a_site_failure(handler, reader):
+    """A 4xx for one query (422 on an odd keyword, say) is not the site being
+    down; raising would cost mangafire a ProbeFailureCache strike. Same
+    contract search had before the API moved into the browser."""
+    reader(lambda p, q: err(422, "The keyword field is invalid."))
+    assert handler.search("??", object(), _no_http, limit=5) == []
+
+
+def test_search_reports_busy_when_contention_defeated_it(handler, monkeypatch):
+    def _boom(*a, **k):
+        raise mangafire_vrf.MangaFireSigningError("profile held")
+    monkeypatch.setattr(mangafire_vrf, "_call", _boom)
+    monkeypatch.setattr(mangafire_vrf, "_PROFILE_CONTENDED", True)
+    with pytest.raises(SiteBusyError) as exc:
+        handler.search("frieren", object(), _no_http, limit=5)
+    assert exc.value.reason == "profile_busy"
+
+
+def test_search_reports_busy_when_a_contended_read_fails(handler, reader, monkeypatch):
+    """On a temporary profile a failed read is typically a Cloudflare check
+    only the shared profile's saved session passes: contention, not the site."""
+    monkeypatch.setattr(mangafire_vrf, "_PROFILE_CONTENDED", True)
+    reader(lambda p, q: {"status": 403, "text": "<html>Just a moment...</html>"})
+    with pytest.raises(SiteBusyError):
+        handler.search("frieren", object(), _no_http, limit=5)
 
 
 # ────────────────────────────────────────────────────────────────────────
@@ -211,46 +550,6 @@ def test_html_403_mentioning_token_is_still_rate_limiting():
 
 def test_404_never_reads_as_rate_limiting():
     assert looks_like_cloudflare_rate_limit(FakeResponse(404, {})) is False
-
-
-# ────────────────────────────────────────────────────────────────────────
-# Failure surfaces
-# ────────────────────────────────────────────────────────────────────────
-
-def test_search_degrades_to_empty_when_signing_unavailable(handler, monkeypatch):
-    """Raising here would let search_orchestrator's persistent ProbeFailureCache
-    blocklist mangafire.to for an hour (threshold 2, TTL 1h) — including after
-    the user installs the missing browser dependency. Same deliberate override
-    of base.py:search's propagate rule that sites/comix.py:search makes."""
-    def _boom(path, pairs=()):
-        raise mangafire_vrf.MangaFireSigningError("no browser")
-
-    monkeypatch.setattr(mangafire_vrf, "sign_api_query", _boom)
-    assert handler.search("frieren", object(), Recorder([]), limit=5) == []
-
-
-def test_download_path_propagates_signing_failure(handler, monkeypatch):
-    """Download paths must fail LOUDLY. Returning [] would make pages_total==0,
-    and the completeness gate never fires on a zero-page chapter — the
-    empty_content trap documented for comix."""
-    def _boom(path, pairs=()):
-        raise mangafire_vrf.MangaFireSigningError("no browser")
-
-    monkeypatch.setattr(mangafire_vrf, "sign_api_query", _boom)
-    with pytest.raises(mangafire_vrf.MangaFireSigningError):
-        handler.get_chapter_images({"hid": "123"}, object(), Recorder([]))
-
-
-def test_sign_api_queries_empty_input_never_starts_a_browser():
-    """Zero specs must be a pure no-op — a run that touches no mangafire URL
-    must never pay a Chromium launch."""
-    assert mangafire_vrf.sign_api_queries([]) == []
-
-
-def test_sign_api_query_raises_when_signer_returns_nothing(monkeypatch):
-    monkeypatch.setattr(mangafire_vrf, "sign_api_queries", lambda specs: [None])
-    with pytest.raises(mangafire_vrf.MangaFireSigningError):
-        mangafire_vrf.sign_api_query("/titles/x")
 
 
 # ────────────────────────────────────────────────────────────────────────
@@ -296,20 +595,6 @@ def test_unavailable_reason_is_collapsed_to_one_line():
     assert "\n" not in reason
     assert len(reason) <= 200
     assert reason.startswith("launch failed:")
-
-
-def test_cached_tokens_still_serve_with_signer_disabled(monkeypatch, tmp_path):
-    """The kill-switch is checked in _start, not in sign(), so a disk cache
-    populated by an earlier run keeps working on a browser-less machine."""
-    monkeypatch.setenv("AIO_MANGAFIRE_PROFILE_DIR", str(tmp_path))
-    monkeypatch.setenv("AIO_MANGAFIRE_NO_SIGNER", "1")
-    session = mangafire_vrf._SignerSession()
-    session._namespace = "ns"
-    key = mangafire_vrf._cache_key("/titles/x", [])
-    session._remember(key, {"vrf": "CACHED", "query": "vrf=CACHED"})
-
-    out = session.sign([("/titles/x", [])])
-    assert out == [{"vrf": "CACHED", "query": "vrf=CACHED"}]
 
 
 # ────────────────────────────────────────────────────────────────────────
@@ -435,10 +720,10 @@ def test_cf_verdict_is_sticky_so_later_calls_dont_re_poll(monkeypatch):
     assert calls == [], "re-polled after a sticky Cloudflare verdict"
 
 
-def test_cf_block_names_cloudflare_in_the_signing_error(monkeypatch):
-    """The whole point of the bug report: the message must name the real cause.
-    'could not sign ... (browser-backed signer unavailable)' sent the user
-    looking at the signer for a network-level block."""
+def test_cf_block_names_cloudflare_in_the_reader_error(monkeypatch):
+    """The message must name the real cause: 'could not read the MangaFire
+    API (browser-backed reader unavailable)' would send the user looking at
+    the reader for a network-level block."""
     from sites import crawlee_utils
 
     session = _FakeSession()
@@ -446,10 +731,10 @@ def test_cf_block_names_cloudflare_in_the_signing_error(monkeypatch):
     monkeypatch.setattr(crawlee_utils, "interactive_solve_allowed", lambda: False)
     session._ensure_cleared()
 
-    monkeypatch.setattr(mangafire_vrf, "sign_api_queries", lambda specs: [None])
     with pytest.raises(mangafire_vrf.MangaFireSigningError) as exc:
-        mangafire_vrf.sign_api_query("/titles/kjp9")
+        session.get_many([("/titles/kjp9", [])])
     assert "Cloudflare" in str(exc.value)
+    assert mangafire_vrf._BOOTSTRAP_JS not in session.evals
 
 
 def test_no_interactive_env_blocks_the_prompt():
@@ -503,90 +788,6 @@ def test_ua_relaunch_is_bounded():
 
     sig = inspect.signature(mangafire_vrf._SignerSession._start)
     assert "_ua_relaunch" in sig.parameters
-
-
-# ────────────────────────────────────────────────────────────────────────
-# Browser-backed API transport
-# ────────────────────────────────────────────────────────────────────────
-
-def test_api_stays_on_http_until_cloudflare_challenges(handler, fake_signer):
-    """Costs one bool when Cloudflare is off — the 'only signing needs a
-    browser' property has to survive this change."""
-    type(handler)._api_via_browser = False
-    rec = Recorder([FakeResponse(200, {"data": {"title": "X"}})])
-    out = handler._api_get("/titles/kjp9", [], object(), rec, label="detail")
-    assert out == {"data": {"title": "X"}}
-    assert len(rec.urls) == 1
-    assert type(handler)._api_via_browser is False
-
-
-def test_challenged_http_switches_to_the_browser(handler, fake_signer, monkeypatch):
-    type(handler)._api_via_browser = False
-    fetched = []
-
-    def _browser_fetch(url):
-        fetched.append(url)
-        return {"status": 200, "body": json.dumps({"data": {"title": "Saiki"}})}
-
-    monkeypatch.setattr(mangafire_vrf, "fetch_api_json", _browser_fetch)
-    rec = Recorder([FakeResponse(403, None, ctype="text/html", text=CF_INTERSTITIAL)])
-
-    out = handler._api_get("/titles/kjp9", [], object(), rec, label="detail")
-    assert out == {"data": {"title": "Saiki"}}
-    assert fetched and "vrf=" in fetched[0], "browser must fetch the SIGNED url"
-    assert type(handler)._api_via_browser is True
-    type(handler)._api_via_browser = False
-
-
-def test_browser_switch_is_sticky(handler, fake_signer, monkeypatch):
-    """Re-paying a guaranteed-403 HTTP round trip on every later call is pure
-    latency once the site is known to be challenging."""
-    type(handler)._api_via_browser = True
-    monkeypatch.setattr(
-        mangafire_vrf,
-        "fetch_api_json",
-        lambda url: {"status": 200, "body": json.dumps({"ok": True})},
-    )
-    rec = Recorder([])
-    assert handler._api_get("/titles/kjp9", [], object(), rec, label="detail") == {"ok": True}
-    assert rec.urls == [], "went back to HTTP after switching to the browser"
-    type(handler)._api_via_browser = False
-
-
-def test_token_rejection_retry_still_works_on_the_browser_path(
-    handler, fake_signer, monkeypatch
-):
-    """The response adapter exists so _is_token_rejection keeps working
-    whichever transport produced the bytes — otherwise the one-shot re-sign
-    silently stops firing exactly where it is most needed."""
-    type(handler)._api_via_browser = True
-    bodies = [
-        {"status": 403, "body": json.dumps({"message": "Invalid token."})},
-        {"status": 200, "body": json.dumps({"data": {"title": "OK"}})},
-    ]
-    monkeypatch.setattr(mangafire_vrf, "fetch_api_json", lambda url: bodies.pop(0))
-    out = handler._api_get("/titles/kjp9", [], object(), Recorder([]), label="detail")
-    assert out == {"data": {"title": "OK"}}
-    assert len(fake_signer) == 2, "expected exactly one re-sign"
-    type(handler)._api_via_browser = False
-
-
-def test_browser_fetch_unavailable_returns_none_not_garbage(
-    handler, fake_signer, monkeypatch
-):
-    type(handler)._api_via_browser = True
-    monkeypatch.setattr(mangafire_vrf, "fetch_api_json", lambda url: None)
-    assert handler._api_get("/titles/kjp9", [], object(), Recorder([]), label="detail") is None
-    type(handler)._api_via_browser = False
-
-
-def test_browser_response_adapter_is_requests_shaped():
-    from sites.mangafire import _BrowserApiResponse
-
-    r = _BrowserApiResponse(403, json.dumps({"message": "Missing token."}))
-    assert r.status_code == 403
-    assert MangaFireSiteHandler._is_token_rejection(r) is True
-    assert r.json()["message"] == "Missing token."
 
 
 def test_background_block_does_not_poison_a_later_foreground_download(monkeypatch):
@@ -1186,54 +1387,3 @@ def test_callers_permission_reaches_the_worker_thread(monkeypatch):
         assert mangafire_vrf._call("_probe_permission", _timeout_s=10) is False
     # The grant is per call — it must not stick to the worker.
     assert mangafire_vrf._call("_probe_permission", _timeout_s=10) is False
-
-
-def test_cache_flush_merges_tokens_a_peer_wrote(monkeypatch, tmp_path):
-    """Temporary-profile sessions write the shared cache without holding the
-    shared lock, so a flush must not drop a peer's newer tokens."""
-    _shared(monkeypatch, tmp_path)
-    a, b = mangafire_vrf._SignerSession(), mangafire_vrf._SignerSession()
-    for s in (a, b):
-        s._namespace = "ns1"
-        s._load_cache()
-    a._remember("k_a", {"vrf": "A", "query": "q=a"})
-    b._remember("k_b", {"vrf": "B", "query": "q=b"})
-    a._flush_cache()
-    b._flush_cache()
-    fresh = mangafire_vrf._SignerSession()
-    fresh._namespace = "ns1"
-    assert fresh._cached("k_a") == {"vrf": "A", "query": "q=a"}
-    assert fresh._cached("k_b") == {"vrf": "B", "query": "q=b"}
-
-
-def test_purge_is_not_undone_by_the_merge(monkeypatch, tmp_path):
-    _shared(monkeypatch, tmp_path)
-    s = mangafire_vrf._SignerSession()
-    s._namespace = "ns1"
-    s._remember("k", {"vrf": "V", "query": "q"})
-    s._flush_cache()
-    s.purge_namespace()
-    fresh = mangafire_vrf._SignerSession()
-    fresh._namespace = "ns1"
-    assert fresh._cached("k") is None, "purged tokens came back from disk"
-
-
-def test_search_reports_busy_when_contention_defeated_it(handler, monkeypatch):
-    from sites.base import SiteBusyError
-
-    def _boom(path, pairs=()):
-        raise mangafire_vrf.MangaFireSigningError("profile held")
-
-    monkeypatch.setattr(mangafire_vrf, "sign_api_query", _boom)
-    monkeypatch.setattr(mangafire_vrf, "_PROFILE_CONTENDED", True)
-    with pytest.raises(SiteBusyError) as exc:
-        handler.search("frieren", object(), Recorder([]), limit=5)
-    assert exc.value.reason == "profile_busy"
-
-
-def test_search_reports_busy_when_a_contended_read_fails(handler, fake_signer, monkeypatch):
-    from sites.base import SiteBusyError
-
-    monkeypatch.setattr(mangafire_vrf, "_PROFILE_CONTENDED", True)
-    with pytest.raises(SiteBusyError):
-        handler.search("frieren", object(), Recorder([FakeResponse(500, {})]), limit=5)

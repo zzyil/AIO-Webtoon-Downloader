@@ -355,7 +355,7 @@ Start-Sleep -Seconds 15
 
 | line | what a wrong value means |
 |---|---|
-| `asyncSum = 42` | **the load-bearing one.** `evaluateJavascript` does not await promises; if the wrapper in `buildEvalScript` breaks, this reads `{}` and every MangaFire token silently comes back null |
+| `asyncSum = 42` | **the load-bearing one.** `evaluateJavascript` does not await promises; if the wrapper in `buildEvalScript` breaks, this reads `{}` and every MangaFire API read silently comes back empty |
 | `userAgent = …(wv)…` | the real WebView UA. It must be whatever actually goes on the wire — a pinned or guessed value invalidates any clearance bound to it |
 | `title = "…"` | JSON-encoded, because `evaluate` returns JSON. `content` is the only op that returns raw text |
 | `html = N chars` | > 10000 for a real site. A few hundred usually means an interstitial |
@@ -661,9 +661,10 @@ MangaDex API and can never download.
 | Queue bar indeterminate, `Ch. 0/0` | no `chapters_selected` event parsed. aio-dl.py emits **`total`**, not `count` |
 | Logs screen empty during a run | `LogTail` follows logcat from "now" and only runs while the screen is open. Open Logs BEFORE starting the download |
 | `[run] exit=` never appears | it is logged when the job lands in the repository's history. If the Activity was destroyed, fall back to `AioService: download finished exit=` |
-| `asyncSum = {}` instead of `42` | the promise wrapper broke. `evaluateJavascript` returns the SYNCHRONOUS result, so an un-awaited promise stringifies to `{}` — and MangaFire then reports every token as null, which looks like a site problem |
-| MangaFire: `no vrf signer among 0 module candidates` | the page never really loaded — usually an interstitial was scraped instead. Run Test 5 against `https://mangafire.to/` and look at `html = N chars` |
-| MangaFire: `vrf signer ready` on EVERY run | expected, not a cache miss. The disk cache is namespaced on the signer chunk URL, which is only knowable after loading the page, so the ~800ms bootstrap always happens once per process. Tokens themselves still come from disk — confirm by checking `vrf-cache.json` is byte-identical after a second run |
+| `asyncSum = {}` instead of `42` | the promise wrapper broke. `evaluateJavascript` returns the SYNCHRONOUS result, so an un-awaited promise stringifies to `{}` — and MangaFire then reports every read as empty, which looks like a site problem |
+| MangaFire: `site reader not found: chunks 0 …` | the page never really loaded — usually an interstitial was scanned instead. Run Test 5 against `https://mangafire.to/` and look at `html = N chars`. `chunks N` but `signer no` means the site changed its export shape (memory `diagnosing-site-changes`) |
+| MangaFire: `API reader ready` on EVERY run | expected. Nothing is cached across processes: the site's tokens expire within minutes, so each process loads the page and scans it once |
+| MangaFire: `rejected the API token because this device's clock is Ns …` | the device clock is off by more than a minute; the site's tokens are timed by it. Turn on automatic time |
 | a whole Activity renders BLACK, no exception anywhere | a WebView in that window was measured to **zero height** and took the window's rendering down with it. Check the layout with `adb shell uiautomator dump` before suspecting Chromium — the semantics tree shows the real bounds. This is what `StatusCallout`'s `fillMaxHeight` spine did before it was pinned to `IntrinsicSize.Min` |
 | the verification window never opens | the loop guard already offered that host once this run. `DownloadService` clears it per run and `forceNextChallenge()` clears it too; outside those, one host gets one prompt |
 | library grid empty but the folder has series | a series needs a directory directly under `manga/`; dotted names are skipped. Check `AioLibrary` for a scan error, and confirm `scan_library` sees them: the payload is `aio_android.scan_library()` |

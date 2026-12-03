@@ -379,7 +379,7 @@ Search-capable: 298.
 | Bucket | N | Notes |
 |---|---|---|
 | CF rescue silently dead | **244 handlers / 2 call sites** | `sites/madara.py:757` (all 244, shared `_fetch_html`, 0 subclass overrides **[EXEC]**) + `sites/manhwaread.py:111` (images). census-b's "245" double-counts `manhwaread`, which *is* a `MadaraSiteHandler` |
-| Browser through the seam — works | 2 | `violetscans` (`sites/playwright_utils.py:29-41`), `mangafire` vrf (`sites/mangafire_vrf.py:356-365`) |
+| Browser through the seam — works | 2 | `violetscans` (`sites/playwright_utils.py:29-41`), `mangafire` API reader (`sites/mangafire_vrf.py`, grep `_BOOTSTRAP_JS`) |
 | Fast-download degraded (speed only) | 2 | `SUPPORTS_FAST_DOWNLOAD = _CURL_CFFI_AVAILABLE` → False (`sites/mangafire.py:127`, `sites/linewebtoon.py:193`); auto fallback `aio-dl.py:6687-6689` |
 | WebP-probe degraded | ≥1 | `atsumaru` (`sites/atsumaru.py:17`) and any WebP CDN — rating falls back to cover/seed and **the UI says so**: `Icons.Filled.Warning`, `contentDescription = "Rating not measured from chapter pages"` (`ui/screens/SearchScreen.kt:71`, `:399-408`). The one degradation surfaced honestly |
 | CF recovers via the WebView (ungated) | 2 | `likemanga` (`sites/likemanga.py:73-77`, `:156-161`, `:221-223`), `kappabeast` (`sites/kappabeast.py:102-107`) |
@@ -391,7 +391,7 @@ Search-capable: 298.
 | tapas locked-chapter multi-source rescue | WORKS + dedicated Compose callout | PARITY | `sites/tapas.py:447`, `:514`; `ui/screens/DownloadScreen.kt:189-228` |
 | tapas BGM / LINE Webtoon motion + AudioCloud aux (`_aio/` in CBZ) | WORKS — plain HTTP + stdlib `zipfile`, no PIL, no curl_cffi, no browser | PARITY | `aio-dl.py:4525-4570`, `:4573-4605`, `:11511-11558`; `sites/linewebtoon.py:700-753` |
 | `--no-sidecar-assets` opt-out | **MISSING** | GAP | Not in `_BOOL_FLAGS` (`aio_android.py:958-977`); desktop `aio-dl.py:8490`. Matters more than cosmetic: `_fetch_binary_asset_bytes` is **watchdog-EXEMPT** by design (`aio-dl.py:4541-4549`), so a slow audio CDN extends per-chapter wall time on a metered radio with no way to decline |
-| mangafire vrf signing | WORKS through the seam | PARITY | `sites/mangafire_vrf.py:356-365`, `:419-438`; profile pin `aio_android.py:136-138` |
+| mangafire API reader (signer + decoder, 2026-12-03 v2 API) | WORKS through the seam — **not yet device-verified on the v2 reader** | PARITY | `sites/mangafire_vrf.py` (grep `_BOOTSTRAP_JS`, `_GET_MANY_JS`); profile pin `aio_android.py` (grep `AIO_MANGAFIRE_PROFILE_DIR`) |
 | AniList enrichment (module capability) | Module works (only `requests` + vendored pure-Python rapidfuzz) — **but unreachable**, see §3.4 | GAP | `sites/external_metadata.py:41-51`; `android/app/build.gradle.kts:217` |
 | comix `/@waf/` CAPTCHA handoff | BROKEN (moot) | DELIBERATE | `sites/comix.py:2581`, `:5028` |
 | comix sign-in (`--comix-login`) | MISSING (zero Kotlin matches) | DELIBERATE | `aio-dl.py:8528`; `UI-source/electron/main.js:916-943` |

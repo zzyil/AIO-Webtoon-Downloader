@@ -146,7 +146,7 @@ def test_evaluate_json_null_is_none(backend, bridge):
 
 
 def test_evaluate_non_json_result_comes_back_as_the_raw_string(backend, bridge):
-    # Deliberate: the vrf bootstrap checks isinstance(dict) and reports its own
+    # Deliberate: the MangaFire reader bootstrap checks isinstance(dict) and reports its own
     # error, which is more useful than a JSONDecodeError from in here.
     bridge.eval_result = "not json at all"
     assert backend.evaluate("() => 1") == "not json at all"

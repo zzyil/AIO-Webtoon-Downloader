@@ -40,9 +40,10 @@ would be two places to keep correct.
 
 **MangaFire works, and so does any Cloudflare-challenged site.** `browser/`
 implements `sites/browser_backend.py`'s protocol over Android's WebView, so the
-two paths that needed a real browser now have one: MangaFire's `vrf=` signer
-(which can only be run, never reimplemented — see the invariant in the repo
-CLAUDE.md) and interactive challenge solving. The latter is the one place this
+two paths that needed a real browser now have one: MangaFire's API reader
+(it runs the site's own `vrf=` signer and response decoder, which can only be
+run, never reimplemented — see sites/mangafire_vrf.py's header) and interactive
+challenge solving. The latter is the one place this
 port beats the desktop: zendriver has to drive a headless browser at a check
 designed to reject exactly that, while here the page is simply shown to the
 person holding the device.
@@ -65,7 +66,7 @@ crawlee_utils ─┘         │
 ```
 
 **One WebView per profile, not one per process.** MangaFire bootstraps
-`window.__aioMfSign` into a live page and reuses it for the whole run, so an
+`window.__aioMfGetMany` into a live page and reuses it for the whole run, so an
 unrelated `fetch_html_playwright` navigation sharing that WebView would wipe it —
 intermittently, depending on which sites a run touched. Cookies stay shared
 regardless (`CookieManager` is process-global), which is what lets one solved
@@ -74,7 +75,7 @@ challenge count everywhere.
 Two things the bridge must get right, both of which fail silently otherwise:
 
 - **Promises.** `evaluateJavascript` does *not* await a returned promise, so an
-  async signer comes back as `{}` and every token reads as null. `buildEvalScript`
+  async API read comes back as `{}` and every read looks empty. `buildEvalScript`
   wraps the call and settles through a one-method JavaScript interface.
 - **The User-Agent.** Read off `settings.userAgentString`, never
   `navigator.userAgent` — the moment anything overrides the UA the page reports

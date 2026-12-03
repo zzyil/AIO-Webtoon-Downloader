@@ -5,7 +5,7 @@ path in this repo talks to, plus a per-profile registry that hands out backend
 instances lazily.
 
 Who reads from it:
-  * sites/mangafire_vrf.py  — vrf signing (goto + evaluate only)
+  * sites/mangafire_vrf.py  — MangaFire's in-page API reader (goto + evaluate only)
   * sites/playwright_utils.py — fetch_html_playwright (goto + content)
   * sites/crawlee_utils.py  — get_cf_session (solve_challenge + cookies)
 
@@ -43,15 +43,15 @@ resolved value must be JSON-serializable.
 
 This mirrors Playwright's `page.evaluate(expression, arg)` semantics exactly,
 because that is what sites/mangafire_vrf.py's `_BOOTSTRAP_JS` (returns a
-promise, takes no arg) and `_SIGN_BATCH_JS` (async, takes one arg) already
+promise, takes no arg) and `_GET_MANY_JS` (async, takes one arg) already
 depend on. Playwright auto-awaits; **Android's WebView.evaluateJavascript does
 NOT** — a WebView backend has to wrap the call itself, roughly:
 
     Promise.resolve((<script>)(<arg JSON>)).then(v => Bridge.resolve(id, JSON.stringify(v)))
 
 Getting this wrong fails in the most confusing possible way: the bootstrap
-returns `{}` (a stringified un-awaited Promise) and every signature comes back
-null. Cross-file: grep _BOOTSTRAP_JS in sites/mangafire_vrf.py.
+returns `{}` (a stringified un-awaited Promise) and every read reports the
+site reader as not found. Cross-file: grep _BOOTSTRAP_JS in sites/mangafire_vrf.py.
 ---------------------------------------------------------------------------
 """
 
@@ -199,8 +199,8 @@ def custom_backend(profile: str = "default") -> Optional[BrowserBackend]:
 
     Concretely, that preserves things a generic backend would quietly drop —
     sites/playwright_utils.py's `ignore_https_errors` and pinned UA, and
-    sites/mangafire_vrf.py's signer session, which is verified byte-for-byte
-    against tokens the live site emitted. Rewriting those to go through here
+    sites/mangafire_vrf.py's reader session, which runs its scan in Patchright's
+    isolated world on purpose (see that module's header). Rewriting those to go through here
     would be a refactor with no desktop upside and real desktop risk.
 
     Returns None (never raises) when no factory is installed.

@@ -37,7 +37,8 @@ import kotlin.concurrent.withLock
  * JSON string because a Kotlin `List`/`Map` does not survive the trip.
  *
  * WHAT IT UNBLOCKS: MangaFire (every `/api/…` call needs a `vrf=` signature that
- * only the site's own obfuscated JS can mint) and any Cloudflare-challenged
+ * only the site's own obfuscated JS can mint, and answers come back encrypted
+ * for the site's own decoder) and any Cloudflare-challenged
  * Madara/MangaThemesia site. Both were hard failures before this existed.
  *
  * (That path is spelled with an ellipsis on purpose: Kotlin block comments
@@ -48,11 +49,12 @@ import kotlin.concurrent.withLock
  * ── ONE WEBVIEW PER PROFILE, AND WHY THAT MATTERS ─────────────────────────
  * `sites/browser_backend.py` hands out backends by profile name ("mangafire",
  * "fetch", "cf"), and it would be tempting to collapse them all onto one WebView
- * since Android has only one Chromium. That would be a bug: MangaFire's signer
- * bootstraps `window.__aioMfSign` into a live page and REUSES it for the rest of
- * the run, so an unrelated `fetch_html_playwright` navigation on the same
- * WebView would wipe it. The symptom — "signer missing after bootstrap" — would
- * be intermittent and would depend on which sites the run happened to touch.
+ * since Android has only one Chromium. That would be a bug: MangaFire's API
+ * reader bootstraps `window.__aioMfGetMany` into a live page and REUSES it for
+ * the rest of the run, so an unrelated `fetch_html_playwright` navigation on the
+ * same WebView would wipe it. The symptom — a full re-bootstrap on reads that
+ * should be instant, or "reader missing after bootstrap" mid-read — would be
+ * intermittent and would depend on which sites the run happened to touch.
  * Profiles are already the isolation unit at the seam, so they are the isolation
  * unit here. Cookies stay shared regardless (CookieManager is process-global),
  * which is exactly what we want: a challenge solved anywhere counts everywhere.
@@ -217,10 +219,9 @@ class ProfileBridge internal constructor(
         Log.i(TAG, "$profile: $host is showing a bot check; handing it to the user")
         // Throws when the user declines or the wait expires. That propagates as a
         // Python exception, which is the honest outcome: MangaFire's bootstrap
-        // then reports "could not load … for signing: site verification was not
-        // completed" instead of the maximally confusing "no vrf signer among 0
-        // module candidates" it would print after silently scraping an
-        // interstitial.
+        // then reports "could not load https://mangafire.to: …" with the
+        // solver's reason, instead of the misleading "site reader not found:
+        // chunks 0 …" it would print after silently scanning an interstitial.
         ChallengeSolver.solve(appContext, url, CHALLENGE_SOLVE_TIMEOUT_MS)
         navigate(url, timeoutMs.toLong())
     }
@@ -491,7 +492,7 @@ class ProfileBridge internal constructor(
         /**
          * Ceiling on ONE script settling. Sits just under
          * `sites/mangafire_vrf.py:_BOOTSTRAP_TIMEOUT_S` (120s) on purpose: if
-         * this outlived that, the signer's Future would give up while this
+         * this outlived that, the reader's Future would give up while this
          * thread stayed blocked, wedging its worker for every later call.
          */
         const val EVAL_TIMEOUT_MS = 110_000L

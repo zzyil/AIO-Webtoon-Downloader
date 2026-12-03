@@ -15,7 +15,7 @@ The three rules these pin, all of which have a real trap behind them:
      not "keep what it was", it is "switch to EPUB".
   2. The throttle flags come from the CURRENT settings, never the saved run.
   3. Deletion is confined to `<work_dir>/tmp_*`. The working directory also
-     holds the browser profiles and the vrf token cache; a malformed path must
+     holds the browser profiles; a malformed path must
      not be able to take those with it.
 
 Cross-file: android/.../core/ResumeRepository.kt (the caller),
@@ -337,7 +337,7 @@ def test_deletes_a_tmp_folder(workspace):
 
 
 def test_refuses_the_work_dir_itself(workspace):
-    """The working directory holds the browser profiles and the vrf cache.
+    """The working directory holds the browser profiles.
     "Discard this download" must never be able to mean "discard the browser
     session every site is relying on"."""
     work, _ = workspace

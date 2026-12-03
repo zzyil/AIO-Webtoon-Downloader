@@ -474,13 +474,13 @@ def test_flamecomics_strip_html_plain_text_passthrough():
 # ---------------------------------------------------------------------------
 
 # MangaFire's 2026 relaunch replaced the scraped series page with a JSON detail
-# endpoint (/api/titles/{hid}); fetch_comic_context now reads authors/artists/
-# genres/desc/cover/etc. straight from the payload. See sites/mangafire.py.
+# endpoint (/titles/{hid}, v2 since 2026-12-03: snake_case keys, people under
+# `name`); fetch_comic_context reads authors/artists/genres/desc/cover/etc.
+# straight from the payload. See sites/mangafire.py.
 
 _MANGAFIRE_DETAIL_JSON = {
     "data": {
-        "id": 123,
-        "hid": "x",
+        "id": "x",
         "slug": "test-series",
         "title": "Test Series",
         "type": "manga",
@@ -490,12 +490,12 @@ _MANGAFIRE_DETAIL_JSON = {
             "medium": "https://cdn.example.com/c@280.jpg",
             "large": "https://cdn.example.com/c.jpg",
         },
-        "synopsisHtml": "Sung Jinwoo, also known as &quot;the weakest hunter&quot;.<br>Second line.",
-        "altTitles": ["テスト"],
+        "synopsis_html": "Sung Jinwoo, also known as &quot;the weakest hunter&quot;.<br>Second line.",
+        "alt_titles": ["テスト"],
         "year": 2017,
-        "genres": [{"id": 1, "title": "Action"}, {"id": 2, "title": "Fantasy"}],
-        "authors": [{"id": 10, "title": "Test Author"}],
-        "artists": [{"id": 11, "title": "Test Studio"}],
+        "genres": [{"id": 1, "name": "Action"}, {"id": 2, "name": "Fantasy"}],
+        "authors": [{"id": 10, "name": "Test Author"}],
+        "artists": [{"id": 11, "name": "Test Studio"}],
         "languages": ["en", "ja"],
         "url": "/title/x-test-series",
     }
@@ -503,25 +503,26 @@ _MANGAFIRE_DETAIL_JSON = {
 
 
 @pytest.fixture
-def _mangafire_signer(monkeypatch):
-    """Stub the browser-backed vrf signer.
+def _mangafire_reader(monkeypatch):
+    """Serve a detail payload in place of the browser-backed API reader.
 
-    Every MangaFire `/api/*` call is signed by driving Chromium
-    (sites/mangafire_vrf.py). These tests are about the JSON→comic_data
-    mapping, not the transport, so the signer is replaced with a constant.
-    Without this they launch a real browser (silently passing wherever one is
-    installed) and fail in CI with MangaFireSigningError.
+    Every MangaFire API read runs in a browser page (sites/mangafire_vrf.py).
+    These tests are about the JSON→comic_data mapping, not the transport, so
+    the reader's single-read entry point returns the payload set on the
+    returned dict. Without this they launch a real browser (silently passing
+    wherever one is installed) and fail in CI with MangaFireSigningError.
     """
     from sites import mangafire_vrf
 
+    served = {"payload": _MANGAFIRE_DETAIL_JSON}
     monkeypatch.setattr(
-        mangafire_vrf,
-        "sign_api_query",
-        lambda path, pairs=(): {"vrf": "TESTTOKEN", "query": "vrf=TESTTOKEN"},
+        mangafire_vrf, "api_get",
+        lambda path, pairs=(): {"status": 200, "data": served["payload"]},
     )
+    return served
 
 
-def test_mangafire_authors_artists_from_json(_mangafire_signer):
+def test_mangafire_authors_artists_from_json(_mangafire_reader):
     """fetch_comic_context extracts both authors and artists (plus genres,
     year, cover, alt names, mapped status, flattened desc) from the JSON
     detail payload."""
@@ -530,7 +531,7 @@ def test_mangafire_authors_artists_from_json(_mangafire_signer):
     ctx = handler.fetch_comic_context(
         "https://mangafire.to/title/x-test-series",
         MagicMock(),
-        _mr_returning(json_payload=_MANGAFIRE_DETAIL_JSON),
+        None,
     )
     assert ctx.identifier == "x"
     assert ctx.comic["authors"] == ["Test Author"]
@@ -540,22 +541,23 @@ def test_mangafire_authors_artists_from_json(_mangafire_signer):
     assert ctx.comic["year"] == 2017
     assert ctx.comic["cover"] == "https://cdn.example.com/c.jpg"  # poster.large
     assert ctx.comic["alt_names"] == ["テスト"]
-    # synopsisHtml flattened: tags stripped, entities unescaped
+    # synopsis_html flattened: tags stripped, entities unescaped
     assert '"the weakest hunter"' in ctx.comic["desc"]
     assert "<br>" not in ctx.comic["desc"]
 
 
-def test_mangafire_artists_empty_when_absent(_mangafire_signer):
+def test_mangafire_artists_empty_when_absent(_mangafire_reader):
     """A payload with no artists yields an empty list (not a crash / stub)."""
     import copy
     payload = copy.deepcopy(_MANGAFIRE_DETAIL_JSON)
     payload["data"]["artists"] = []
     from sites.mangafire import MangaFireSiteHandler
     handler = MangaFireSiteHandler()
+    _mangafire_reader["payload"] = payload
     ctx = handler.fetch_comic_context(
         "https://mangafire.to/title/x-test-series",
         MagicMock(),
-        _mr_returning(json_payload=payload),
+        None,
     )
     assert ctx.comic["artists"] == []
     assert ctx.comic["authors"] == ["Test Author"]

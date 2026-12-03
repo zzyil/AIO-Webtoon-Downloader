@@ -3128,8 +3128,9 @@ class _ComixBrowserSession:
             response, which is all we need, and runs them concurrently. Two
             title pages: 2.7 s by navigation vs 1.7 s by fetch, and the gap
             widens with row count.
-        Same idiom as mangafire's fetch_api_json (sites/mangafire.py) — read
-        through the cleared page rather than trying to reproduce its identity.
+        Same idea as MangaFire's in-page API reader (sites/mangafire_vrf.py,
+        grep api_get_many) — read through the cleared page rather than trying
+        to reproduce its identity.
 
         Returns only the hids that produced a blob; a 403 (cold profile, WAF
         not yet cleared) or a page without the script simply drops out, so the
