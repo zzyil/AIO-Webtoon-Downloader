@@ -28,6 +28,7 @@ sites/hardening.py:_is_api_token_rejection.
 from __future__ import annotations
 
 import json
+import types
 
 import pytest
 
@@ -75,20 +76,23 @@ def handler():
 
 
 @pytest.fixture
-def fake_signer(monkeypatch):
-    """Deterministic stand-in for the browser-backed signer."""
-    calls = []
+def fake_api(monkeypatch):
+    """Stand-in for the browser tab: mangafire_vrf.fetch_api_v2 serves queued
+    (status, payload) pairs and records every (path, pairs) it was asked for.
+    API v2 responses are encrypted, so there is no plain-HTTP path to fake."""
+    state = types.SimpleNamespace(calls=[], queue=[], invalidated=0)
 
-    def _sign(path, pairs=()):
-        calls.append((path, list(pairs)))
-        query = "&".join(f"{k}={v}" for k, v in pairs)
-        vrf = f"TOKEN{len(calls)}"
-        query = f"{query}&vrf={vrf}" if query else f"vrf={vrf}"
-        return {"vrf": vrf, "query": query}
+    def _fetch(path, pairs=()):
+        state.calls.append((path, list(pairs)))
+        status, payload = state.queue.pop(0) if state.queue else (404, {})
+        return {"status": status, "body": json.dumps(payload)}
 
-    monkeypatch.setattr(mangafire_vrf, "sign_api_query", _sign)
-    monkeypatch.setattr(mangafire_vrf, "invalidate", lambda: None)
-    return calls
+    def _invalidate():
+        state.invalidated += 1
+
+    monkeypatch.setattr(mangafire_vrf, "fetch_api_v2", _fetch)
+    monkeypatch.setattr(mangafire_vrf, "invalidate", _invalidate)
+    return state
 
 
 # ────────────────────────────────────────────────────────────────────────
@@ -118,65 +122,59 @@ def test_cache_key_is_stable():
 
 
 # ────────────────────────────────────────────────────────────────────────
-# Signed URL construction
+# v2 request path: sign + fetch + decrypt in the browser tab
 # ────────────────────────────────────────────────────────────────────────
 
-def test_api_get_appends_signed_query(handler, fake_signer):
-    req = Recorder([FakeResponse(200, {"ok": True})])
+def test_api_get_hands_path_and_ordered_params_to_the_tab(handler, fake_api):
+    fake_api.queue = [(200, {"ok": True})]
     out = handler._api_get(
         "/titles/dkw/chapters",
         [("language", "en"), ("page", 1)],
         object(),
-        req,
+        None,
         label="chapters",
     )
     assert out == {"ok": True}
-    assert req.urls == [
-        "https://mangafire.to/api/titles/dkw/chapters?language=en&page=1&vrf=TOKEN1"
-    ]
+    assert fake_api.calls == [("/titles/dkw/chapters", [("language", "en"), ("page", 1)])]
 
 
-def test_api_get_paramless_path_still_carries_vrf(handler, fake_signer):
-    req = Recorder([FakeResponse(200, {"data": {}})])
-    handler._api_get("/chapters/99", [], object(), req, label="pages")
-    assert req.urls == ["https://mangafire.to/api/chapters/99?vrf=TOKEN1"]
+def test_api_get_paramless_path(handler, fake_api):
+    fake_api.queue = [(200, {"data": {}})]
+    handler._api_get("/chapters/99", [], object(), None, label="pages")
+    assert fake_api.calls == [("/chapters/99", [])]
 
 
 # ────────────────────────────────────────────────────────────────────────
 # Token-rejection backstop
 # ────────────────────────────────────────────────────────────────────────
 
-def test_token_rejection_triggers_exactly_one_resign(handler, fake_signer):
-    """A rejected token means the site redeployed and rotated the key under our
-    cached token. Re-sign once against the fresh bundle; the retry must carry
-    the NEW token, not the rejected one."""
-    req = Recorder([
-        FakeResponse(403, {"message": "Invalid token."}),
-        FakeResponse(200, {"data": {"title": "X"}}),
-    ])
-    out = handler._api_get("/titles/dkw", [], object(), req, label="detail")
+def test_token_rejection_triggers_exactly_one_resign(handler, fake_api):
+    """A rejected token means the site redeployed and rotated the key. Re-bootstrap
+    once against the fresh bundle, then retry."""
+    fake_api.queue = [
+        (403, {"message": "Invalid token."}),
+        (200, {"data": {"title": "X"}}),
+    ]
+    out = handler._api_get("/titles/dkw", [], object(), None, label="detail")
     assert out == {"data": {"title": "X"}}
-    assert len(fake_signer) == 2, "should have re-signed once"
-    assert req.urls[0].endswith("vrf=TOKEN1")
-    assert req.urls[1].endswith("vrf=TOKEN2")
+    assert len(fake_api.calls) == 2
+    assert fake_api.invalidated == 1
 
 
-def test_token_rejection_gives_up_after_second_failure(handler, fake_signer):
+def test_token_rejection_gives_up_after_second_failure(handler, fake_api):
     """Two rejections in a row is not a rotation — stop, don't loop."""
-    req = Recorder([
-        FakeResponse(403, {"message": "Missing token."}),
-        FakeResponse(403, {"message": "Missing token."}),
-    ])
-    assert handler._api_get("/titles/dkw", [], object(), req, label="detail") is None
-    assert len(req.urls) == 2
-    assert len(fake_signer) == 2
+    fake_api.queue = [(403, {"message": "Missing token."})] * 2
+    assert handler._api_get("/titles/dkw", [], object(), None, label="detail") is None
+    assert len(fake_api.calls) == 2
+    assert fake_api.invalidated == 1
 
 
-def test_non_token_403_is_not_retried(handler, fake_signer):
-    """A plain 403 (a real block) must not burn a second signing round-trip."""
-    req = Recorder([FakeResponse(403, {"message": "Forbidden"})])
-    assert handler._api_get("/titles/dkw", [], object(), req, label="detail") is None
-    assert len(fake_signer) == 1
+def test_non_token_403_is_not_retried(handler, fake_api):
+    """A plain 403 (a real block) must not burn a second round-trip."""
+    fake_api.queue = [(403, {"message": "Forbidden"})]
+    assert handler._api_get("/titles/dkw", [], object(), None, label="detail") is None
+    assert len(fake_api.calls) == 1
+    assert fake_api.invalidated == 0
 
 
 # ────────────────────────────────────────────────────────────────────────
@@ -225,7 +223,7 @@ def test_search_degrades_to_empty_when_signing_unavailable(handler, monkeypatch)
     def _boom(path, pairs=()):
         raise mangafire_vrf.MangaFireSigningError("no browser")
 
-    monkeypatch.setattr(mangafire_vrf, "sign_api_query", _boom)
+    monkeypatch.setattr(mangafire_vrf, "fetch_api_v2", _boom)
     assert handler.search("frieren", object(), Recorder([]), limit=5) == []
 
 
@@ -236,7 +234,7 @@ def test_download_path_propagates_signing_failure(handler, monkeypatch):
     def _boom(path, pairs=()):
         raise mangafire_vrf.MangaFireSigningError("no browser")
 
-    monkeypatch.setattr(mangafire_vrf, "sign_api_query", _boom)
+    monkeypatch.setattr(mangafire_vrf, "fetch_api_v2", _boom)
     with pytest.raises(mangafire_vrf.MangaFireSigningError):
         handler.get_chapter_images({"hid": "123"}, object(), Recorder([]))
 
@@ -506,81 +504,52 @@ def test_ua_relaunch_is_bounded():
 
 
 # ────────────────────────────────────────────────────────────────────────
-# Browser-backed API transport
+# v2 response shapes (parsers must read the snake_case v2 payloads)
 # ────────────────────────────────────────────────────────────────────────
 
-def test_api_stays_on_http_until_cloudflare_challenges(handler, fake_signer):
-    """Costs one bool when Cloudflare is off — the 'only signing needs a
-    browser' property has to survive this change."""
-    type(handler)._api_via_browser = False
-    rec = Recorder([FakeResponse(200, {"data": {"title": "X"}})])
-    out = handler._api_get("/titles/kjp9", [], object(), rec, label="detail")
-    assert out == {"data": {"title": "X"}}
-    assert len(rec.urls) == 1
-    assert type(handler)._api_via_browser is False
-
-
-def test_challenged_http_switches_to_the_browser(handler, fake_signer, monkeypatch):
-    type(handler)._api_via_browser = False
-    fetched = []
-
-    def _browser_fetch(url):
-        fetched.append(url)
-        return {"status": 200, "body": json.dumps({"data": {"title": "Saiki"}})}
-
-    monkeypatch.setattr(mangafire_vrf, "fetch_api_json", _browser_fetch)
-    rec = Recorder([FakeResponse(403, None, ctype="text/html", text=CF_INTERSTITIAL)])
-
-    out = handler._api_get("/titles/kjp9", [], object(), rec, label="detail")
-    assert out == {"data": {"title": "Saiki"}}
-    assert fetched and "vrf=" in fetched[0], "browser must fetch the SIGNED url"
-    assert type(handler)._api_via_browser is True
-    type(handler)._api_via_browser = False
-
-
-def test_browser_switch_is_sticky(handler, fake_signer, monkeypatch):
-    """Re-paying a guaranteed-403 HTTP round trip on every later call is pure
-    latency once the site is known to be challenging."""
-    type(handler)._api_via_browser = True
-    monkeypatch.setattr(
-        mangafire_vrf,
-        "fetch_api_json",
-        lambda url: {"status": 200, "body": json.dumps({"ok": True})},
-    )
-    rec = Recorder([])
-    assert handler._api_get("/titles/kjp9", [], object(), rec, label="detail") == {"ok": True}
-    assert rec.urls == [], "went back to HTTP after switching to the browser"
-    type(handler)._api_via_browser = False
-
-
-def test_token_rejection_retry_still_works_on_the_browser_path(
-    handler, fake_signer, monkeypatch
-):
-    """The response adapter exists so _is_token_rejection keeps working
-    whichever transport produced the bytes — otherwise the one-shot re-sign
-    silently stops firing exactly where it is most needed."""
-    type(handler)._api_via_browser = True
-    bodies = [
-        {"status": 403, "body": json.dumps({"message": "Invalid token."})},
-        {"status": 200, "body": json.dumps({"data": {"title": "OK"}})},
+def test_chapter_list_reads_v2_shape_and_paginates_on_has_more(handler, fake_api):
+    fake_api.queue = [
+        (200, {"data": [{"id": "a1", "number": 1, "type": "official", "created_at": 5}],
+               "meta": {"has_more": True}}),
+        (200, {"data": [{"id": "b2", "number": 2, "type": "official", "created_at": 6}],
+               "meta": {"has_more": False}}),
     ]
-    monkeypatch.setattr(mangafire_vrf, "fetch_api_json", lambda url: bodies.pop(0))
-    out = handler._api_get("/titles/kjp9", [], object(), Recorder([]), label="detail")
-    assert out == {"data": {"title": "OK"}}
-    assert len(fake_signer) == 2, "expected exactly one re-sign"
-    type(handler)._api_via_browser = False
+    ctx = types.SimpleNamespace(identifier="npnmj", comic={"slug": "s"})
+    chapters = handler.get_chapters(ctx, object(), "en", None)
+    assert [c["chap"] for c in chapters] == ["1", "2"]
+    assert chapters[0]["hid"] == "a1" and chapters[0]["uploaded"] == 5
+    assert len(fake_api.calls) == 2
 
 
-def test_browser_fetch_unavailable_returns_none_not_garbage(
-    handler, fake_signer, monkeypatch
-):
-    type(handler)._api_via_browser = True
-    monkeypatch.setattr(mangafire_vrf, "fetch_api_json", lambda url: None)
-    assert handler._api_get("/titles/kjp9", [], object(), Recorder([]), label="detail") is None
-    type(handler)._api_via_browser = False
+def test_chapter_images_read_v2_nested_pages(handler, fake_api):
+    fake_api.queue = [(200, {"data": {"pages": {"items": [
+        {"url": "https://cdn/1.jpg", "width": 1, "height": 2},
+        {"url": "https://cdn/2.jpg", "width": 1, "height": 2},
+    ]}}})]
+    assert handler.get_chapter_images({"hid": "a1"}, object(), None) == [
+        "https://cdn/1.jpg", "https://cdn/2.jpg",
+    ]
 
 
-def test_browser_response_adapter_is_requests_shaped():
+def test_search_reads_v2_data_list(handler, fake_api):
+    fake_api.queue = [(200, {"data": [
+        {"title": "T", "url": "/title/x1-t", "latest_chapter": 113, "year": 2022,
+         "poster": {"large": "https://cdn/p.webp"}},
+    ]})]
+    hits = handler.search("t", object(), None, limit=5)
+    assert len(hits) == 1 and hits[0].chapter_count_hint == 113
+    assert hits[0].url == "https://mangafire.to/title/x1-t"
+
+
+def test_bootstrap_script_finds_signer_and_decoder_by_behaviour():
+    """Names are bundler-minified and change per deploy, so neither may be
+    hardcoded; the signer is recognised by emitting a vrf= URL."""
+    js = mangafire_vrf._BOOTSTRAP_JS
+    assert "/api/v2" in js and "vrf=" in js and "x-enc" in js
+    assert "polyfill" not in js
+
+
+def test_response_adapter_is_requests_shaped():
     from sites.mangafire import _BrowserApiResponse
 
     r = _BrowserApiResponse(403, json.dumps({"message": "Missing token."}))

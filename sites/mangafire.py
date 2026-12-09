@@ -21,18 +21,17 @@ from . import mangafire_vrf
 # ---------------------------------------------------------------------------
 # MangaFire handler — 2026 relaunch (Laravel REST API, signed since 2026-08).
 #
-# What this module owns: the mangafire.to site handler. It is a THIN JSON
-# client over MangaFire's `/api/*` endpoints. Response bodies are plain JSON
-# (never encrypted, unlike comix.to) and images have no hotlink protection, so
-# every fetch here still runs through plain `make_request` (cloudscraper) and
-# images download via the inherited curl_cffi fast path.
+# What this module owns: the mangafire.to site handler, a thin JSON client over
+# MangaFire's `/api/v2/*` endpoints.
 #
-# TWO THINGS NEED A BROWSER NOW. The second one is Cloudflare: mangafire.to
-# went behind a Managed Challenge sitewide around 2026-08-16, so while it is up
-# `make_request` gets an interstitial for every call and `_api_get` transparently
-# switches to the browser-backed read (grep _api_via_browser). Images are on the
-# separate `*.mfcdn*.xyz` CDN, which is NOT challenged, so they stay on the
-# inherited curl_cffi fast path either way.
+# API v2 (2026-12) moved EVERYTHING into the browser: each response is encrypted
+# (header `x-enc: 1`) and decoded client-side, on top of the per-request `vrf=`
+# signature and the sitewide Cloudflare Managed Challenge. So every API call is
+# signed + fetched + decoded inside ONE persistent browser tab
+# (sites/mangafire_vrf.py:fetch_api_v2): the tab is opened once per run, never
+# re-launched per request, and its profile keeps the Cloudflare clearance
+# between runs. Images are on the separate `*.mfcdn*.xyz` CDN, which is NOT
+# challenged or encrypted, so they stay on the inherited curl_cffi fast path.
 #
 # THE ONE THING THAT ALWAYS NEEDS A BROWSER: every `/api/*` call must carry a `vrf=`
 # query parameter or the server answers `403 {"message":"Missing token."}`
@@ -50,13 +49,14 @@ from . import mangafire_vrf
 # and they stay deleted: the new signer needs no CLI surface and no prefetch
 # pipeline. Signing is transparent and cached.
 #
-# Endpoints (all GET, all return JSON, all require `vrf`):
-#   search        /api/titles?keyword={q}&limit={n}          -> {items[], meta{}}
-#   detail        /api/titles/{hid}                          -> {data{…}}
-#   chapter list  /api/titles/{hid}/chapters?language=&sort=number&order=asc
-#                     &page=N&limit=100                       -> {items[], meta{}}
-#                 (limit caps at 100 server-side; paginate on meta.hasNext)
-#   chapter pages /api/chapters/{chapterId}                  -> {data:{pages:[{url,…}]}}
+# Endpoints (all GET, all require `vrf`; shapes are the DECODED payloads):
+#   search        /api/v2/titles?keyword={q}&limit={n}       -> {data[], meta{}}
+#   detail        /api/v2/titles/{hid}                       -> {data{…}}
+#   chapter list  /api/v2/titles/{hid}/chapters?language=&sort=number&order=asc
+#                     &page=N&limit=100                       -> {data[], meta{has_more}}
+#                 (limit caps at 100 server-side; paginate on meta.has_more)
+#   chapter pages /api/v2/chapters/{chapterId}               -> {data:{pages:{items:[{url,…}]}}}
+# Chapter ids are short base-36 strings (e.g. "k696vr"), not numbers.
 #
 # ID model: the URL-facing id is the short base-36 `hid` (e.g. "dkw", "0w5k").
 # The API only accepts hid (numeric `id` 404s). Old library URLs of the form
@@ -165,17 +165,11 @@ class MangaFireSiteHandler(BaseSiteHandler):
     )
 
     _BASE_URL = "https://mangafire.to"
-    _API = "https://mangafire.to/api"
+    _API = "https://mangafire.to/api/v2"
 
     # Set once by _warn_signing_unavailable_once; class-level so the suppression
     # spans every handler instance the search fan-out creates.
     _signing_warned = False
-
-    # Sticky once Cloudflare has challenged the plain-HTTP path: every later call
-    # goes straight to the browser rather than re-paying a guaranteed-403 round
-    # trip. Class-level for the same reason as _signing_warned — the search
-    # fan-out builds several handler instances and they should share one verdict.
-    _api_via_browser = False
 
     # When both an "official" and an "unofficial" scan exist for the same
     # chapter number (common), keep this one; fall back to the other when the
@@ -269,59 +263,6 @@ class MangaFireSiteHandler(BaseSiteHandler):
             return False
         return "token" in msg.lower()
 
-    @staticmethod
-    def _is_cf_challenge_response(resp) -> bool:
-        """True when *resp* is Cloudflare's interstitial rather than the API.
-
-        Cross-file: sites/crawlee_utils.py:is_cf_challenge owns the phrase list.
-        Soft-imported and failure-swallowing on purpose — a missing crawlee is a
-        reason to keep the old behaviour, not to break every MangaFire call.
-        """
-        try:
-            from .crawlee_utils import is_cf_challenge
-        except Exception:
-            return False
-        try:
-            return bool(
-                is_cf_challenge(getattr(resp, "status_code", 0) or 0, resp.text or "")
-            )
-        except Exception:
-            return False
-
-    def _fetch_signed(self, url: str, scraper, make_request):
-        """GET a signed API URL, over plain HTTP for as long as that works.
-
-        mangafire.to has been behind a Cloudflare Managed Challenge since
-        ~2026-08-16 and NO headless client gets past it — measured 2026-08-19,
-        plain requests / impit chrome / curl_cffi chrome / cloudscraper were all
-        served the interstitial for both the homepage and /api/*. While that is
-        up, the browser the signer already keeps open is the only client that can
-        read this API, so the first challenged response flips `_api_via_browser`
-        and everything after it reads in-page.
-
-        Costs one bool when Cloudflare is off, which is the point: the "only
-        signing needs a browser" property still holds in the normal case.
-
-        Returns a response-shaped object, or None when the browser could not
-        produce one. Retryable/rate-limit failures raised by make_request
-        propagate per its contract.
-        """
-        if not type(self)._api_via_browser:
-            resp = make_request(url, scraper)
-            if not self._is_cf_challenge_response(resp):
-                return resp
-            type(self)._api_via_browser = True
-            print(
-                "[!] MangaFire: Cloudflare is challenging the API over HTTP; "
-                "switching to the browser-backed fetch for the rest of this run."
-            )
-        out = mangafire_vrf.fetch_api_json(url)
-        if not isinstance(out, dict):
-            return None
-        return _BrowserApiResponse(
-            int(out.get("status") or 0), str(out.get("body") or "")
-        )
-
     def _api_get(
         self,
         path: str,
@@ -344,21 +285,16 @@ class MangaFireSiteHandler(BaseSiteHandler):
         bundle: that is the site having redeployed mid-run, rotating the key our
         cached token was minted under.
         """
+        url = f"{self._API}{path}"
         for attempt in (0, 1):
-            signed = mangafire_vrf.sign_api_query(path, pairs)
-            url = f"{self._API}{path}"
-            query = signed.get("query") or ""
-            if query:
-                url = f"{url}?{query}"
-
             _mf_throttle()
-            resp = self._fetch_signed(url, scraper, make_request)
-            if resp is None:
-                print(
-                    f"[!] {label}: could not reach the MangaFire API "
-                    f"(Cloudflare challenge and no browser-backed fetch available)."
-                )
-                return None
+            # Sign + fetch + decrypt all happen inside the one open browser tab
+            # (v2 responses are encrypted, so plain HTTP could never read them).
+            # Raises MangaFireSigningError when no browser is available.
+            out = mangafire_vrf.fetch_api_v2(path, pairs)
+            resp = _BrowserApiResponse(
+                int(out.get("status") or 0), str(out.get("body") or "")
+            )
             status = getattr(resp, "status_code", None)
 
             if self._is_token_rejection(resp):
@@ -425,7 +361,7 @@ class MangaFireSiteHandler(BaseSiteHandler):
             return True
         if cur_t == pref and new_t != pref:
             return False
-        return int(new.get("createdAt") or 0) > int(cur.get("createdAt") or 0)
+        return int(new.get("created_at") or new.get("createdAt") or 0) > int(cur.get("created_at") or cur.get("createdAt") or 0)
 
     # ----------------------------- context -----------------------------
 
@@ -448,7 +384,7 @@ class MangaFireSiteHandler(BaseSiteHandler):
         authors = [a.get("title") for a in (payload.get("authors") or []) if isinstance(a, dict) and a.get("title")]
         artists = [a.get("title") for a in (payload.get("artists") or []) if isinstance(a, dict) and a.get("title")]
         genres = [g.get("title") for g in (payload.get("genres") or []) if isinstance(g, dict) and g.get("title")]
-        alt_names = [t.strip() for t in (payload.get("altTitles") or []) if isinstance(t, str) and t.strip()]
+        alt_names = [t.strip() for t in (payload.get("alt_titles") or payload.get("altTitles") or []) if isinstance(t, str) and t.strip()]
         languages = [l for l in (payload.get("languages") or []) if isinstance(l, str) and l]
         year = payload.get("year") if isinstance(payload.get("year"), int) else None
         canonical_url = urljoin(self._BASE_URL, payload.get("url") or f"/title/{hid}-{slug}")
@@ -457,7 +393,7 @@ class MangaFireSiteHandler(BaseSiteHandler):
             "hid": hid,
             "title": title,
             "slug": slug,
-            "desc": _html_to_text(payload.get("synopsisHtml")),
+            "desc": _html_to_text(payload.get("synopsis_html") or payload.get("synopsisHtml")),
             "cover": cover,
             "authors": authors,
             "artists": artists,
@@ -503,11 +439,11 @@ class MangaFireSiteHandler(BaseSiteHandler):
             )
             if not isinstance(data, dict):
                 break
-            items = data.get("items") or []
+            items = data.get("data") or data.get("items") or []
             if isinstance(items, list):
                 raw.extend(x for x in items if isinstance(x, dict))
             meta = data.get("meta") or {}
-            if not meta.get("hasNext"):
+            if not (meta.get("has_more") or meta.get("hasNext")):
                 break
             page += 1
 
@@ -532,7 +468,7 @@ class MangaFireSiteHandler(BaseSiteHandler):
                     "chap": chap,
                     "title": name,
                     "url": f"{self._BASE_URL}/title/{hid}-{slug}/{cid}",
-                    "uploaded": int(it.get("createdAt") or 0),
+                    "uploaded": int(it.get("created_at") or it.get("createdAt") or 0),
                     "type": it.get("type"),
                 }
             )
@@ -553,6 +489,8 @@ class MangaFireSiteHandler(BaseSiteHandler):
         if not isinstance(payload, dict):
             return []
         pages = payload.get("pages") or []
+        if isinstance(pages, dict):  # v2: {"pages": {"items": [{url,width,height}]}}
+            pages = pages.get("items") or []
         return [
             p["url"]
             for p in pages
@@ -597,7 +535,7 @@ class MangaFireSiteHandler(BaseSiteHandler):
         except mangafire_vrf.MangaFireSigningError as e:
             self._warn_signing_unavailable_once(e)
             return []
-        items = data.get("items") if isinstance(data, dict) else None
+        items = (data.get("data") or data.get("items")) if isinstance(data, dict) else None
         if not isinstance(items, list) or not items:
             return []
 
@@ -622,7 +560,7 @@ class MangaFireSiteHandler(BaseSiteHandler):
             cover = poster.get("large") or poster.get("medium") or poster.get("small")
 
             hint: Optional[int] = None
-            latest = it.get("latestChapter")
+            latest = it.get("latest_chapter", it.get("latestChapter"))
             try:
                 if latest is not None:
                     hint = int(float(latest))

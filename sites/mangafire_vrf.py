@@ -216,44 +216,107 @@ _BOOTSTRAP_JS = r"""
       performance.getEntriesByType('resource').forEach((e) => add(e.name));
     } catch (e) {}
 
-    const makeFake = (sink) => ({
-      interceptors: {
-        request: { use: (f) => { sink.fn = f; } },
-        response: { use: () => {} },
-      },
-      defaults: {},
-      get() {}, post() {}, put() {}, delete() {},
+    // API v2 (2026-12): the app's axios request interceptor is no longer an
+    // export that installs itself on an axios instance. It is a plain
+    // `sign(config, getUri) -> config'` function that the entry bundle imports
+    // from a sibling chunk, and every response is ENCRYPTED (header x-enc: 1)
+    // and decoded by another export of that same chunk, `decode(response)`.
+    // Both names are bundler-minified and unstable, so both are found by
+    // behaviour, never by name.
+    const API = '/api/v2';
+    const getUri = (c) => {
+      const q = new URLSearchParams(c.params || {}).toString();
+      return API + c.url + (q ? '?' + q : '');
+    };
+    const mkCfg = (path, params) => ({
+      url: path, method: 'get', params: params || {}, headers: {},
+      baseURL: API, responseType: 'arraybuffer',
     });
+    const hasVrf = (o) => !!o && typeof o.url === 'string' && /[?&]vrf=[^&]+/.test(o.url);
 
+    const mods = [];
     for (const u of urls) {
-      let mod;
-      try { mod = await import(u); } catch (e) { continue; }
+      try { mods.push({ u: u, mod: await import(u) }); } catch (e) { /* not a module */ }
+    }
+
+    let signer = null;
+    let moduleUrl = '';
+    let exportName = '';
+    outer: for (const { u, mod } of mods) {
       let names;
       try { names = Object.keys(mod); } catch (e) { continue; }
       for (const key of names) {
-        let exported;
-        try { exported = mod[key]; } catch (e) { continue; }
-        if (typeof exported !== 'function') continue;
-        const sink = {};
-        try { exported(makeFake(sink)); } catch (e) { continue; }
-        if (typeof sink.fn !== 'function') continue;
+        let fn;
+        try { fn = mod[key]; } catch (e) { continue; }
+        if (typeof fn !== 'function') continue;
         try {
-          const probe = await sink.fn({ url: '/titles', method: 'get', params: {}, headers: {} });
-          const vrf = probe && probe.params && probe.params.vrf;
-          if (typeof vrf !== 'string' || vrf.length < 4) continue;
-          window.__aioMfSign = async (path, pairs) => {
-            const params = {};
-            for (const [k, v] of pairs) params[k] = v;
-            const out = await sink.fn({ url: path, method: 'get', params, headers: {} });
-            const p = (out && out.params) || {};
-            if (typeof p.vrf !== 'string' || !p.vrf) return null;
-            return { vrf: p.vrf, query: new URLSearchParams(p).toString() };
-          };
-          return { moduleUrl: u, exportName: key };
+          const out = await fn(mkCfg('/titles', { limit: 1 }), getUri);
+          if (!hasVrf(out)) continue;
+          signer = fn; moduleUrl = u; exportName = key;
+          break outer;
         } catch (e) { /* not the signer; keep probing */ }
       }
     }
-    throw new Error('no vrf signer among ' + urls.length + ' module candidates');
+    if (!signer) throw new Error('no vrf signer among ' + urls.length + ' module candidates');
+
+    // Find the response decoder using a real encrypted payload.
+    const probeCfg = await signer(mkCfg('/titles', { limit: 1 }), getUri);
+    const probeResp = await fetch(probeCfg.url, { credentials: 'include' });
+    const probeBuf = await probeResp.arrayBuffer();
+    const probeHdr = {};
+    probeResp.headers.forEach((v, k) => { probeHdr[k] = v; });
+    if (probeResp.status !== 200) {
+      throw new Error('probe request failed: HTTP ' + probeResp.status);
+    }
+    let decode = null;
+    let decodeName = '';
+    if (probeHdr['x-enc'] === '1') {
+      search: for (const { mod } of mods) {
+        for (const key of Object.keys(mod)) {
+          const fn = mod[key];
+          if (typeof fn !== 'function' || fn === signer) continue;
+          try {
+            const out = await fn({
+              data: probeBuf.slice(0), status: 200, headers: probeHdr, config: probeCfg,
+            });
+            const d = out && out.data;
+            if (d && typeof d === 'object' && d.data !== undefined) {
+              decode = fn; decodeName = key;
+              break search;
+            }
+          } catch (e) { /* not the decoder */ }
+        }
+      }
+      if (!decode) throw new Error('found the vrf signer but no response decoder');
+    }
+
+    const sign = async (path, pairs) => {
+      const params = {};
+      for (const [k, v] of pairs) params[k] = v;
+      return await signer(mkCfg(path, params), getUri);
+    };
+    window.__aioMfSign = async (path, pairs) => {
+      const out = await sign(path, pairs);
+      if (!hasVrf(out)) return null;
+      const q = out.url.split('?')[1] || '';
+      return { vrf: new URLSearchParams(q).get('vrf'), query: q };
+    };
+    // Sign + fetch + decode in the one open tab. Returns {status, body}: body
+    // is the decoded payload re-serialised as JSON, or the raw text for an
+    // error response (the server sends those unencrypted).
+    window.__aioMfApi = async (path, pairs) => {
+      const cfg = await sign(path, pairs);
+      const r = await fetch(cfg.url, { credentials: 'include' });
+      const buf = await r.arrayBuffer();
+      const hdr = {};
+      r.headers.forEach((v, k) => { hdr[k] = v; });
+      if (r.status !== 200 || hdr['x-enc'] !== '1' || !decode) {
+        return { status: r.status, body: new TextDecoder().decode(buf) };
+      }
+      const out = await decode({ data: buf, status: r.status, headers: hdr, config: cfg });
+      return { status: r.status, body: JSON.stringify(out.data) };
+    };
+    return { moduleUrl: moduleUrl, exportName: exportName, decodeName: decodeName };
   })();
   return window.__aioMfSignReady;
 }
@@ -266,6 +329,15 @@ async (specs) => {
   const out = [];
   for (const spec of specs) out.push(await window.__aioMfSign(spec[0], spec[1]));
   return out;
+}
+"""
+
+
+_API_V2_JS = r"""
+async (spec) => {
+  await window.__aioMfSignReady;
+  if (typeof window.__aioMfApi !== 'function') throw new Error('api runner missing after bootstrap');
+  return await window.__aioMfApi(spec[0], spec[1]);
 }
 """
 
@@ -1187,6 +1259,28 @@ class _SignerSession:
         except Exception:
             return None
 
+    def api_v2(self, path: str, pairs: Sequence[Tuple[str, Any]]) -> Optional[Dict[str, Any]]:
+        """Sign, fetch and decode one /api/v2 call inside the already-open tab.
+
+        One browser for the whole run: _bootstrap loads the site once and every
+        later call is an in-page fetch — no per-request launch, relaunch or
+        navigation. Returns {"status": int, "body": str} (body is JSON text),
+        or None when no browser could be brought up.
+        """
+        if not self._bootstrap():
+            return None
+        try:
+            out = self._eval(_API_V2_JS, [path, [list(p) for p in pairs]])
+        except Exception as e:
+            print(f"[!] MangaFire: in-page API call failed: {e}")
+            return None
+        if not isinstance(out, dict):
+            return None
+        try:
+            return {"status": int(out.get("status") or 0), "body": str(out.get("body") or "")}
+        except Exception:
+            return None
+
     def _cleanup(self) -> None:
         # Drop the reference only — the backend instance is owned by
         # sites/browser_backend.py's registry (and closed by its atexit hook),
@@ -1334,6 +1428,29 @@ def fetch_api_json(url: str) -> Optional[Dict[str, Any]]:
     except Exception as e:
         print(f"[!] MangaFire: browser-backed API fetch unavailable: {e}")
         return None
+
+
+def fetch_api_v2(path: str, pairs: Sequence[Tuple[str, Any]] = ()) -> Dict[str, Any]:
+    """Signed + decoded /api/v2 GET through the one persistent browser tab.
+
+    `path` is WITHOUT the `/api/v2` prefix. Raises MangaFireSigningError when
+    no browser/signer could be brought up: download paths want the loud failure
+    (a silent empty page list reads as a legitimately empty chapter), and search
+    degrades it to "no hits" itself.
+    """
+    timeout = _BOOTSTRAP_TIMEOUT_S if not _WORKER_STARTED else _SIGN_TIMEOUT_S
+    try:
+        out = _call("api_v2", path, list(pairs), _timeout_s=timeout)
+    except Exception as e:
+        print(f"[!] MangaFire: browser-backed API call unavailable: {e}")
+        out = None
+    if not isinstance(out, dict):
+        why = _LAST_UNAVAILABLE_REASON or "browser-backed signer unavailable"
+        raise MangaFireSigningError(
+            f"could not reach the MangaFire API for {path} — the site needs the "
+            f"browser-backed signer ({why})"
+        )
+    return out
 
 
 def invalidate() -> None:

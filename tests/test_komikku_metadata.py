@@ -504,21 +504,26 @@ _MANGAFIRE_DETAIL_JSON = {
 
 @pytest.fixture
 def _mangafire_signer(monkeypatch):
-    """Stub the browser-backed vrf signer.
+    """Stub the browser-backed MangaFire API tab.
 
-    Every MangaFire `/api/*` call is signed by driving Chromium
-    (sites/mangafire_vrf.py). These tests are about the JSON→comic_data
-    mapping, not the transport, so the signer is replaced with a constant.
+    Every MangaFire `/api/v2/*` call is signed, fetched and decrypted inside a
+    Chromium tab (sites/mangafire_vrf.py). These tests are about the
+    JSON→comic_data mapping, not the transport, so the call is replaced with a
+    canned payload (tests may swap it via the returned dict's "payload" key).
     Without this they launch a real browser (silently passing wherever one is
     installed) and fail in CI with MangaFireSigningError.
     """
     from sites import mangafire_vrf
 
+    import json as _json
+
+    box = {"payload": _MANGAFIRE_DETAIL_JSON}
     monkeypatch.setattr(
         mangafire_vrf,
-        "sign_api_query",
-        lambda path, pairs=(): {"vrf": "TESTTOKEN", "query": "vrf=TESTTOKEN"},
+        "fetch_api_v2",
+        lambda path, pairs=(): {"status": 200, "body": _json.dumps(box["payload"])},
     )
+    return box
 
 
 def test_mangafire_authors_artists_from_json(_mangafire_signer):
@@ -550,6 +555,7 @@ def test_mangafire_artists_empty_when_absent(_mangafire_signer):
     import copy
     payload = copy.deepcopy(_MANGAFIRE_DETAIL_JSON)
     payload["data"]["artists"] = []
+    _mangafire_signer["payload"] = payload
     from sites.mangafire import MangaFireSiteHandler
     handler = MangaFireSiteHandler()
     ctx = handler.fetch_comic_context(
