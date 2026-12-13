@@ -2,8 +2,8 @@
 // DEVICE SYNC — FIND SOURCES (main process, runner only)
 //
 // Owns batch find-sources for a target's device-only folders (parent
-// "Batch find-sources"): one search per included row, sequential, on its OWN
-// Searcher (the Search tab's searcher is never shared), keeping the top
+// "Batch find-sources"): one search per included row, sequential, through
+// the app core (the injected searcher, electron/core/core-searcher.js), keeping the top
 // TOP_CANDIDATES series matches per row and EVERY site of each match (sites
 // past the 5th used to be cut, so mangafire/mangakatana/... never reached
 // the sheet; plan sync-temp/plans/find-sources-all-sites.md). Rows persist per target in
@@ -24,14 +24,19 @@
 //
 // WAITS while Library Check All or a Search-tab search runs (isBlocked):
 // Check All holds the shared mangafire/comix browser profile, and two
-// searches at once double the site load.
+// searches at once double the site load. isBlocked drives the "waiting" state
+// the sheet shows; the core's scheduler enforces the same rule on its
+// sync-search lane (aio_core/engine.py), so a search that starts in between
+// still waits there.
 //
-// SEARCH OPTIONS mirror the Search tab's (useDownloader.runSearch): the
-// saved searchOpts, collapseSplits === true, disabledSites, then the
-// Resource Limits network cap on searchParallelism (main.js search:run).
+// SEARCH OPTIONS are the core's (aio_core/search.py sync_options: the saved
+// searchOpts, seeded-only unless turned off, collapseSplits === true,
+// disabledSites, the Resource Limits network cap); the searcher answers with
+// the multi-source flag the search ran with.
 //
-// LIFECYCLE: cancel() / cancelAndWait() tree-kill the search (proc-kill.js
-// through Searcher); cancelNow() is the synchronous kill for shutdownNow().
+// LIFECYCLE: cancel() / cancelAndWait() tree-kill the search (the searcher
+// kills it through core/engine-host.js); cancelNow() is the synchronous kill
+// for shutdownNow().
 //
 // Row: {folder, query, include, state, candidates[≤5], pickUrl, multiSource,
 //       pinnedUrl, skip, error, searchedAt}
@@ -76,8 +81,8 @@
 // `done` row goes back to `queued` so the next Search re-runs it with every
 // site, keeping its old candidates visible until then).
 //
-// Read by: service.js. Depends on: ../searcher.js (Searcher, injectable),
-// ../resource-limits.js, store.js (WriteQueue, readJson), naming.js
+// Read by: service.js. Depends on: an injected searcher (main.js: core/core-searcher.js),
+// store.js (WriteQueue, readJson), naming.js
 // (deriveSearchQuery).
 // ============================================================
 
@@ -90,34 +95,6 @@ const BLOCKED_POLL_MS = 2000;
 const FILE = "find-sources.json";
 const FILE_VERSION = 2;
 const ROW_PATCH_KEYS = Object.freeze(["query", "pickUrl", "pinnedUrl", "skip", "include"]);
-
-/**
- * The Search tab's options for one batch row, from the SAVED settings only:
- * the sheet has no per-run override (it links to Settings → Search). Every
- * searchOpts default equals aio-dl.py's argparse default, so an absent key
- * may stay absent, except seededOnly: the renderer defaults it ON
- * (SettingsTab DEFAULT_SEARCH_OPTS, SearchTab DEFAULT_OPTS) while the CLI's
- * default is off, so a user who never saved search settings would otherwise
- * search every site here and only curated ones on the Search tab.
- */
-function _searchOptions(settings) {
-  const s = settings || {};
-  const so = s.searchOpts || {};
-  let parallelism;
-  try {
-    const { searchParallelismForLevel } = require("../resource-limits");
-    parallelism = searchParallelismForLevel(s.searchOpts ? s.searchOpts.searchParallelism : undefined, s.networkLimit);
-  } catch (_) {
-    parallelism = s.searchOpts ? s.searchOpts.searchParallelism : undefined;
-  }
-  return {
-    ...so,
-    seededOnly: so.seededOnly !== false,
-    collapseSplits: s.collapseSplits === true,
-    ...(Array.isArray(s.disabledSites) && s.disabledSites.length ? { disabledSites: s.disabledSites } : {}),
-    searchParallelism: parallelism,
-  };
-}
 
 function _num(v) {
   return Number.isFinite(v) ? v : null;
@@ -195,19 +172,16 @@ class FindSources {
   /**
    * @param {object} d
    * @param {string} d.targetsDir        userData/sync/targets
-   * @param {() => object} d.getSettings
-   * @param {() => {pythonCmd, scriptPath, workingDir}} d.spawnPaths
    * @param {() => (string|null)} d.isBlocked  why a search must wait, or null
    * @param {(ev:object) => void} d.emit       `find` events (service adds kind)
-   * @param {() => object} d.makeSearcher      a Searcher-like {runSearch, cancel, cancelAndWait, cancelNow}
+   * @param {() => object} d.makeSearcher      {find(query) → Promise<{result, multiSource}>, cancel,
+   *                                            cancelAndWait, cancelNow, isRunning} (core/core-searcher.js)
    * @param {WriteQueue} [d.queue]
    * @param {object} [d.timers]
    * @param {() => number} [d.now]
    */
   constructor(d) {
     this.targetsDir = d.targetsDir;
-    this.getSettings = d.getSettings;
-    this.spawnPaths = d.spawnPaths;
     this.isBlocked = d.isBlocked || (() => null);
     this.emit = d.emit || (() => {});
     this.makeSearcher = d.makeSearcher;
@@ -335,11 +309,9 @@ class FindSources {
         row.error = null;
         this.emit({ targetId: run.targetId, state: "running", done: run.done, total: run.total, row: { ...row } });
         try {
-          const settings = this.getSettings() || {};
-          const opts = _searchOptions(settings);
-          const json = await this.searcher.runSearch({ ...this.spawnPaths(settings), query: row.query, opts });
+          const { result: json, multiSource } = await this.searcher.find(row.query);
           row.candidates = compactCandidates(json);
-          row.multiSource = opts.multiSource === true;
+          row.multiSource = multiSource === true;
           row.state = "done";
           if (row.pickUrl && !_listsUrl(row.candidates, row.pickUrl)) row.pickUrl = null;
         } catch (e) {
@@ -466,4 +438,4 @@ class FindSources {
   }
 }
 
-module.exports = { FindSources, compactCandidates, TOP_CANDIDATES, FILE_VERSION, BLOCKED_POLL_MS, FIND_SOURCES_FILE: FILE };
+module.exports = { FindSources, compactCandidates, TOP_CANDIDATES, FILE_VERSION, BLOCKED_POLL_MS };

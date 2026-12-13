@@ -20,7 +20,7 @@ that only a foreground download grants. Strategy 1 is headless and always availa
 Read the "TWO SEPARATE QUESTIONS" block further down before touching either gate.
 
 All functions are synchronous and safe to call from multiprocessing subprocesses.
-zendriver is async; fetch_html_zendriver wraps it synchronously via asyncio.run().
+zendriver is async; get_cf_session wraps it synchronously via asyncio.run().
 """
 
 from __future__ import annotations
@@ -157,9 +157,8 @@ def _find_patchright_chromium() -> Optional[str]:
     "could not find a valid browser binary" error — that's still the
     right behavior because there's nothing left to try.
 
-    Cross-file: called from get_cf_session and fetch_html_zendriver,
-    threaded into _solve_cf_async / _fetch_html_zendriver_async via
-    the browser_executable_path kwarg. Cooperates with the existing
+    Cross-file: called from get_cf_session, threaded into
+    _solve_cf_async via the browser_executable_path kwarg. Cooperates with the existing
     `_PATCHRIGHT_CHROMIUM_PATH` cache.
     """
     global _PATCHRIGHT_CHROMIUM_PATH
@@ -381,7 +380,8 @@ def get_cf_session(base_url: str) -> "requests.Session":
             # lookup runs unchanged — so installs with system Chrome
             # behave exactly as before.
             if _use_backend:
-                result = _backend.solve_challenge(base_url, timeout_s=45.0)
+                result = _backend.solve_challenge(
+                    base_url, timeout_s=_bb.CHALLENGE_SOLVE_TIMEOUT_S)
             else:
                 browser_path = _find_patchright_chromium()
                 result = _asyncio.run(
@@ -634,10 +634,10 @@ def allow_interactive_solving_for_this_run() -> None:
     to EOF and returns from many points. Everything else must use
     `interactive_solving()` so the grant is scoped.
 
-    Safe despite being unscoped because the two hosts bound it themselves:
-    desktop runs one download per PROCESS, and Android wraps every main() call
-    in `interactive_solving(False)` (grep _cf_interactive_solving in
-    aio_android.py), whose reset() discards whatever was set inside it.
+    Safe despite being unscoped because every run has a PROCESS of its own on
+    both platforms (Android: aio_core/hosts/engine_child.py), so the grant ends
+    with the run. Only tests call main() inside a longer-lived process;
+    tests/conftest.py undoes it there (grep _no_interactive_solve_leak).
     """
     _INTERACTIVE_SOLVE.set(True)
 
@@ -670,11 +670,8 @@ def cf_solver_available(*, embedder_only: bool = False) -> bool:
     chapters, so the run died on "No chapters selected."
 
     embedder_only=True asks the narrower "did an embedder install a backend via
-    sites/browser_backend.set_backend_factory". sites/weebcentral.py needs the
-    distinction to order its ladder: on Android that backend is the ONLY rescue
-    (impit is not installed there), while on desktop impit is a fast headless
-    fetch that must keep winning over a solver which opens a visible Chrome
-    window in the user's face.
+    sites/browser_backend.set_backend_factory". Only tests use it now: the order
+    of the rescue tiers lives in rescue_cf_html.
     """
     try:
         from . import browser_backend as _bb
@@ -789,123 +786,3 @@ def warn_cf_no_solver(url: str) -> None:
         "Serving the challenge page as-is; expect a missing title and no chapters.",
         kind="no-solver",
     )
-
-
-async def _fetch_html_zendriver_async(
-    url: str,
-    wait_selector: Optional[str] = None,
-    overall_timeout: float = 60.0,
-    *,
-    browser_executable_path: Optional[str] = None,
-) -> dict:
-    from zendriver.core.cloudflare import cf_is_interactive_challenge_present, verify_cf
-    import asyncio as _asyncio
-    import signal as _signal
-
-    browser = await _zd.start(
-        headless=False,
-        browser_executable_path=browser_executable_path,
-    )
-    chrome_pid = None
-    try:
-        if hasattr(browser, "_process") and browser._process:
-            chrome_pid = browser._process.pid
-        elif hasattr(browser, "process") and browser.process:
-            chrome_pid = browser.process.pid
-    except Exception:
-        pass
-
-    async def _inner():
-        page = await browser.get(url)
-
-        try:
-            has_challenge = await _asyncio.wait_for(
-                cf_is_interactive_challenge_present(page, timeout=10), timeout=15
-            )
-            if has_challenge:
-                await _asyncio.wait_for(verify_cf(page, timeout=30), timeout=40)
-        except Exception:
-            pass
-
-        await _asyncio.sleep(3)  # Wait for SPA load/redirects
-
-        if wait_selector:
-            try:
-                for _ in range(20):
-                    el = await page.query_selector(wait_selector)
-                    if el:
-                        break
-                    await _asyncio.sleep(0.5)
-            except Exception:
-                pass
-
-        # Extract fully rendered HTML
-        html = await page.evaluate("document.documentElement.outerHTML")
-
-        # Get User-Agent
-        ua = "Mozilla/5.0"
-        try:
-            ua = await page.evaluate("navigator.userAgent")
-        except Exception:
-            pass
-
-        # Get cookies
-        cookies = []
-        try:
-            raw_cookies = await browser.cookies.get_all()
-            cookies = [
-                {"name": c.name, "value": c.value, "domain": c.domain, "path": c.path}
-                for c in raw_cookies
-            ]
-        except Exception as e:
-            print(f"[!] cookie retrieval warning: {e}")
-
-        return {"html": html, "cookies": cookies, "user_agent": ua}
-
-    try:
-        return await _asyncio.wait_for(_inner(), timeout=overall_timeout)
-    finally:
-        if chrome_pid:
-            try:
-                import os as _os
-                _os.kill(chrome_pid, _signal.SIGKILL)
-            except Exception:
-                pass
-        try:
-            await _asyncio.wait_for(browser.stop(), timeout=5)
-        except Exception:
-            pass
-
-
-def fetch_html_zendriver(url: str, wait_selector: Optional[str] = None) -> str:
-    """Fetch URL and return fully-rendered HTML using zendriver (handling Cloudflare & SPA)."""
-    if not ZENDRIVER_AVAILABLE:
-        raise RuntimeError("zendriver is not installed.")
-
-    import asyncio as _asyncio
-
-    domain = _urlparse(url).netloc
-    # Same Patchright Chromium fallback as get_cf_session — see
-    # _find_patchright_chromium for the why. None passthrough preserves
-    # zendriver's default lookup on installs with system Chrome.
-    browser_path = _find_patchright_chromium()
-    result = _asyncio.run(
-        _fetch_html_zendriver_async(
-            url, wait_selector, browser_executable_path=browser_path
-        )
-    )
-
-    # Cache cookies
-    now = _time.time()
-    with _cf_cookie_lock:
-        _cf_cookie_cache[domain] = {
-            "cookies": result["cookies"],
-            "user_agent": result["user_agent"],
-            "ts": now,
-        }
-
-    return result["html"]
-
-
-
-

@@ -4,7 +4,7 @@ package com.aio.downloader.browser
  * The pure half of the WebView browser backend: the JavaScript this app injects
  * into pages, and the "is this a bot check?" rule.
  *
- * NO ANDROID IMPORTS, on purpose — the same reason core/LogFilter.kt has none.
+ * NO ANDROID IMPORTS, on purpose.
  * The fiddly parts of a browser bridge are string construction and pattern
  * matching, and both are testable with `gradlew :app:testDebugUnitTest` and no
  * device in the loop. Everything that genuinely needs a WebView lives next door
@@ -109,6 +109,18 @@ val CHALLENGE_PHRASES: List<String> = listOf(
 )
 
 /**
+ * Cloudflare's "Sorry, you have been blocked" page: a refusal, with nothing to pass.
+ * Ask before [looksLikeChallenge], which its "Ray ID" also satisfies.
+ */
+fun looksLikeBlock(text: String): Boolean {
+    val t = text.lowercase()
+    return "you have been blocked" in t && "cloudflare ray id" in t
+}
+
+/** An HTTP status that means the site is down. 503 is not one: Cloudflare serves checks with it (as with 403 and 429). */
+fun isServerDown(status: Int): Boolean = status in 500..599 && status != 503
+
+/**
  * True when the loaded page is an anti-bot interstitial rather than content.
  *
  * WHY THE LENGTH GATE: WebView gives us no status code at `onPageFinished`, so
@@ -134,8 +146,8 @@ private const val CHALLENGE_MAX_BODY_CHARS = 2_000
 /**
  * Quote [raw] as a JavaScript string literal.
  *
- * Hand-rolled rather than `JSONObject.quote` so this file stays Android-free and
- * unit-testable — org.json's desktop stub throws "Stub!" under a plain JVM test.
+ * Hand-rolled rather than `JSONObject.quote`, which on Android leaves U+2028 and
+ * U+2029 unescaped (see below).
  *
  * Two escapes beyond the obvious ones, both of which turn a valid payload into a
  * syntax error at injection time if omitted: U+2028/U+2029 are legal inside a
@@ -168,8 +180,8 @@ fun jsQuote(raw: String): String {
  * Host of [url]: scheme, userinfo, port, path and query stripped. A bare
  * authority with no scheme works too. Empty input comes back empty.
  *
- * Only ever used for identity — keying the "already asked this host" set and
- * titling the verification notification — so it does not need to be a URL
+ * Only ever used for identity — keying the "already asked this host" set — and
+ * for naming the site to the user and the log, so it does not need to be a URL
  * parser, and deliberately is not one.
  */
 fun hostOf(url: String): String {

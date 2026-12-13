@@ -11,7 +11,7 @@
 // (or any other format) when resuming without re-downloading.
 //
 // Props (from useDownloader):
-//   resumable: [{ hid, tmpDir, kind, params, cachedChapters, url, title }]
+//   resumable: [{ hid, tmpDir, kind, params, cachedChapters, url, title, format, epubLayout }]
 //   onResume:  ({ url, tmpDir, format, epubLayout }) => void
 //   onDelete:  (tmpDir) => void
 //   onRefresh: () => void
@@ -21,6 +21,7 @@ import React, { useState } from "react";
 import { Button, Badge } from "@/components/ui/primitives";
 import { Play, Trash2, ChevronUp, ChevronDown, RefreshCw } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { platformDefault } from "@/lib/platform";
 
 // ── CONFIGURABLE: available output formats ──
 const FORMATS = [
@@ -30,7 +31,9 @@ const FORMATS = [
   { value: "none", label: "Images" },
 ];
 
-export default function ResumeBar({ resumable, onResume, onDelete, onRefresh }) {
+export default function ResumeBar({ resumable, onResume, onDelete, onRefresh, settings }) {
+  // The last-resort format below: the platform's (Android CBZ), else "pdf".
+  const fallbackFormat = platformDefault(settings, "format", "pdf");
   const [expanded, setExpanded] = useState(false);
   // Per-item URL input (for items missing a URL)
   const [urlInputs, setUrlInputs] = useState({});
@@ -58,19 +61,19 @@ export default function ResumeBar({ resumable, onResume, onDelete, onRefresh }) 
   // Lookup chain (most recent → fallback):
   //   1. formatOverrides[hid] — user picked a different format from the
   //      dropdown for this resume (lets you switch PDF→EPUB on resume).
-  //   2. item.format — top-level field populated by downloader.scanResumable
-  //      from run_meta.json (which aio-dl.py writes on every run with the
+  //   2. item.format — top-level field populated by the core's resume scan
+  //      (aio_core/resumable.py scan) from run_meta.json (which aio-dl.py writes on every run with the
   //      original --format value).
   //   3. item.params?.format — historic fallback. run_params.json
   //      DELIBERATELY omits format (see aio-dl.py:get_behavior_params), so
   //      this branch is only useful for legacy tmp folders where some other
   //      tool wrote params with the field.
-  //   4. "pdf" — last-resort safety net.
+  //   4. the platform's default format ("pdf" on desktop) — last-resort safety net.
   const getFormat = (item) =>
-    formatOverrides[item.tmpDir] || item.format || item.params?.format || "pdf";
+    formatOverrides[item.tmpDir] || item.format || item.params?.format || fallbackFormat;
 
   const getEpubLayout = (item) =>
-    epubLayouts[item.tmpDir] || "vertical";
+    epubLayouts[item.tmpDir] || item.epubLayout || "vertical";
 
   const handleResume = (item) => {
     const url = item.params?.url || item.url || urlInputs[item.tmpDir];
@@ -89,7 +92,8 @@ export default function ResumeBar({ resumable, onResume, onDelete, onRefresh }) 
       format,
       epubLayout: format === "epub" ? getEpubLayout(item) : undefined,
       // Threaded so a queued resume card shows a name + cached-chapter count.
-      // (useDownloader falls back to params?.title, but callers don't pass params.)
+      // (the core's resume, aio_core/queue.py, falls back to params?.title,
+      // but callers don't pass params.)
       title: item.params?.title || item.title,
       cachedChapters: item.cachedChapters,
     });
@@ -186,7 +190,7 @@ export default function ResumeBar({ resumable, onResume, onDelete, onRefresh }) 
             // Without `item.format` here, the "was X" indicator misfires
             // whenever run_meta exposes a non-default format and the user
             // hasn't manually overridden — e.g. a CBZ resume showing "was PDF".
-            const originalFormat = item.format || item.params?.format || "pdf";
+            const originalFormat = item.format || item.params?.format || fallbackFormat;
             const isFormatChanged = currentFormat !== originalFormat;
             const hasUrl = !!(item.params?.url || item.url);
             const showUrlInput = urlInputs.hasOwnProperty(item.tmpDir);

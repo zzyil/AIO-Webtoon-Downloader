@@ -47,20 +47,6 @@ def _load_aio_dl_module():
     return mod
 
 
-def _build_parser_via_main():
-    """The parser is constructed inside main(). Patching main() to return
-    early after parser construction would be ideal, but it's deeply nested
-    with side effects. Instead, we build a sibling parser with the same
-    add_argument calls — but that drifts from the real parser silently.
-
-    Pragmatic workaround: invoke main with --help-style sentinels that
-    cause argparse to SystemExit before any download work, and capture
-    sys.exit. Cleaner is to test via subprocess.
-    """
-    import subprocess
-    return subprocess
-
-
 # ────────────────────────────────────────────────────────────────────────
 # New flags parse correctly
 # ────────────────────────────────────────────────────────────────────────
@@ -109,8 +95,8 @@ def test_no_fast_download_flag_appears_in_help():
 # ────────────────────────────────────────────────────────────────────────
 
 def test_mangafire_image_concurrency_flag_removed_from_help():
-    """Hard rename: --mangafire-image-concurrency must NOT appear in --help.
-    Regression guard against accidentally re-adding it as a deprecated alias."""
+    """--mangafire-image-concurrency is a deprecated alias, hidden with
+    argparse.SUPPRESS: it must NOT appear in --help."""
     proc = _run_aio_dl("--help")
     assert "--mangafire-image-concurrency" not in proc.stdout
 
@@ -156,8 +142,9 @@ def test_mangafire_image_concurrency_emits_deprecation_warning():
 # ────────────────────────────────────────────────────────────────────────
 
 def test_mangafire_vrf_flags_removed():
-    """The old Patchright VRF capture is gone; both --mangafire-vrf-* flags
-    must no longer appear in --help (MangaFire is a plain JSON API now)."""
+    """The VRF capture these flags tuned is gone (sites/mangafire_vrf.py now reads
+    the API in a page through the site's own signer); both --mangafire-vrf-*
+    flags must no longer appear in --help."""
     proc = _run_aio_dl("--help")
     assert "--mangafire-vrf-prefetch-depth" not in proc.stdout
     assert "--mangafire-vrf-parallel" not in proc.stdout

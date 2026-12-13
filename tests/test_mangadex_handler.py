@@ -204,7 +204,7 @@ def test_retry_on_503_then_200_succeeds():
 def test_retry_5xx_exhausted_raises_http_error():
     """All _AT_HOME_RETRIES attempts return 5xx → HTTPError propagates.
 
-    The caller (aio-dl.py:_process_chapter_impl ~line 6349) catches this
+    The caller (aio-dl.py:_process_chapter_impl) catches this
     via the `except Exception` branch added at the same time as the retry
     and converts to ChapterSkippedError so the strict wrapper engages
     multi-source fallback. We don't simulate that here — we just verify

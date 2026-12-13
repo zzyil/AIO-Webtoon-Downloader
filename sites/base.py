@@ -421,8 +421,7 @@ class AssetSpec:
     chapter — audio to download, a motion-toon manifest/timeline to archive,
     or an external audio reference (SoundCloud) to record without downloading.
 
-    WHY this exists (faithful-archival feature, local branch — see
-    ~/.claude/plans/i-want-to-add-rustling-penguin.md): webtoons.com motion
+    WHY this exists (faithful-archival feature): webtoons.com motion
     toons and tapas.io episodes carry `.mp3` clips, a proprietary motion
     timeline, and SoundCloud embeds that the static-image pipeline throws
     away. A handler stashes a list of these on the MUTABLE chapter dict as

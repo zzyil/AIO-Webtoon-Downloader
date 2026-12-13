@@ -7,20 +7,23 @@ import android.util.Log
 import java.io.ByteArrayOutputStream
 
 /**
- * Android's answer to the WebP codec Chaquopy's Pillow does not ship.
+ * The platform's image codec, for formats the app's Pillow cannot handle. Today
+ * that is reading AVIF (Android 12+). WebP is here as the fallback for Chaquopy's
+ * own Pillow, which has none; the vendored one does (android/wheels/README.md),
+ * and image_codec.py registers only what Pillow lacks.
  *
  * WHO CALLS THIS: nothing in Kotlin. `aio_android.set_image_codec_bridge`
  * installs it as the process-wide codec backend, and Python reaches it from
  * `aio_android._BridgeImageCodec`, which adapts this deliberately dumb
- * POSITIONAL, PRIMITIVES-ONLY surface to `sites/image_codec.py`'s Protocol.
+ * POSITIONAL, PRIMITIVES-ONLY surface to `image_codec.py`'s Protocol.
  * That module registers opener/saver shims into PIL's own dispatch tables, so
  * aio-dl.py's ~15 `Image.open` / `im.save(format="WebP")` sites never learn
- * this exists. Read `sites/image_codec.py`'s header before changing a signature
+ * this exists. Read `image_codec.py`'s header before changing a signature
  * here — the two are one contract split across a JNI boundary.
  *
- * WHAT IT UNBLOCKS: `--webtoon-recompress` (which silently did nothing), and
- * EPUB/PDF/`--width`/`--scaling`/`--quality<100` on any WebP-serving CDN (which
- * silently dropped pages, or failed the chapter). android/PARITY.md D3 and D4.
+ * WHAT DEPENDS ON IT: every decode of an AVIF page (EPUB/PDF, `--width`,
+ * `--scaling`, `--quality<100`). Without the vendored Pillow also the same for
+ * WebP pages, and `--webtoon-recompress`.
  *
  * ── PNG IN, PNG OUT ───────────────────────────────────────────────────────
  * Both directions carry PNG bytes, not raw pixels. Raw RGBA would be faster and
@@ -59,7 +62,7 @@ object ImageCodecBridge {
      *
      * WebP decode has been in the platform since API 14, so it is unconditional
      * at minSdk 26. AVIF decode arrived in API 31 (Android 12); it is declared
-     * because `sites/image_codec.py` will shim any format PIL lacks and the
+     * because `image_codec.py` will shim any format PIL lacks and the
      * backend claims, and Chaquopy's Pillow 11.0.0 predates Pillow's own AVIF
      * support. There is deliberately no AVIF *encode* — see [encodeWebp].
      */
@@ -87,8 +90,8 @@ object ImageCodecBridge {
             compress(bitmap, Bitmap.CompressFormat.PNG, 100)
         } catch (e: Throwable) {
             // Throwable, not Exception: an oversized page is an OutOfMemoryError,
-            // which is an Error. Letting that escape would take the download
-            // service down; returning empty degrades it to one skipped page.
+            // which is an Error. Letting that escape would fail the whole
+            // chapter; returning empty degrades it to one skipped page.
             Log.w(TAG, "decode failed (${data.size} bytes)", e)
             EMPTY
         } finally {

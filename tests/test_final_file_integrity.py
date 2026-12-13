@@ -1,24 +1,14 @@
 """The combined series archive must never be replaced by a partial run.
 
-Pins android/PARITY.md §2 D1 ("a partial run overwrites the complete series
-archive, and the metadata hides it") and the accounting half of §2 D4.
-
 WHAT BROKE. aio-dl.py's end-of-run gate was `if current_book_content and not
-aborted_remaining:` — no cancellation term, and no check that this run's chapter
-set covers what the archive on disk already holds. Both writers TRUNCATE
-(`ZipFile(out_path, "w")` in build_cbz_from_content; `open(..., "wb")` under
-merge_pdf_files) and the target is the same `<base_filename>.<format>` a complete
-run produced, so two routine paths destroyed a finished library:
-
-  - DELTA RUN. The update-check flow passes only the missing range as
-    `--chapters` (UI-source/src/lib/downloadArgs.js:buildLibraryDownloadArgs,
-    both platforms), so a 3-chapter run rewrote a 50-chapter Series.cbz. Note
-    the run's set is DISJOINT from what is on disk, not a subset of it — a
-    strict-subset predicate would sail straight past the headline case, which is
-    why _final_file_would_shrink asks "does the archive cover chapters this run
-    does not".
-  - COOPERATIVE CANCEL. The chapter loop breaks and falls through to the same
-    gate. Desktop escapes only because its cancel kills the process outright.
+aborted_remaining:`, with no check that this run's chapter set covers what the
+archive on disk already holds. The target is the same `<base_filename>.<format>`
+a complete run produced, so a routine path destroyed a finished library: the
+update check passes only the missing range as `--chapters` (aio_core/recipe.py
+build_library_download_args), and a 3-chapter run rewrote a 50-chapter
+Series.cbz. The run's set is DISJOINT from what is on disk, not a subset of it: a
+strict-subset predicate would sail straight past the headline case, which is why
+_final_file_would_shrink asks "does the archive cover chapters this run does not".
 
 The floor was ONE PAGE, not one chapter: for CBZ the cover is appended to
 `current_book_content` before the loop, so the gate was already true with zero
@@ -26,7 +16,7 @@ chapters downloaded. And `.aio_series.json`'s `chapters_downloaded` is UNIONed
 with the prior file's on every write, so the library update-check then saw
 nothing missing and nothing ever offered to repair it.
 
-D4's half: `pages_ok`/`pages_total` are measured at DOWNLOAD time and the
+The second half, decode drops: `pages_ok`/`pages_total` are measured at DOWNLOAD time and the
 completeness gate runs there, but the PIL decode happens much later. A page that
 downloads and then fails to decode was dropped silently, so the chapter logged
 N/N and shipped short. On the recombine path the output page count is 1:N by
@@ -40,8 +30,7 @@ Cross-file:
   - aio-dl.py — `_final_file_would_shrink`, `_final_file_recorded_coverage`,
     `_load_series_meta`, `final_file_built_labels`, `final_build_stranded`,
     `decode_dropped_pages`.
-  - UI-source/src/lib/downloadArgs.js — produces the delta arg shape.
-  - android/PARITY.md §2 D1 / §2 D4.
+  - aio_core/recipe.py build_library_download_args — produces the delta arg shape.
 """
 
 from __future__ import annotations
@@ -238,14 +227,12 @@ def test_load_series_meta_missing_file_and_empty_dir():
 # End-to-end byte check: the guard's decision drives a real truncating write
 # ---------------------------------------------------------------------------
 
-def _simulate_gate(final_path, run_labels, meta, cancelled=False):
+def _simulate_gate(final_path, run_labels, meta):
     """Mirror of main()'s combined-archive branch, minus the download engine.
 
     Reproduces the ORDER that matters: compute final_path, ask the guard, and
     only then perform the truncating write. Returns (built, verdict).
     """
-    if cancelled:
-        return False, {"reason": "cancelled"}
     verdict = aio._final_file_would_shrink(
         run_labels, meta, final_file_exists=os.path.exists(final_path)
     )
@@ -277,16 +264,6 @@ def test_cover_only_run_leaves_the_existing_archive_byte_identical(tmp_path):
     assert built is False and verdict["reason"] == "no_chapters"
     with open(final_path, "rb") as f:
         assert f.read() == before
-
-
-def test_cancelled_run_does_not_build_at_all(tmp_path):
-    final_path = str(tmp_path / "Series.cbz")
-    built, verdict = _simulate_gate(final_path, ["1", "2"], {}, cancelled=True)
-    assert built is False and verdict["reason"] == "cancelled"
-    assert not os.path.exists(final_path), (
-        "a cancelled run must not create the combined archive either — its "
-        "tmp_<hid>/ is kept and the resume builds it properly"
-    )
 
 
 def test_superset_run_really_rebuilds(tmp_path):
@@ -332,7 +309,6 @@ def test_split_mode_still_calls_build_book_part_unguarded():
         block.index("_final_file_would_shrink")
     ]
     assert "build_book_part(" in split_branch
-    assert "run_cancelled" not in split_branch
 
 
 def test_komikku_forces_no_final_file():
@@ -345,13 +321,6 @@ def test_komikku_forces_no_final_file():
     assert "args.no_final_file = True" in block
     assert 'args.format = "cbz"' in block
     assert "args.keep_chapters = True" in block
-
-
-def test_cancel_term_is_inside_the_combined_branch_only():
-    """The bug was a missing run_cancelled() term at this gate. It must now be
-    present — and only in the combined-archive branch."""
-    block = _final_gate_source()
-    assert "run_cancelled()" in block
 
 
 # ---------------------------------------------------------------------------
@@ -396,7 +365,7 @@ def test_stranded_run_withholds_labels_from_the_downloaded_union():
     assert "if final_build_stranded" in src
     # ...and that same flag keeps the temp folder alive.
     assert (
-        "not args.no_cleanup and not run_cancelled() and not final_build_stranded"
+        "not args.no_cleanup and not final_build_stranded"
         in src
     )
 
@@ -496,10 +465,10 @@ def test_a_junk_format_map_degrades_to_the_union_not_to_empty():
     assert aio._final_file_recorded_coverage(meta, "cbz") == {"7"}
 
 
-def test_a_cancelled_run_claims_only_the_chapters_it_reached():
-    """THE metadata-concealment fix. A `--chapters 51-53` update cancelled after
-    51 must record 51 and nothing else — claiming 52 and 53 makes the library
-    update-check report a series as complete while two chapters exist nowhere."""
+def test_an_aborted_run_claims_only_the_chapters_it_reached():
+    """A `--chapters 51-53` update that aborts after 51 must record 51 and nothing
+    else: claiming 52 and 53 makes the library's update check report a series as
+    complete while two chapters exist nowhere."""
     assert aio._run_claimed_chapter_labels({"51"}, []) == ["51"]
 
 
@@ -521,10 +490,9 @@ def test_a_failed_chapter_is_still_subtracted():
 
 
 def test_a_run_that_reached_no_chapter_claims_nothing():
-    """The door the final-file gate could NOT close: a PDF/EPUB run cancelled
-    before chapter 1 never seeds current_book_content (only CBZ appends the
-    cover), so it skips the gate entirely and `final_build_stranded` stays
-    False. The claim has to be right at the source instead."""
+    """A PDF/EPUB run that aborts on chapter 1 never seeds current_book_content
+    (only CBZ appends the cover), so it skips the final-file gate and
+    `final_build_stranded` stays False: the claim has to be right at the source."""
     assert aio._run_claimed_chapter_labels(set(), []) == []
     assert aio._run_claimed_chapter_labels(None, None) == []
 
@@ -540,18 +508,6 @@ def test_claimed_labels_tolerate_non_numeric_labels():
     assert aio._run_claimed_chapter_labels(
         {"Oneshot", "2", "10"}, []
     ) == ["2", "10", "Oneshot"]
-
-
-def test_the_attempt_is_recorded_after_the_cancel_check_not_before():
-    """ORDERING IS THE FIX. Recording the attempt above the cancel checkpoint
-    would put the chapter the run stopped BEFORE back into the claimed set and
-    undo this entirely — and nothing else in the suite would notice."""
-    src = inspect.getsource(aio.main)
-    cancel = src.index("[!] Cancelled — stopping before chapter")
-    record = src.index("attempted_chapter_labels.add(")
-    assert record > cancel, (
-        "attempted_chapter_labels.add must sit BELOW the run-cancel break"
-    )
 
 
 def test_the_metadata_writer_no_longer_derives_from_the_selected_list():
@@ -726,12 +682,11 @@ def test_delta_runs_coerce_keep_chapters_in_the_ENGINE_not_the_arg_builders():
     what arranges that, because it is the only component that knows the guard
     will fire.
 
-    An earlier revision forced `keepChapters` in UI-source/src/lib/downloadArgs.js
-    instead. That was the wrong layer twice over: it needed a second copy in the
-    Android twin (core/DownloadForm.kt) to cover the same case, and a hardcoded
-    `true` there cannot be turned off. Both arg builders are therefore asserted
-    to stay PLAIN, so a future change puts the logic back where it belongs
-    rather than re-splitting it.
+    An earlier revision forced `keepChapters` in the UI's arg builder instead
+    (UI-source/src/lib/downloadArgs.js). That was the wrong layer: every other
+    builder needed its own copy, and a hardcoded `true` there cannot be turned
+    off. The builders are therefore asserted to stay PLAIN, so a future change
+    puts the logic back where it belongs rather than re-splitting it.
     """
     source = inspect.getsource(aio.main)
 
@@ -756,15 +711,16 @@ def test_delta_runs_coerce_keep_chapters_in_the_ENGINE_not_the_arg_builders():
         "--- Delta run: coerce"
     ), "the coercion moved above the --split reset and now reads a stale split state"
 
-    # The desktop arg builder stays plain — no force, no bespoke opt-out key.
-    js = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "UI-source", "src", "lib", "downloadArgs.js",
-    )
-    text = open(js, encoding="utf-8").read()
-    assert "if (def.keepChapters) args.keepChapters = true;" in text
-    assert not re.search(r"^\s*args\.keepChapters = true;", text, re.M)
-    assert "keepChaptersOnUpdate" not in text
+    # The app core's arg builder (aio_core/recipe.py build_library_download_args,
+    # desktop and Android) stays plain — no force, no bespoke opt-out key.
+    from aio_core import recipe as R
+    plain = R.build_library_download_args({"format": "cbz"}, {}, "5", True, None)
+    assert "keepChapters" not in plain and "noFinalFile" not in plain
+    kept = R.build_library_download_args({"format": "cbz"}, {"keepChapters": True, "noFinalFile": True}, "5", True, None)
+    assert kept["keepChapters"] is True
     # noFinalFile stays defaulted: a fresh series with no archive yet must still
     # be allowed to build one.
-    assert "if (def.noFinalFile) args.noFinalFile = true;" in text
+    assert kept["noFinalFile"] is True
+    src = inspect.getsource(R.build_library_download_args)
+    assert not re.search(r'args\["keepChapters"\] = True', src)
+    assert "keepChaptersOnUpdate" not in src

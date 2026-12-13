@@ -42,17 +42,14 @@ import {
 } from "@/lib/downloadForm";
 import { useSiteCapabilities, volumesSupportedForUrl } from "@/lib/siteCapabilities";
 import ItemKindSwitch from "./ItemKindSwitch";
+import { hasCap } from "@/lib/platform";
 
 const FORMATS = [
   { value: "pdf", label: "PDF", desc: "Tablet reading" },
   { value: "epub", label: "EPUB", desc: "E-reader" },
   { value: "cbz", label: "CBZ", desc: "Comic archive" },
-  // The "Images only" promise is honored by the format-button onClick
-  // below (and SettingsTab's Format select), which auto-enables
-  // keepImages whenever format=none is picked. aio-dl.py:6196 silently
-  // `pass`es on format==none — without the auto-enable, this label
-  // produced an empty manga folder. See the warning below the format
-  // grid for the user-explicitly-unchecked edge case.
+  // Raw pages (and .txt for prose) under images/Chapter_<n>/; aio-dl.py turns
+  // keep_images on for it. The format button checks "Keep images" to show that.
   { value: "none", label: "None", desc: "Images only" },
 ];
 
@@ -322,7 +319,9 @@ export default function DownloadTab({
     const recipe = { kind: "newTab", input: { formEdits, urlCount: urls.length } };
 
     // Single URL: one download. Multiple URLs: one aio-dl.py process with
-    // --jobs N (the builder sets it); Python handles the parallelism.
+    // --jobs N (the builder sets it); Python handles the parallelism. Where the
+    // platform cannot run that batch (caps.batchUrls false: Android), the core
+    // queues one download per URL instead (aio_core/downloads.py _enqueue_each).
     onStartDownload(urls.length === 1 ? urls[0] : urls, { recipe });
 
     onDraftConsumed?.();
@@ -412,18 +411,13 @@ export default function DownloadTab({
             <button
               key={f.value}
               onClick={() => {
-                // Honor the "Images only" label promise on the None button:
-                // aio-dl.py treats --format none as "skip the final book
-                // build" and produces nothing unless --keep-images or
-                // --keep-chapters is also set. Auto-enable keepImages here
-                // so the label is truthful out of the box. One update so the
-                // next render sees both fields consistent (avoids a frame
-                // where format=none but keepImages is still false, which would
-                // flash the warning below).
+                // aio-dl.py always keeps images for "none"; check the box so the
+                // form says so.
                 //
                 // Recompress and modernize are NOT cleared here any more: an
                 // incompatible format gates them off where they're read
-                // (recompressAllowed / modernizeAllowed in lib/downloadForm.js).
+                // (recompressAllowed in lib/downloadForm.js, modernize_allowed in
+                // aio_core/recipe.py).
                 // Writing false would pin "off" as an edit, so going PDF→CBZ
                 // would lose the Settings value.
                 update({
@@ -443,20 +437,6 @@ export default function DownloadTab({
             </button>
           ))}
         </div>
-        {/* Edge-case warning: only fires if the user explicitly unchecks
-            both Keep chapters and Keep images while format=none. The
-            format-button onClick above auto-enables keepImages, so the
-            normal "select None" path never trips this. Without the
-            warning, an unchecked-then-launched run would silently produce
-            an empty manga folder (aio-dl.py:6196 `pass`es with no log). */}
-        {form.format === "none" && !form.keepImages && !form.keepChapters && (
-          <p className="text-[10px] text-yellow-500 dark:text-yellow-400 mt-2 leading-snug animate-slide-up">
-            Format = None with neither "Keep chapters" nor "Keep images"
-            checked produces nothing in the manga folder (only metadata).
-            Re-enable one of those toggles to keep raw images or
-            per-chapter files.
-          </p>
-        )}
 
         {/* Komikku-mode per-job toggle (2026-05-12, Komikku LocalSource format).
             Shows settings.defaults.komikku until the user flips it here
@@ -869,11 +849,14 @@ export default function DownloadTab({
 
           <Collapsible title="Parallel Workers">
             <div className="grid grid-cols-2 gap-3">
-              <div>
-                <Label className="text-xs">Concurrent Jobs</Label>
-                <Input type="number" min={1} max={8} value={form.jobs} onChange={(e) => set("jobs", Number(e.target.value))} className="mt-1" />
-                <p className="text-[10px] text-muted-foreground mt-1">Parallel processes for multi-URL batches</p>
-              </div>
+              {/* No batches where several URLs are queued one by one (Android). */}
+              {hasCap("batchUrls") && (
+                <div>
+                  <Label className="text-xs">Concurrent Jobs</Label>
+                  <Input type="number" min={1} max={8} value={form.jobs} onChange={(e) => set("jobs", Number(e.target.value))} className="mt-1" />
+                  <p className="text-[10px] text-muted-foreground mt-1">Parallel processes for multi-URL batches</p>
+                </div>
+              )}
               <div>
                 <Label className="text-xs">Image Workers</Label>
                 <Input type="number" min={1} max={10} value={form.imageWorkers} onChange={(e) => setNum("imageWorkers", e.target.value, 1)} className="mt-1" />
@@ -919,9 +902,11 @@ export default function DownloadTab({
               className="w-full h-11 text-sm font-semibold gap-2"
             >
               <Download className="w-4 h-4" />
-              {urlCount > 1
-                ? `Start ${urlCount} Downloads (--jobs ${form.jobs > 1 ? form.jobs : urlCount})`
-                : "Start Download"}
+              {urlCount <= 1
+                ? "Start Download"
+                : hasCap("batchUrls")
+                  ? `Start ${urlCount} Downloads (--jobs ${form.jobs > 1 ? form.jobs : urlCount})`
+                  : `Queue ${urlCount} Downloads (one after another)`}
             </Button>
           );
         })()}

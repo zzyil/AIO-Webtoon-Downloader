@@ -107,7 +107,7 @@ class MangaPillSiteHandler(BaseSiteHandler):
                     # `author`. MangaPill MAY expose this in some series'
                     # metadata block; surface when present, leave empty when
                     # not (the common case — MangaPill typically only lists
-                    # an Author row). dry_run_komikku_findings.md §A.
+                    # an Author row).
                     anchors = [
                         a.get_text(strip=True)
                         for a in value_node.find_all("a")

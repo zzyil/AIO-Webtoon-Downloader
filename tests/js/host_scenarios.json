@@ -1,0 +1,81 @@
+{
+  "_doc": [
+    "Scenarios BOTH engine hosts must answer the same way (plan sync-temp/plans/android-shared-ui.md 17.3).",
+    "Desktop: UI-source/electron/core/runs-host.js (tests/js/aio_core_runs_check.js, section 6) and",
+    "core/engine-host.js (tests/js/engine_host_check.js). Android: aio_core/hosts/proc_engine.py",
+    "(tests/test_aio_core_proc_engine.py, test_shared_*). The engine is tests/js/fake_engine.py.",
+    "runs: enqueued through the real core; stopWhen = the host's Stop once the run's progress reaches it.",
+    "  result: fields the run's download-complete result must carry; logIncludes: lines its log must hold;",
+    "  divider: the status on the core's end divider. Every run's first log line is its command line",
+    "  ('$ ', the URL, never --events-jsonl) and no log line holds the record mark.",
+    "ops: host.engine.exec params (opId added); cancelAfterMs = host.engine.cancel after that long.",
+    "  reply: fields the exec reply must have (exitCode is not compared for killed ops: Windows' taskkill",
+    "  leaves 1 on desktop, the Python host reports null + SIGKILL); stdoutIncludes / stderrTailIncludes:",
+    "  substrings; linesInclude: {line, level} the op's streamed lines must hold, in this order;",
+    "  linesExclude: lines that must not be streamed; noLines: nothing streamed at all."
+  ],
+  "runs": [
+    {
+      "name": "a run completes",
+      "url": "fake://ok/3/hS1",
+      "result": {"status": "completed", "exitCode": 0, "totalChapters": 3, "processedChapters": 3,
+                 "title": "Fake hS1 — 한국어", "hid": "hS1", "phase": "done"},
+      "logIncludes": ["fake engine: hello log line", "progress noise on stderr", "partial text before a record",
+                      "Done. all chapters"],
+      "divider": "completed"
+    },
+    {
+      "name": "a run fails",
+      "url": "fake://fail/hS2",
+      "result": {"status": "failed", "exitCode": 3},
+      "logIncludes": ["[!] failing on purpose"],
+      "divider": "failed"
+    },
+    {
+      "name": "a run is stopped",
+      "url": "fake://slow/hS3",
+      "stopWhen": {"processedChapters": 2},
+      "result": {"status": "cancelled", "title": "Fake hS3 — 한국어"},
+      "logIncludes": ["Cancelling download..."],
+      "divider": "cancelled"
+    }
+  ],
+  "ops": [
+    {
+      "name": "a search answers",
+      "params": {"kind": "search", "argv": ["--search", "Solo Leveling"], "stream": true},
+      "reply": {"exitCode": 0, "cancelled": false, "timedOut": false, "spawnError": null},
+      "stdoutIncludes": ["\"canonical_title\": \"Solo Leveling 2\""],
+      "stderrTailIncludes": ["Error: write EPIPE"],
+      "linesInclude": [{"line": "[*] Searching 2 fake sites for 'Solo Leveling'...", "level": "info"},
+                       {"line": "[*] --auto-pick selected fakesite", "level": "success"}],
+      "linesExclude": ["Error: write EPIPE"]
+    },
+    {
+      "name": "a search fails",
+      "params": {"kind": "search", "argv": ["--search", "fail now"], "stream": true},
+      "reply": {"exitCode": 3, "cancelled": false, "timedOut": false, "spawnError": null},
+      "stderrTailIncludes": ["[!] Error: fake failure"],
+      "linesInclude": [{"line": "[!] Error: fake failure", "level": "error"}]
+    },
+    {
+      "name": "a search is cancelled",
+      "params": {"kind": "search", "argv": ["--search", "hang"], "stream": true},
+      "cancelAfterMs": 800,
+      "reply": {"cancelled": true, "timedOut": false, "spawnError": null},
+      "linesInclude": [{"line": "[*] still searching", "level": "info"}]
+    },
+    {
+      "name": "a slow search times out",
+      "params": {"kind": "search", "argv": ["--search", "slow"], "stream": true, "timeoutMs": 800},
+      "reply": {"cancelled": false, "timedOut": true, "spawnError": null}
+    },
+    {
+      "name": "site capabilities, not streamed",
+      "params": {"kind": "caps", "argv": ["--site-capabilities"], "stream": false},
+      "reply": {"exitCode": 0, "cancelled": false, "timedOut": false, "spawnError": null},
+      "stdoutIncludes": ["registered 1 fake handler", "\"domains\": [\"fake.example\"]"],
+      "noLines": true
+    }
+  ]
+}

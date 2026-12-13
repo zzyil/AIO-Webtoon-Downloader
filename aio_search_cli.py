@@ -32,8 +32,9 @@ from __future__ import annotations
 import json
 import sys
 
-# Force UTF-8 on stdio before anything prints. When Electron spawns this
-# script (UI-source/electron/searcher.js:160), stdio is a pipe, not a TTY,
+# Force UTF-8 on stdio before anything prints. When Electron spawns
+# `aio-dl.py --search`, which imports this module (UI-source/electron/core/
+# engine-host.js), stdio is a pipe, not a TTY,
 # so Python falls back to locale.getpreferredencoding(False) → cp1252 on
 # default Western Windows (ACP=1252). Log decoration uses → ─ — × ≥ which
 # cp1252 can't encode, crashing the run with UnicodeEncodeError.
@@ -771,7 +772,7 @@ def run_search_mode(
             # source-only .1 fragments. Without the consensus arg here, the
             # aggregate would still report 290 while per-source mangafire
             # reports 283 — inconsistent. (2026-05-27 cross-source duplicate
-            # detection; see ~/.claude/plans/ultrathink-mangafire-and-some-flickering-sparkle.md)
+            # detection; grep consensus_set in sites/chapter_merger.py)
             all_aligned_nums = [
                 e.chapter_num for e in alignment.chapter_map
             ]
@@ -1226,8 +1227,8 @@ def build_alternatives_from_prefetched(
     Why a side-channel JSON file instead of CLI args?
       - The alts list can have ~10 (site, url) pairs; CLI quoting on
         Windows makes that brittle, especially across spawn boundaries.
-      - File is a small JSON in ~/.aio-dl/cache/, deleted by the
-        downloader.js spawn-close handler. Same place ImageQualityCache
+      - File is a small JSON in ~/.aio-dl/cache/, deleted when the run
+        exits (aio_core/queue.py, grep discard_prefetched). Same place ImageQualityCache
         and ProbeFailureCache snapshots live.
 
     Failure modes — all yield the empty-result dict so multi-source quietly
@@ -1247,8 +1248,9 @@ def build_alternatives_from_prefetched(
     Cross-file:
       - Path passed via aio-dl.py's --multi-source-prefetched flag
         (argparse). aio-dl.py main() branches on it.
-      - JSON is written by UI-source/electron/downloader.js before spawn
-        when SearchSourceCard's handleDownload sees prefetchedAlts in args.
+      - JSON is written by aio_core/resumable.py write_prefetched (called
+        from aio_core/downloads.py) before spawn when SearchSourceCard's
+        handleDownload sees prefetchedAlts in args.
     """
     import json as _json
     import os as _os

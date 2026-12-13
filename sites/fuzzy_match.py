@@ -162,9 +162,8 @@ def processed_token_set_ratio(a: Any, b: Any) -> float:
 def rapidfuzz_backend() -> Optional[str]:
     """"cpp", "python", or None when rapidfuzz is missing entirely.
 
-    Diagnostics only -- aio_android.diagnostics() reports it so a device that
-    silently lost the wheel is one log line to spot rather than a mystery
-    "search found nothing".
+    No shipped code calls it. tests/test_fuzzy_match.py uses it to make sure the
+    suite really compares the two backends, and it is handy for a check by hand.
     """
     try:
         from rapidfuzz import fuzz

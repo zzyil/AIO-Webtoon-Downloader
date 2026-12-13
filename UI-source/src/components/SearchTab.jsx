@@ -42,8 +42,10 @@ import { applyEdits } from "@/lib/downloadForm";
 import { useSiteCapabilities, volumesSupportedForUrl } from "@/lib/siteCapabilities";
 import ItemKindSwitch from "./ItemKindSwitch";
 import SearchSourceCard from "./SearchSourceCard";
+import { isLocalFileUrl } from "@/lib/fileUrl";
 import SearchChapterMap from "./SearchChapterMap";
 import FindBanner from "./sync/FindBanner";
+import { useBackHandler } from "@/hooks/useBackHandler";
 
 // Detect HTTP/S URLs in the search query — when matched, we cross-reference
 // against the resumable list (tmp_* folders) so the user can pick up a
@@ -74,7 +76,7 @@ function normalizeUrl(u) {
 // settings.collapseSplits in 2026-05-08 because the same toggle now affects
 // download behavior, not just search-display diagnostics. SearchTab's inline
 // toggle below reads/writes settings.collapseSplits directly via
-// onSaveSettings, and useSearch's runSearch injects it into opts before IPC.
+// onSaveSettings, and the core merges it under the tab's opts (aio_core/search.py tab_options).
 const DEFAULT_OPTS = {
   searchLanguage: "en",
   seededOnly: true,         // user-facing default ON: faster, cleaner results
@@ -95,7 +97,7 @@ const DOWNLOAD_FORMATS = [
 // ── Slow/down-site recommendation (2026-07-13) ──
 // A tracked site is recommended for disabling once it has ≥2 strikes (a merely
 // slow site, seen slow in 2+ searches) OR was down/unreachable in the last run
-// (down = +2 strikes in one go — see useDownloader.setSearchSiteHealth). Mirror
+// (down = +2 strikes in one go — see aio_core/search.py fold_site_health). Mirror
 // of the ProbeFailureCache threshold: don't nag on a one-off blip.
 const RECOMMEND_STRIKE_THRESHOLD = 2;
 // Empty-roster guard: block "Disable & re-search" if it would leave fewer than
@@ -171,7 +173,13 @@ export default function SearchTab({
   onFindSearched,
   onDismissFind,
 }) {
-  const [query, setQuery] = useState(() => (findFor ? findFor.query : ""));
+  const [query, setQuery] = useState(() => (findFor ? findFor.query : searchState?.query || ""));
+  // The session lives in the core (aio_core/search.py): after a reload or a
+  // tab switch the last search's results come back, so its query fills an
+  // empty box once it is known.
+  useEffect(() => {
+    if (searchState?.query) setQuery((q) => q || searchState.query);
+  }, [searchState?.query]);
   const [downloadDialog, setDownloadDialog] = useState(null);
   // Session-only "don't recommend these again" set for the SlowSitesCallout.
   // Persists nothing — a chronically-bad site re-surfaces next session, which
@@ -191,15 +199,15 @@ export default function SearchTab({
   // When the parent's settings prop loads asynchronously from disk, sync
   // the form state once so user toggles persisted from the previous session
   // appear correctly. Only runs when settings.searchOpts changes (which is
-  // typically once on app startup, after history.json reads).
+  // typically once on app startup, after the settings load).
   useEffect(() => {
     if (settings?.searchOpts) {
       setOpts((prev) => ({ ...DEFAULT_OPTS, ...prev, ...settings.searchOpts }));
     }
   }, [settings?.searchOpts]);
 
-  // Wrap setOpts to also persist. Settings.json writes go through Electron
-  // IPC and a temp+rename on disk — cheap individually, but rapid changes
+  // Wrap setOpts to also persist. Settings.json writes go through the app
+  // core and a temp+rename on disk — cheap individually, but rapid changes
   // (text inputs in advanced options, slider drags) used to hit one write
   // per character. Debounce so the user-perceived behavior is unchanged
   // (state updates immediately) while disk I/O coalesces to a single
@@ -309,7 +317,7 @@ export default function SearchTab({
 
   // Queues a "search" recipe (lib/queueRecipe.js): the result's own args plus
   // the dialog's edits. The args are built when the download starts, by
-  // lib/downloadArgs.js:confirmSearchArgs over the settings at that moment.
+  // aio_core/recipe.py (confirm_search_args) over the settings at that moment.
   const confirmSearchDownload = (dialogEdits) => {
     if (!downloadDialog) return;
     const recipe = {
@@ -455,7 +463,7 @@ export default function SearchTab({
                   type="button"
                   onClick={handleClear}
                   aria-label="Clear search"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-muted-foreground hover:text-foreground rounded transition-colors"
+                  className="touch-hit absolute right-2 top-1/2 -translate-y-1/2 p-1 text-muted-foreground hover:text-foreground rounded transition-colors"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -511,16 +519,17 @@ export default function SearchTab({
                 // Pass format + epubLayout from the matched resumable so the
                 // resumed run uses the original output format. Without these,
                 // useDownloader.resumeDownload would forward `format: undefined`
-                // through IPC, and downloader.js's resume() fallback would
-                // default to PDF (since run_params.json deliberately omits
-                // format — see aio-dl.py:get_behavior_params). matchedResumable
-                // populates `.format` from run_meta.json which DOES carry the
-                // original --format value.
+                // and the core's resume (aio_core/argv.py build_resume_argv →
+                // resume_format) would have to re-read the tmp folder's meta
+                // files, ending at PDF when they lack it (run_params.json
+                // deliberately omits format — see aio-dl.py:get_behavior_params).
+                // matchedResumable populates `.format` from run_meta.json which
+                // DOES carry the original --format value.
                 onResumeDownload?.({
                   url: matchedResumable.url,
                   tmpDir: matchedResumable.tmpDir,
                   format: matchedResumable.format,
-                  epubLayout: matchedResumable.params?.epubLayout,
+                  epubLayout: matchedResumable.epubLayout || undefined,
                   // Name + cached count for the queued resume card.
                   title: matchedResumable.title || matchedResumable.params?.title,
                   cachedChapters: matchedResumable.cachedChapters,
@@ -832,8 +841,8 @@ export default function SearchTab({
 // process had their browser (site_health entries with status "busy" — today
 // only mangafire; grep SiteBusyError in sites/base.py). Deliberately NOT part of
 // SlowSitesCallout: busy is our contention, not the site's health, so it gets no
-// strike, no checkbox and no "disable" offer (useDownloader.js skips it in the
-// strike fold). Renders nothing when no site was busy.
+// strike, no checkbox and no "disable" offer (the core skips it in the strike
+// fold, aio_core/search.py fold_site_health). Renders nothing when no site was busy.
 // ────────────────────────────────────────────────────────────
 function BusySitesNotice({ health }) {
   const busy = (Array.isArray(health) ? health : []).filter((h) => h?.status === "busy");
@@ -923,7 +932,7 @@ function SlowSitesCallout({ sites, eligibleCount, onDisable, onDismiss, onManage
             type="button"
             onClick={onDismiss}
             aria-label="Dismiss"
-            className="shrink-0 p-1 rounded text-amber-700/60 hover:text-amber-800 hover:bg-amber-500/10 dark:text-amber-300/50 dark:hover:text-amber-200 transition-colors"
+            className="touch-hit shrink-0 p-1 rounded text-amber-700/60 hover:text-amber-800 hover:bg-amber-500/10 dark:text-amber-300/50 dark:hover:text-amber-200 transition-colors"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -1032,7 +1041,7 @@ function SlowSitesCallout({ sites, eligibleCount, onDisable, onDismiss, onManage
 // the same result. Volume mode greys out what aio-dl.py forces or ignores for
 // volumes (grep "[Volumes] Forcing"): Group, Multi-source, and Keep chapters /
 // No final file (shown ticked, since every volume is its own file).
-// lib/downloadArgs.js searchDialogArgs turns it into the args.
+// aio_core/recipe.py search_dialog_args turns it into the args.
 function SearchDownloadOptionsDialog({ pending, settings, onClose, onConfirm }) {
   const initial = searchDialogInitial(settings, pending?.args?.multiSource);
   const [edits, setEdits] = useState({});
@@ -1044,13 +1053,8 @@ function SearchDownloadOptionsDialog({ pending, settings, onClose, onConfirm }) 
   const volumesOffered = volumesSupportedForUrl(pending?.url, sites);
   const volumeMode = volumesOffered && !!form.downloadVolumes && !form.komikku;
 
-  useEffect(() => {
-    const onKeyDown = (event) => {
-      if (event.key === "Escape") onClose?.();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  // Mounted only while open; Escape / Android Back close it (lib/backStack.js).
+  useBackHandler(true, onClose);
 
   // A value equal to what the dialog shows unedited drops the edit (it then
   // follows Settings again); the side-effect writes go through the same rule.
@@ -1435,7 +1439,7 @@ function SearchResults({ results, opts, officialBySite, onQueue }) {
                         (s) =>
                           s.url !== source.url &&
                           s.cover &&
-                          String(s.cover).startsWith("localfile://")
+                          isLocalFileUrl(s.cover)
                       )?.cover ||
                       candidate.sources.find((s) => s.url !== source.url && s.cover)?.cover ||
                       null

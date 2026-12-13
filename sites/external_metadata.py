@@ -1006,8 +1006,8 @@ def _apply_anilist_match(
     # can fall back to it when the AniList CDN fetch fails (dl_image returns
     # None, never raises). Cross-file: aio-dl.py cover-download block (grep
     # 'site_cover'); the chosen cover flows to cover.jpg, the .aio_series.json
-    # `cover` field, and the UI thumbnail cache (library.js keys on
-    # seriesMeta.cover).
+    # `cover` field, and the UI thumbnail cache (aio_core/library/scan.py
+    # keys on seriesMeta.cover).
     cover_block = media.get("coverImage") or {}
     anilist_cover = cover_block.get("extraLarge") or cover_block.get("large")
     if anilist_cover:

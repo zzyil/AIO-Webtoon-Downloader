@@ -9,22 +9,26 @@ import android.content.Intent
 import android.os.Build
 import android.util.Log
 import android.webkit.CookieManager
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
-import kotlin.concurrent.withLock
 
 /**
- * Hands an anti-bot check to the person holding the phone, and blocks the Python
- * thread that asked until they are through it.
+ * Hands an anti-bot check to the person holding the phone, and blocks the
+ * thread that asked (one of an engine job's browser session) until they are
+ * through it.
  *
  * Who calls this: [ProfileBridge.solveChallenge] (from `get_cf_session`, via
  * `sites/crawlee_utils.py`) and [ProfileBridge.goto] when a navigation lands on
  * an interstitial. Who answers it: [ChallengeActivity].
  *
  * ── WHY A NOTIFICATION AND NOT JUST startActivity ─────────────────────────
- * Downloads run in a foreground service, so the app is frequently in the
- * background when a challenge appears — and from API 29 on, a background
+ * Downloads go on with the app out of sight (web/RunService.kt), so it is
+ * frequently in the background when a challenge appears — and from API 29 on, a background
  * `startActivity` is silently DROPPED (a foreground service does not earn the
  * exemption; only a visible Activity or a full-screen-intent grant does). Trying
  * anyway and stopping there would look exactly like a hung download. So both
@@ -37,27 +41,34 @@ import kotlin.concurrent.withLock
  * rather than racing for the single Activity. The lock is held for the whole
  * wait, which is minutes — acceptable, because a second prompt while the first
  * is on screen is worse than waiting.
+ *
+ * ── WHEN THE JOB IS STOPPED ──────────────────────────────────────────────
+ * The waiting thread is interrupted (engine/RemoteBrowser.kt close). That ends
+ * the request like any other way out, and [pending] going back to null closes
+ * the window: the Activity shows whatever is pending and nothing else.
  */
 object ChallengeSolver {
 
     private const val TAG = WebViewBridge.TAG
     private const val CHANNEL_ID = "verification"
-    private const val NOTIFICATION_ID = 1002
-
-    const val EXTRA_URL = "challenge_url"
+    private const val NOTIFICATION_ID = 1002 // the app's other ids: grep NOTIFICATION_ID
 
     /** What a completed solve hands back to Python. */
     class Solved(val cookies: String, val userAgent: String)
 
-    private class Request(
+    /** One check being waited for. [id]: a window that outlived its request must not answer the next one. */
+    class Request internal constructor(
+        val id: Int,
         val url: String,
-        val queue: ArrayBlockingQueue<Result<Solved>> = ArrayBlockingQueue(1),
+        internal val queue: ArrayBlockingQueue<Result<Solved>> = ArrayBlockingQueue(1),
     )
 
     private val lock = ReentrantLock()
+    private val ids = AtomicInteger()
+    private val current = MutableStateFlow<Request?>(null)
 
-    @Volatile
-    private var current: Request? = null
+    /** What the user is being asked right now, or null. */
+    val pending: StateFlow<Request?> = current.asStateFlow()
 
     /**
      * Block until the user clears whatever is guarding [url].
@@ -68,13 +79,14 @@ object ChallengeSolver {
      * more actionable message than whatever it would report about the resulting
      * empty page.
      */
-    fun solve(context: Context, url: String, timeoutMs: Long): Solved = lock.withLock {
+    fun solve(context: Context, url: String, timeoutMs: Long): Solved {
         val app = context.applicationContext
-        val request = Request(url)
-        current = request
+        lock.lockInterruptibly() // a job stopped while it waits for its turn must not get it later
         try {
+            val request = Request(ids.incrementAndGet(), url)
+            current.value = request
             notifyUser(app, url)
-            openActivity(app, url)
+            openActivity(app)
 
             val outcome = request.queue.poll(timeoutMs, TimeUnit.MILLISECONDS)
                 ?: throw RuntimeException(
@@ -82,22 +94,21 @@ object ChallengeSolver {
                 )
             return outcome.getOrThrow()
         } finally {
-            current = null
+            current.value = null
             clearNotification(app)
+            lock.unlock()
         }
     }
 
     // ── the Activity's side of the conversation ───────────────────────────
 
-    /** The URL awaiting a solve, or null when nothing is pending. */
-    fun pendingUrl(): String? = current?.url
-
     /**
      * Report success. Cookies are read HERE rather than in the Activity so the
      * flush and the capture cannot drift apart.
      */
-    fun complete(url: String, userAgent: String) {
-        val request = current ?: return
+    fun complete(id: Int, userAgent: String) {
+        val request = current.value?.takeIf { it.id == id } ?: return
+        val url = request.url
         // Persist to disk now: without a flush the clearance lives only in
         // memory, and a process death before Chromium's own periodic write
         // throws away a solve the user actually performed.
@@ -108,22 +119,21 @@ object ChallengeSolver {
         request.queue.offer(Result.success(Solved(cookies, userAgent)))
     }
 
-    fun fail(reason: String) {
-        val request = current ?: return
+    fun fail(id: Int, reason: String) {
+        val request = current.value?.takeIf { it.id == id } ?: return
         Log.i(TAG, "challenge abandoned: $reason")
         request.queue.offer(Result.failure(RuntimeException(reason)))
     }
 
     // ── getting the user there ────────────────────────────────────────────
 
-    private fun openActivity(context: Context, url: String) {
+    private fun openActivity(context: Context) {
         // NEW_TASK is mandatory when starting from a non-Activity context.
         // Silently dropped when the app is backgrounded on API 29+, which is
         // what the notification above is for.
         runCatching {
             context.startActivity(
                 Intent(context, ChallengeActivity::class.java)
-                    .putExtra(EXTRA_URL, url)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             )
         }.onFailure { Log.i(TAG, "direct activity start refused (backgrounded); notification posted") }
@@ -144,7 +154,6 @@ object ChallengeSolver {
             context,
             2,
             Intent(context, ChallengeActivity::class.java)
-                .putExtra(EXTRA_URL, url)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )

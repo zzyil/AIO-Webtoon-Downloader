@@ -9,12 +9,12 @@
 // (findView.rowQueueArgs → lib/prefetchedAlts.js).
 //
 // WHO OWNS WHAT
-//   * the search runs in main (electron/sync/find-sources.js: its own
-//     Searcher, one folder at a time, waits for Check All / a Search-tab
-//     search, rows persisted per target). This sheet starts / cancels it
+//   * main runs the batch (electron/sync/find-sources.js: one folder at a
+//     time, waits for Check All / a Search-tab search, rows persisted per
+//     target) and the app core does each search. This sheet starts / cancels it
 //     and edits rows (find-sources:update-row); rows stream back through
 //     the hook's findRows (`find` events).
-//   * Queue is the renderer's job by contract (service.js header, "Queue N
+//   * Queue is the renderer's job by contract (find-sources.js header, "Queue N
 //     downloads"): per row IN ORDER, config-op add-alias {url, deviceFolder}
 //     FIRST, then onQueueDownload. The alias is what makes the finished
 //     download land in the existing folder on the target instead of a new
@@ -456,8 +456,8 @@ function searchLine(s) {
  * @param {object} p.target      the config target (name, profile, aliases)
  * @param {Array} p.items        summary.deviceOnly (with `query`, U4-1)
  * @param {{seededOnly?:boolean, collapseSplits?:boolean, multiSource?:boolean}} [p.searchSettings]  the SAVED
- *   search settings, shown only: the search itself runs with them in main
- *   (find-sources.js _searchOptions), with no per-run override
+ *   search settings, shown only: the core searches with the saved ones itself
+ *   (aio_core/search.py sync_options), with no per-run override
  * @param {() => void} [p.onOpenSearchSettings]  App: Settings → Search
  * @param {(url:string, args:object) => any} p.onQueueDownload  App: dl.queueDownload (download defaults applied at start, lib/queueRecipe.js)
  * @param {string[]} [p.openSites]  folders whose site list starts open (DEV gallery)

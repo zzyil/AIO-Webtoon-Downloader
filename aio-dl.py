@@ -20,8 +20,8 @@ import subprocess
 import sys
 
 # Force UTF-8 on stdio before anything prints. When Electron spawns this
-# script (UI-source/electron/downloader.js:585, searcher.js:160,
-# main.js:195/878), stdio is a pipe, not a TTY, so Python falls back to
+# script (UI-source/electron/core/runs-host.js, core/engine-host.js; grep
+# spawn(pythonCmd)), stdio is a pipe, not a TTY, so Python falls back to
 # locale.getpreferredencoding(False) → cp1252 on default Western Windows
 # (ACP=1252). Many log lines use → ─ — × ≥ which cp1252 can't encode,
 # crashing the run with UnicodeEncodeError mid-listing. errors='replace'
@@ -61,6 +61,10 @@ from aio_config import (
 # UI-source/scripts/prepare-src.js and android/app/build.gradle.kts too.
 import item_kinds
 import series_ledger
+# atomic_io: every file a Stop (a process kill on both platforms) could land
+# inside is written to a dot-prefixed temp beside it and swapped in. Same
+# packaging lists as above.
+import atomic_io
 from sites import get_handler_by_name, get_handler_for_url
 from sites.chapter_merger import group_chapters_for_download, _extract_chapter_num
 from sites.base import (
@@ -262,9 +266,10 @@ class ChapterPermanentSkipError(Exception):
 #     (grep _looks_like_stalled_capture); an ordinary render miss stays
 #     retryable as "comix_dom_render_incomplete".
 #   * decode_dropped_pages — pages downloaded fine and then failed to DECODE
-#     (live cause: Chaquopy's Pillow ships no WebP codec, android/PARITY.md D4).
-#     Deterministic for this build: the same bytes through the same missing
-#     codec fail identically, so the two long inline retries were pure cost. It
+#     (a corrupt file, or a format this build's Pillow has no codec for, e.g.
+#     AVIF on Android before 12).
+#     Deterministic for this build: the same bytes through the same decoder
+#     fail identically, so the two long inline retries were pure cost. It
 #     still reaches the alt-source loop first, and that is the point — the
 #     rescue that works is an ALTERNATE SOURCE serving a format this build can
 #     read, not a retry.
@@ -324,6 +329,56 @@ _OUTAGE_BREAKER = 3
 # is missing (plan multisource-offset.md D2). Written by _process_chapter_impl's
 # failure branch, read through _resumable_pages.
 _PAGES_MANIFEST = ".pages.json"
+
+# What a finished EPUB or "none" chapter consists of, kept in its ch_<n>/ beside
+# the completion marker and written just before it: the ordered content items, so
+# a resume collects the chapter instead of downloading it again. CBZ and PDF need
+# none of this, their per-chapter cache is one file (processed/<n>.cbz|pdf).
+# A record, not a folder listing: page order, the text pages after them and which
+# files are output (raw pages share the folder) are not readable from names.
+_CONTENT_RECORD = ".content.json"
+
+
+def _save_chapter_content(tdir: str, fmt: str, base: str, content: List[Dict[str, Any]]) -> None:
+    """Write _CONTENT_RECORD. Paths are stored relative to *base*, which holds
+    every item: the chapter's temp dir for EPUB, the series folder for "none"."""
+    atomic_io.write_json(os.path.join(tdir, _CONTENT_RECORD), {
+        "format": fmt,
+        "items": [
+            {**item, "path": os.path.relpath(item["path"], base).replace(os.sep, "/"),
+             "size": os.path.getsize(item["path"])}
+            for item in content
+        ],
+    })
+
+
+def _recorded_text(tdir: str) -> bool:
+    """True when the finished chapter has text pages, which a resume into
+    another format can't collect by looking for images."""
+    try:
+        with open(os.path.join(tdir, _CONTENT_RECORD), encoding="utf-8") as fh:
+            return any(item["type"] != "image" for item in json.load(fh)["items"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _load_chapter_content(tdir: str, fmt: str, base: str) -> List[Dict[str, Any]]:
+    """The items _save_chapter_content stored, or [] when the chapter has to be
+    made again: no record, another format's, or any file gone or of another size."""
+    try:
+        with open(os.path.join(tdir, _CONTENT_RECORD), encoding="utf-8") as fh:
+            record = json.load(fh)
+        if record["format"] != fmt:
+            return []
+        out = []
+        for item in record["items"]:
+            item = dict(item, path=os.path.join(base, *item["path"].split("/")))
+            if os.path.getsize(item["path"]) != item.pop("size"):
+                return []
+            out.append(item)
+        return out
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
 
 
 def _resumable_pages(manifest: Any, site: str, count: int,
@@ -665,19 +720,22 @@ def _sanitize_folder_component(name: str) -> str:
 # that changes its hid AND its url in the same relaunch, leaving nothing in
 # common — only anilist_id, which is not known until enrichment has run).
 #
-# MIRROR TWINS on the UI side, which scans the library in JS and cannot import
-# this: UI-source/electron/library.js:seriesIdentityKey / groupEntriesBySeries,
-# and library_state.py:series_identity_key for the Android/CLI scanner. Grep
-# seriesIdentityKey if you touch the matching rules here.
+# MIRROR TWINS, which don't import this: aio_core/library/scan.py:
+# series_identity_key + update_check.py:group_entries_by_series (the app core,
+# desktop and Android; keeps JS semantics),
+# UI-source/electron/shared/series-identity.js (desktop Device Sync), and
+# library_state.py:series_identity_key (--scan-library, gui.py, api.py).
+# Grep series_identity_key / seriesIdentityKey if you touch the matching
+# rules here.
 # ──────────────────────────────────────────────────────────────────
 
 # The literal also appears at the _load_series_meta / _load_cached_anilist_id
-# readers and the writer in main(); library_state.SERIES_META_FILE is the same
-# string for the Android side. Grep .aio_series.json.
+# readers and the writer in main(), in library_state.SERIES_META_FILE and in
+# aio_core/library/. Grep .aio_series.json.
 _SERIES_META_FILENAME = ".aio_series.json"
 
 # What a reader would actually see in a series folder. Mirrors
-# library_state.SUPPORTED_BOOK_EXTS and library.js's OUTPUT_EXTENSIONS.
+# library_state.SUPPORTED_BOOK_EXTS and aio_core/library/scan.py OUTPUT_EXTENSIONS.
 _SERIES_PAYLOAD_EXTS = {".pdf", ".epub", ".cbz"}
 
 
@@ -834,7 +892,7 @@ def _series_folder_sort_key(record: Dict[str, Any]) -> Tuple[Any, ...]:
     # not in the husk. `_preferred` is layered on by the caller so an exact tie
     # keeps whichever folder the site's CURRENT title points at, and `name` makes
     # the remaining ties deterministic. MIRROR TWIN of the primary-selection rule
-    # in UI-source/electron/library.js:groupEntriesBySeries — grep it.
+    # in aio_core/library/update_check.py:_primary_rank — grep it.
     return (
         -(1 if (record["n_files"] or record["n_downloaded"]) else 0),
         -record["n_downloaded"],
@@ -1497,8 +1555,8 @@ def _split_listable_and_locked(
       the readable version, so calling it locked would be wrong.
 
     Placeholders never enter versions_by_label, which feeds the UI's "+N new"
-    diff. The `locked_chapters` output is informational: no consumer reads it
-    (rg over UI-source/src, UI-source/electron and android finds none).
+    diff. The `locked_chapters` output is informational: the listing's reader
+    (aio_core/library/update_check.py diff) does not use it.
     """
     by_label: Dict[str, List[Dict[str, Any]]] = {}
     locked: Dict[float, str] = {}
@@ -1691,7 +1749,7 @@ def _chap_label_str(chap) -> str:
 
     --list-chapters emits f"{num:g}" for numeric labels (grep deduped_pool), so
     the .aio_series.json chapters_downloaded set MUST use the same form or the
-    UI's update-check diff (main.js Set difference of raw strings) never matches
+    update check's diff (aio_core/library/update_check.py diff compares raw strings) never matches
     a float-emitting handler's chapters (mangathemesia family: 4.0 vs 4) and the
     series sticks at "+N new" forever, re-downloading everything on each update.
     Non-numeric labels fall back to str(). XF-1 review finding.
@@ -1928,45 +1986,11 @@ def _extend_chapter_deadline_for_pages(n_pages: int) -> None:
             f"(--chapter-deadline-seconds covers {_DEADLINE_PAGES_PER_BASE})."
         )
 
-# RUN-level cancel — "the user pressed stop", not "this chapter ran long".
-#
-# WHY A SECOND EVENT instead of reusing _CHAPTER_CANCEL: that one is owned by
-# the per-chapter watchdog and is deliberately torn down twice per chapter —
-# the completeness gate CLEARS it when a chapter finished N/N despite the
-# deadline (grep "accepting despite"), and _process_chapter's finally sets the
-# global back to None. Either would silently un-cancel a user's stop request.
-# Keeping them separate means the watchdog can keep standing itself down
-# without ever countermanding the user.
-#
-# Always a real Event, never None — unlike _CHAPTER_CANCEL, which needs the
-# capture-once dance at _chapter_cancelled to dodge a None race (see S5-6 in
-# that function). Nothing sets this back to None, so readers can just poll it.
-#
-# Who sets it: embedders that can't kill the process. On desktop a cancel is
-# `taskkill /f /t` / SIGTERM and this stays clear for the whole run; on Android
-# there is no separate process to kill, so aio_android.py flips this instead.
-# Cross-file: grep request_run_cancel.
-_RUN_CANCEL = threading.Event()
-
-
-def request_run_cancel() -> None:
-    """Ask the current run to wind down at the next cancellation checkpoint.
-
-    Cooperative, not immediate: in-flight page downloads finish or time out on
-    their own, then the chapter loop, the image pools, and the prefetch workers
-    all notice via _chapter_cancelled / run_cancelled. Callers that need a hard
-    stop should still kill the process."""
-    _RUN_CANCEL.set()
-
-
-def clear_run_cancel() -> None:
-    """Reset before starting a new run in the same process. Only embedders that
-    reuse an interpreter need this — a one-shot CLI process never does."""
-    _RUN_CANCEL.clear()
-
-
-def run_cancelled() -> bool:
-    return _RUN_CANCEL.is_set()
+# There is no run-level cancel: every host runs one main() per process and Stop
+# KILLS that process (desktop: UI-source/electron/core/runs-host.js; Android:
+# aio_core/hosts/proc_engine.py). So a run can end between any two statements:
+# a file anything reads later is written under a temporary name and renamed
+# (atomic_io.py; pages: .pending_* in sites/_image_io.py), never in place.
 
 
 def _self_spawn_unavailable() -> Optional[str]:
@@ -1991,57 +2015,112 @@ def _self_spawn_unavailable() -> Optional[str]:
 
 
 # ---------------------------------------------------------------------------
-# Structured progress events (opt-in; None on desktop).
+# Structured progress events (opt-in; the sink is None until installed).
 #
-# The Electron UI learns a run's progress by REGEX-SCRAPING this file's
-# human-readable stdout — 14 patterns, see UI-source/electron/downloader.js
-# :parseProgressLine. That works, but it couples the UI to print() wording:
-# rephrase a log line and a progress bar quietly stops moving.
-#
-# An embedder that runs main() IN-PROCESS (no pipe to scrape) needs the data
-# anyway, so it gets a typed channel instead. Android is the live case —
-# grep set_event_sink in aio_android.py.
+# Both apps read a run's progress from these events, not from print() wording
+# (which the old downloader.js scraped with regexes; git 1d8e8b5): the desktop's
+# UI-source/electron/core/runs-host.js and Android's aio_core/hosts/proc_engine.py
+# each start a download run with --events-jsonl (grep _install_jsonl_sink).
 #
 # DELIBERATELY ADDITIVE: every _emit() sits BESIDE its print(), never replaces
-# it. Desktop stdout is byte-identical and downloader.js's parser keeps
-# working untouched. The sink defaults to None, so on desktop _emit is one
-# global read and a return.
+# it; stdout still feeds the LogPanel. The sink defaults to None, so without
+# one _emit is one global read and a return.
 #
 # Event kinds emitted today: series, chapters_selected, chapter_start,
-# chapter_saved, phase, file_saved, missed, recovered, still_missed, done.
+# chapter_saved, phase, file_saved, missed, recovered, still_missed, error,
+# batch_progress, done, and exit (only when a run ends without `done`; grep
+# _emit_exit). The apps' progress reducer (aio_core/progress.py) relies on
+# one sibling _emit beside every print that the old downloader.js's regexes read.
 # Treat the set as open — consumers must ignore unknown kinds.
 # ---------------------------------------------------------------------------
 _EVENT_SINK: Optional[Callable[[Dict[str, Any]], None]] = None
+# Set once a `done` event went out; _emit_exit then adds nothing (grep _emit_exit).
+_DONE_EMITTED = False
 
 
 def set_event_sink(sink: Optional[Callable[[Dict[str, Any]], None]]) -> None:
     """Install (or clear, with None) the structured-event callback.
 
-    Called once per run by an embedder before main(). The sink runs ON THE
-    THREAD THAT EMITS — usually the main chapter loop, but chapter_saved can
-    fire from a worker — so it must be cheap and thread-safe. Queue and return;
-    don't do UI work inline.
+    Called by _install_jsonl_sink (--events-jsonl) and by tests. The sink runs
+    ON THE THREAD THAT EMITS — usually the main chapter loop, but chapter_saved
+    can fire from a worker — so it must be cheap and thread-safe.
     """
-    global _EVENT_SINK
+    global _EVENT_SINK, _DONE_EMITTED
     _EVENT_SINK = sink
+    _DONE_EMITTED = False  # a new sink has not seen a `done` yet (tests install several)
 
 
 def _emit(kind: str, **fields: Any) -> None:
     """Best-effort structured event. Never raises.
 
-    A misbehaving embedder sink must not be able to kill a download that is
-    otherwise going fine — losing a progress tick is always preferable to
-    losing the run, so every failure here is swallowed on purpose.
+    A sink that raises (a closed stdout pipe, a reducer bug) must not be able to
+    kill a download that is otherwise going fine — losing a progress tick is
+    always preferable to losing the run, so every failure here is swallowed on
+    purpose.
     """
+    global _DONE_EMITTED
     sink = _EVENT_SINK
     if sink is None:
         return
+    if kind == "done":
+        _DONE_EMITTED = True  # read by _emit_exit
     try:
         payload: Dict[str, Any] = {"kind": kind}
         payload.update(fields)
         sink(payload)
     except Exception:
         pass
+
+
+# --events-jsonl wire format, read by UI-source/electron/core/runs-host.js
+# (desktop) and aio_core/hosts/proc_engine.py (Android); grep EVENT_MARK in
+# both: "\x1e" + one ASCII-only JSON object + "\n" on
+# stdout. ASCII JSON makes the framing independent of the console code page.
+# The host looks for the marker ANYWHERE in a line, not only at its start:
+# print() writes its text and its "\n" as separate writes, so this sink's
+# record can land between them when another thread prints.
+# Batch children (--jobs) inherit both the flag (child_base copies argv) and
+# this stdout, so their events arrive on the same pipe; `wid` (their
+# AIO_WORKER_ID) tells them apart.
+# Each record is {"seq", "ev", "state", "wid"?}: `state` is the run's
+# cumulative progress from aio_core/progress.py's reducer, fed here at emit
+# time so the ETA is measured on this process's clock and a consumer only ever
+# needs the latest record (plan §14.1). `state` is null when aio_core is not
+# importable (a user-set script path outside the app); the core then reduces
+# the `ev`s itself with the same module.
+_JSONL_LOCK = threading.Lock()
+EVENT_MARK = "\x1e"
+
+
+def _install_jsonl_sink(item_kind: str = "chapter") -> None:
+    # Once per process: the placeholder-primary switch re-enters main() (grep
+    # _argv_for_primary_switch) and must keep the same seq and progress, as the
+    # old line parser kept counting across the switch.
+    if getattr(_EVENT_SINK, "_aio_jsonl", False):
+        return
+    wid = os.getenv("AIO_WORKER_ID", "").strip() or None
+    try:
+        from aio_core.progress import Reducer
+        reducer = Reducer(item_kind)
+    except Exception:
+        reducer = None
+    seq = [0]
+
+    def _sink(payload: Dict[str, Any]) -> None:
+        with _JSONL_LOCK:  # also serialises the reducer: workers emit too
+            seq[0] += 1
+            state = None
+            if reducer is not None:
+                reducer.apply(payload)
+                state = dict(reducer.state)
+            rec: Dict[str, Any] = {"seq": seq[0], "ev": payload, "state": state}
+            if wid is not None:
+                rec["wid"] = wid
+            sys.stdout.write(EVENT_MARK + json.dumps(rec, ensure_ascii=True, default=str) + "\n")
+            sys.stdout.flush()
+
+    _sink._aio_jsonl = True  # type: ignore[attr-defined]
+    set_event_sink(_sink)
 
 
 # RACE-2: the LEGACY (non-fast-download) image-prefetch path downloads the NEXT
@@ -2603,13 +2682,6 @@ def _reset_host_concurrency_caps() -> None:
 def _chapter_cancelled() -> bool:
     """True if the current chapter's watchdog has fired or _CHAPTER_CANCEL was
     set explicitly. Returns False outside a chapter (cover download etc.)."""
-    # A RUN-level cancel outranks everything below, INCLUDING the background-
-    # prefetch exemption. That ordering is the whole point: prefetch workers are
-    # exempt from the foreground chapter's watchdog (RACE-2 below), so checking
-    # this after the exemption would leave them downloading the next chapters
-    # for minutes after the user pressed stop. Grep request_run_cancel.
-    if _RUN_CANCEL.is_set():
-        return True
     # RACE-2: background prefetch workers download the NEXT chapters and must not
     # honor the FOREGROUND chapter's watchdog/cancel.
     if _in_background_prefetch():
@@ -3338,12 +3410,11 @@ def write_text_file(
     path: str,
     title: Optional[str] = None,
 ) -> str:
-    with open(path, "w", encoding="utf-8") as fh:
-        if title:
-            fh.write(title.strip() + "\n\n")
-        for para in paragraphs:
-            fh.write(para.strip() + "\n")
-        fh.write("\n")
+    # Atomic: the --format txt output is a library file (grep txt_path).
+    parts = [title.strip() + "\n\n"] if title else []
+    parts.extend(para.strip() + "\n" for para in paragraphs)
+    parts.append("\n")
+    atomic_io.write_text(path, "".join(parts))
     return path
 
 
@@ -3874,8 +3945,8 @@ def combine_images(images: List[Image.Image], width: int) -> Image.Image:
 #   threads track the budget (reducing only workers would keep total flat).
 # NOT applied to the network pools (prefetch / foreground download) — those are
 # throttled via --image-concurrency / --image-workers / --image-prefetch-*.
-# UI: electron/main.js resolves Settings.cpuLimit → --max-cpu-percent (grep
-# cpuPercentForLevel in UI-source/electron/resource-limits.js).
+# UI: the app core resolves Settings.cpuLimit → --max-cpu-percent (grep
+# cpu_percent_for_level in aio_core/argv.py).
 _CPU_POOL_PERCENT = 100
 
 
@@ -4460,10 +4531,11 @@ def recompress_chapter_images_to_webp(
     ~2360). libwebp releases the GIL during native encode so per-image
     saves run in parallel.
 
-    Atomicity: <base>.webp is written first; only on success do we
-    os.remove the original. A crash mid-conversion can leave .webp next
-    to the old ext — the next inline retry wipes the chapter dir
-    (_process_chapter_strict ~line 5518) so leftover state is self-healing.
+    Atomicity: <base>.webp is encoded into a dot-prefixed temp and renamed
+    (atomic_io), and only then is the original removed. A Stop (process kill)
+    can leave a complete .webp beside the original, never a torn one; the
+    chapter dir has no completion marker then, so the next attempt wipes it
+    (an adopted prefetch dir loses its marker on adoption, grep prefetch_hit).
 
     Cross-file: read by _process_chapter_impl ~line 6800 (between the
     --keep-images copytree and the processed_tdir setup); the result
@@ -4490,6 +4562,9 @@ def recompress_chapter_images_to_webp(
 
         base, _ = os.path.splitext(src)
         dst = base + ".webp"
+        # Encoded into a dot-prefixed temp and renamed (atomic_io): a Stop
+        # mid-encode must not leave a torn `<base>.webp` in a prefetched chapter
+        # dir, which a resume ADOPTS rather than wipes (grep prefetch_hit).
         try:
             with Image.open(src) as im:
                 # Animated source (animated GIF / APNG): a static WebP re-encode
@@ -4507,12 +4582,13 @@ def recompress_chapter_images_to_webp(
                 # palette / RGBA modes from older site formats.
                 if im.mode not in ("RGB", "L"):
                     im = im.convert("RGB")
-                im.save(
-                    dst,
-                    format="WebP",
-                    quality=quality,
-                    method=method,
-                )
+                with atomic_io.replacing(dst) as dst_tmp:
+                    im.save(
+                        dst_tmp,
+                        format="WebP",
+                        quality=quality,
+                        method=method,
+                    )
         except Exception as e:
             # PIL.UnidentifiedImageError ⊂ OSError; DecompressionBombError ⊂
             # Exception. Broad catch keeps a single corrupt page from
@@ -4532,7 +4608,8 @@ def recompress_chapter_images_to_webp(
         except OSError as e:
             # The new .webp is fine; we just couldn't delete the old file
             # (locked by AV, OneDrive sync, etc). Return the .webp anyway;
-            # the leftover original gets wiped on the next chapter-dir reset.
+            # the leftover original gets wiped when the chapter dir is next
+            # reset (no completion marker yet), or with the run's temp folder.
             log_debug(
                 f"    Recompress: kept original alongside webp ({e}): "
                 f"{os.path.basename(src)}"
@@ -4777,6 +4854,13 @@ def recompress_chapter_images_modern(
         """
         idx, src = entry
         base, _ = os.path.splitext(src)
+        # Candidates are encoded into dot-prefixed temps (atomic_io), and only
+        # the winner is renamed to `<base>.jxl|.avif`. A Stop mid-encode used to
+        # leave a truncated `<base>.avif` beside the original; a prefetched
+        # chapter's dir is ADOPTED on resume, not wiped, and its matcher takes
+        # the first `<base>.*` it lists, so the torn page shipped (grep
+        # prefetch_hit). Temps never match `<base>.`.
+        temps: List[str] = []
         try:
             orig_size = os.path.getsize(src)
             with Image.open(src) as im:
@@ -4792,16 +4876,18 @@ def recompress_chapter_images_modern(
                 target = _pick_target(im, w, h)
                 if target == "skip":
                     return idx, src, None
-                # (size, path, is_recon). is_recon marks the JXL save that ran
+                # (size, temp path, is_recon, final path). is_recon marks the JXL save that ran
                 # pillow_jxl's bit-exact JPEG->JXL *reconstruction* (JPEG file
                 # source + strict-lossless tier + no mode conversion): zero
                 # quality cost AND byte-recoverable (djxl reconstructs the
                 # original .jpg), so the adopt guard below exempts it from
                 # min_saving — any saving is pure win. Mirrored in
                 # tools/modernize_library.py (grep is_recon).
-                candidates: List[Tuple[int, str, bool]] = []
+                candidates: List[Tuple[int, str, bool, str]] = []
                 if target in ("jxl", "both"):
-                    jxl_path = base + ".jxl"
+                    jxl_final = base + ".jxl"
+                    jxl_path = atomic_io.temp_path_for(jxl_final)
+                    temps.append(jxl_path)
                     # Encode as-is (no convert("L") — see header). Keep alpha-
                     # capable modes (JXL carries alpha); map paletted
                     # transparency to RGBA so palette alpha isn't flattened; only
@@ -4830,8 +4916,7 @@ def recompress_chapter_images_modern(
                     #     external cjxl needed. (PNG/other sources ignore
                     #     lossless_jpeg either way.) Bench 2026-07-02:
                     #     reconstruction = 12.7-92.6% of the source JPEG,
-                    #     sha256-verified reversible; see
-                    #     ~/.claude/plans/compression-modernize-handoff.md.
+                    #     sha256-verified reversible.
                     # num_threads caps pillow_jxl's internal Encoder pool
                     # (default -1 = ALL cores) so `workers` concurrent encodes
                     # don't oversubscribe — the fix for the intermittent
@@ -4855,10 +4940,12 @@ def recompress_chapter_images_modern(
                         and jxl_src is im
                     )
                     candidates.append(
-                        (os.path.getsize(jxl_path), jxl_path, is_recon)
+                        (os.path.getsize(jxl_path), jxl_path, is_recon, jxl_final)
                     )
                 if target in ("avif", "both"):
-                    avif_path = base + ".avif"
+                    avif_final = base + ".avif"
+                    avif_path = atomic_io.temp_path_for(avif_final)
+                    temps.append(avif_path)
                     # AVIF carries alpha — never flatten it. The CBZ byte-
                     # passthrough fast path this rides preserved the original PNG,
                     # so a transparent page (RGBA / LA / paletted-transparency)
@@ -4894,7 +4981,7 @@ def recompress_chapter_images_modern(
                         max_threads=nthreads,
                     )
                     candidates.append(
-                        (os.path.getsize(avif_path), avif_path, False)
+                        (os.path.getsize(avif_path), avif_path, False, avif_final)
                     )
         except Exception as e:
             # Corrupt page, missing encoder, DecompressionBomb, OR a transient
@@ -4904,17 +4991,17 @@ def recompress_chapter_images_modern(
             # contention) before conceding, so we do NOT warn here — the mop-up
             # warns only if the retry also fails. One bad page never aborts the
             # chapter (mirrors the webp fn's broad catch at ~line 2894).
-            for _ext in (".jxl", ".avif"):
+            for _tmp in temps:
                 try:
-                    os.remove(base + _ext)
+                    os.remove(_tmp)
                 except OSError:
                     pass
             return idx, src, e
 
         # Pick the smallest candidate; discard the rest (jxl+avif loser).
         candidates.sort(key=lambda c: c[0])
-        best_size, best_path, best_is_recon = candidates[0]
-        for _sz, loser, _recon in candidates[1:]:
+        best_size, best_tmp, best_is_recon, best_path = candidates[0]
+        for _sz, loser, _recon, _final in candidates[1:]:
             try:
                 os.remove(loser)
             except OSError:
@@ -4926,10 +5013,19 @@ def recompress_chapter_images_modern(
         # line-art JPEGs would otherwise keep their originals for no benefit.
         if best_size < orig_size * (1.0 if best_is_recon else min_saving):
             try:
+                atomic_io.commit(best_tmp, best_path)
+            except OSError as e:
+                log_verbose(
+                    f"  Warning: modernize could not place "
+                    f"{os.path.basename(best_path)} ({e}). Keeping original."
+                )
+                return idx, src, None
+            try:
                 os.remove(src)
             except OSError as e:
                 # New file is fine; couldn't delete the original (AV / OneDrive
-                # lock). Leftover gets wiped on the next chapter-dir reset.
+                # lock). Leftover gets wiped with the chapter dir or the run's
+                # temp folder.
                 log_debug(
                     f"    Modernize: kept original alongside "
                     f"{os.path.splitext(best_path)[1]} ({e}): "
@@ -4938,7 +5034,7 @@ def recompress_chapter_images_modern(
             return idx, best_path, None
         # Not enough headroom — drop the new file, keep the original bytes.
         try:
-            os.remove(best_path)
+            os.remove(best_tmp)
         except OSError:
             pass
         return idx, src, None
@@ -5141,7 +5237,6 @@ def build_comic_info_xml(
 # (never called). Cross-file coupling: the call sites live in main() inside
 # the cbz-cache creation block (grep 'cached_cbz_path = os.path.join') and
 # the --keep-chapters destination filename build (grep 'ch_suffix = f"Ch ').
-# See plan file at C:\Users\legoc\.claude\plans\we-will-be-making-idempotent-parnas.md
 
 def _komikku_status_to_digit(status_str: Optional[str]) -> str:
     """Map a per-handler status string to Komikku's 0-6 enum digit (string).
@@ -5495,8 +5590,7 @@ def _komikku_chapter_filename(chap: Any, vol: Any, title: Optional[str]) -> str:
 # -----------------------------------------------------------
 # Sidecar auxiliary assets (audio / motion-toon manifest / layer map)
 # -----------------------------------------------------------
-# Faithful-archival feature (local branch — see
-# ~/.claude/plans/i-want-to-add-rustling-penguin.md). Handlers (tapas,
+# Faithful-archival feature (AssetSpec in sites/base.py). Handlers (tapas,
 # linewebtoon motion) stash sites.base.AssetSpec objects on the mutable
 # chapter dict as chapter["_aux_assets"]; the CBZ-build path calls
 # _materialize_chapter_aux to fetch them into in-memory ZIP members written
@@ -5820,8 +5914,7 @@ def _patch_details_json_with_assets(
     details["has_audio"] = has_audio
     details["chapter_assets"] = chapter_assets
     try:
-        with open(details_path, "w", encoding="utf-8") as fh:
-            json.dump(details, fh, ensure_ascii=False, indent=2)
+        atomic_io.write_json(details_path, details, ensure_ascii=False, indent=2)
         log_verbose(
             f"  [assets] patched details.json: has_motion={has_motion}, "
             f"has_audio={has_audio}, {len(chapter_assets)} chapter(s)"
@@ -5858,7 +5951,10 @@ def build_cbz(
     xml_content = chapter_comic_info_xml or build_comic_info_xml(
         title, comic_info, publishers, lang, len(slices)
     )
-    with zipfile.ZipFile(out_path, "w", zipfile.ZIP_STORED) as zf:
+    # Built beside out_path and swapped in: a Stop mid-build keeps the
+    # previous file (atomic_io header).
+    with atomic_io.replacing(out_path) as tmp_path, \
+            zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_STORED) as zf:
         for i, image_path in enumerate(slices):
             arcname = f"{i:04d}{os.path.splitext(image_path)[1]}"
             zf.write(image_path, arcname)
@@ -5866,6 +5962,7 @@ def build_cbz(
             zf.writestr(arcname, data)
         zf.writestr("ComicInfo.xml", xml_content, compress_type=zipfile.ZIP_DEFLATED)
     print(f"CBZ saved → {os.path.basename(out_path)}")
+    _emit("file_saved", format="cbz", path=out_path)
 
 
 def build_cbz_from_content(
@@ -5924,7 +6021,10 @@ def build_cbz_from_content(
     )
 
     idx = 0
-    with zipfile.ZipFile(out_path, "w", zipfile.ZIP_STORED) as zout:
+    # Built beside out_path and swapped in: a Stop while "building final" used
+    # to truncate the series archive a previous run completed (atomic_io).
+    with atomic_io.replacing(out_path) as tmp_path, \
+            zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_STORED) as zout:
         for item in content:
             t = item.get("type")
             if t == "image":
@@ -5961,6 +6061,42 @@ def build_cbz_from_content(
             "ComicInfo.xml", xml_content, compress_type=zipfile.ZIP_DEFLATED
         )
     print(f"CBZ saved → {os.path.basename(out_path)}")
+    _emit("file_saved", format="cbz", path=out_path)
+
+
+_EPUB_STAGING_STALE_S = 600.0
+
+
+def _sweep_epub_staging(hid: str) -> None:
+    """Remove EPUB staging dirs in the CWD that a dead build of this series
+    left: a Stop (process kill) mid-build, an exception, or a cleanup an AV
+    scanner blocked. `temp_epub_<hid>` (the pre-2026-12 fixed name) and
+    `temp_epub_<hid>_<rand>` (build_epub's mkdtemp) both qualify once idle
+    `_EPUB_STAGING_STALE_S`. Idle = the newest mtime of the dir and its
+    images folder, the folder a live build keeps adding to; a live build of
+    the same series in the same CWD (two concurrent runs) is never that idle.
+    Best-effort, never raises."""
+    fixed = f"temp_epub_{hid}"
+    cutoff = time.time() - _EPUB_STAGING_STALE_S
+    try:
+        entries = list(os.scandir(os.getcwd()))
+    except OSError:
+        return
+    for entry in entries:
+        name = entry.name
+        if name != fixed and not name.startswith(fixed + "_"):
+            continue
+        try:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            newest = entry.stat(follow_symlinks=False).st_mtime
+            images = os.path.join(entry.path, "EPUB", "images")
+            if os.path.isdir(images):
+                newest = max(newest, os.stat(images).st_mtime)
+            if newest < cutoff:
+                shutil.rmtree(entry.path, ignore_errors=True)
+        except OSError:
+            pass
 
 
 def build_epub(
@@ -5977,7 +6113,17 @@ def build_epub(
     assert layout in ("page", "vertical")
 
     # --- Create a temporary directory for EPUB contents ---
-    temp_dir = f"temp_epub_{comic_info['hid']}"
+    # A FRESH directory per build, because the zip step below packs everything
+    # os.walk finds there. The old fixed `temp_epub_<hid>` was reused as is, so
+    # what a killed build (Stop = process kill) or a failed cleanup left behind
+    # was packed into the next EPUB, including the previous chapter's images
+    # when --keep-chapters builds one EPUB per chapter. Unique, the bad state
+    # cannot be reached; _sweep_epub_staging removes dead builds' leftovers.
+    _sweep_epub_staging(comic_info['hid'])
+    import tempfile
+    temp_dir = tempfile.mkdtemp(
+        prefix=f"temp_epub_{comic_info['hid']}_", dir=os.getcwd()
+    )
     epub_dir = os.path.join(temp_dir, "EPUB")
     images_dir = os.path.join(epub_dir, "images")
     os.makedirs(images_dir, exist_ok=True)
@@ -6296,7 +6442,10 @@ a:hover, a:active { text-decoration: underline; }
     # --- Create the EPUB file (zip archive) ---
     # Image extensions that are already compressed and won't benefit from deflate
     _STORED_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".avif", ".gif"}
-    with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as zf:
+    # Zipped beside out_path and swapped in (atomic_io): a Stop mid-zip keeps
+    # the previous EPUB.
+    with atomic_io.replacing(out_path) as tmp_out, \
+            zipfile.ZipFile(tmp_out, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.write(
             os.path.join(temp_dir, "mimetype"),
             "mimetype",
@@ -6317,10 +6466,10 @@ a:hover, a:active { text-decoration: underline; }
     # On Windows, AV scanners (Defender, etc.) often hold a read handle to
     # files we just wrote for 500ms-2s after the writer closes. The previous
     # 100ms single retry was below that window — leftovers like
-    # `temp_epub_<hid>/` would silently accumulate across runs (search the
+    # `temp_epub_<hid>_*/` would accumulate across runs (search the
     # `.gitignore` for the matching pattern). Backoff covers the AV window
-    # in the common case; if all retries still fail we surface a warning so
-    # the user knows there's stray cleanup to do, instead of failing silent.
+    # in the common case; what still survives is removed by the next build's
+    # _sweep_epub_staging once idle, and is never packed (fresh dir per build).
     _cleanup_attempts = (0.0, 0.25, 0.5, 1.0)
     for _delay in _cleanup_attempts:
         if _delay:
@@ -6340,11 +6489,12 @@ a:hover, a:active { text-decoration: underline; }
         if os.path.exists(temp_dir):
             log_verbose(
                 f"  Warning: could not remove EPUB temp dir {temp_dir!r} "
-                f"after {len(_cleanup_attempts)} retries — leftover files "
-                f"need manual cleanup. EPUB itself was saved successfully."
+                f"after {len(_cleanup_attempts)} retries; the next EPUB build "
+                f"of this series removes it. EPUB itself was saved successfully."
             )
 
     print(f"EPUB saved \u2192 {os.path.basename(out_path)}")
+    _emit("file_saved", format="epub", path=out_path)
 
 def merge_pdf_files(input_paths, out_path, metadata):
     """
@@ -6369,7 +6519,9 @@ def merge_pdf_files(input_paths, out_path, metadata):
                     writer.add_page(page)
         if metadata:
             writer.add_metadata(metadata)
-        with open(out_path, "wb") as f:
+        # Written beside out_path and swapped in (atomic_io): a Stop mid-write
+        # keeps the previous PDF.
+        with atomic_io.replacing(out_path) as tmp_out, open(tmp_out, "wb") as f:
             writer.write(f)
         try:
             writer.close()
@@ -6387,7 +6539,7 @@ def merge_pdf_files(input_paths, out_path, metadata):
             merger.append(p)
         if metadata:
             merger.add_metadata(metadata)
-        with open(out_path, "wb") as f:
+        with atomic_io.replacing(out_path) as tmp_out, open(tmp_out, "wb") as f:
             merger.write(f)
         merger.close()
         return
@@ -6399,20 +6551,13 @@ def merge_pdf_files(input_paths, out_path, metadata):
 # ---------------------------------------------------------------------------
 # Combined-archive overwrite guard
 # ---------------------------------------------------------------------------
-# The end-of-run final-file build writes IN PLACE over the same
-# `<base_filename>.<format>` a complete run produced, and both writers TRUNCATE
-# (grep `ZipFile(out_path, "w"` in build_cbz_from_content; merge_pdf_files opens
-# "wb"). Two routine paths reach that gate holding only PART of the series:
-#
-#   * DELTA RUN — the UI's update-check passes only the missing range as
-#     `--chapters` (UI-source/src/lib/downloadArgs.js:buildLibraryDownloadArgs,
-#     both platforms), so a 3-chapter run replaced a 50-chapter Series.cbz. Note
-#     that run set is typically DISJOINT from what is on disk, not a subset of
-#     it — which is why the predicate below is "does the existing archive cover
-#     chapters this run does not" and not "is the run a subset".
-#   * COOPERATIVE CANCEL — the chapter loop breaks (grep run_cancelled) and falls
-#     through to the same gate. Desktop escapes only because its cancel kills the
-#     process (UI-source/electron/downloader.js); Android returns normally.
+# The end-of-run final-file build REPLACES the same `<base_filename>.<format>` a
+# complete run produced (grep atomic_io.replacing). A DELTA RUN reaches that gate holding only PART of the series: the UI's
+# update check passes only the missing range as `--chapters` (grep
+# build_library_download_args in aio_core/recipe.py), so a 3-chapter run replaced
+# a 50-chapter Series.cbz. That run set is typically DISJOINT from what is on
+# disk, not a subset of it — which is why the predicate below is "does the
+# existing archive cover chapters this run does not" and not "is the run a subset".
 #
 # The damage used to be invisible afterwards: `.aio_series.json`'s
 # `chapters_downloaded` is UNIONed with the prior file's on every write, so the
@@ -6553,14 +6698,11 @@ def _run_claimed_chapter_labels(
     point of taking the attempted set (grep attempted_chapter_labels at the
     chapter loop) rather than the selected chapter list.
 
-    The selected list is wrong for any run that stops early. The cancel
-    checkpoint breaks out of the loop and the abort path leaves it too, and
-    NEITHER records a missed entry for the chapters past that point — so
-    "selection minus misses" counted every un-reached chapter as downloaded.
-    Cancel a `--chapters 51-53` library update after chapter 51 and
-    .aio_series.json claimed 51, 52 and 53 with only 51 anywhere on disk; the
-    update-check then saw nothing missing and never offered a repair. Same
-    arithmetic hid the tail of an aborted run.
+    The selected list is wrong for a run that aborts: it leaves the loop without
+    recording a missed entry for the chapters past that point, so "selection
+    minus misses" would count every un-reached chapter as downloaded, and the
+    library's update check would never offer them. (A STOPPED run is killed and
+    writes nothing here.)
 
     Extracted to module level for the same reason _final_file_would_shrink was:
     inline in main() this is a set expression nobody can test, and it is the
@@ -6609,7 +6751,7 @@ def build_book_part(
     epub_markers=None,
 ):
     """Builds and saves a single part of a split book."""
-    if not book_content:
+    if not book_content or args.format == "none":  # "none" has no book
         return
 
     start_chap = book_chapters[0]["chap"]
@@ -6682,8 +6824,35 @@ def build_book_part(
 # -----------------------------------------------------------
 # clean helper
 # -----------------------------------------------------------
+# Files whose presence tells a later run "this folder holds finished work":
+# run_params.json (a tmp_<hid>/ the next run may resume) and the per-chapter
+# completion / prefetch markers (grep marker_name, prefetch_marker_path).
+# rm_tree deletes them FIRST. rmtree's order is arbitrary on ext4/f2fs
+# (Android), so a Stop (process kill) mid-delete could leave a marker beside
+# half of what it vouches for, and the next run would collect a short chapter
+# as finished. With the markers gone first, a half-deleted folder reads as
+# unfinished and is wiped ("No parameters file found" / "Found incomplete").
+_RESUME_MARKERS = (
+    "run_params.json", ".processed_complete", ".download_complete",
+    ".download_prefetched",
+)
+
+
+def _is_newer(path: str, than: str) -> bool:
+    """True when both files exist and *path* was written after *than*."""
+    try:
+        return os.path.getmtime(path) >= os.path.getmtime(than)
+    except OSError:
+        return False
+
+
 def rm_tree(path):
     log_verbose(f"  Cleaning up temporary directory: {path}")
+    for name in _RESUME_MARKERS:
+        try:
+            os.remove(os.path.join(path, name))
+        except OSError:
+            pass
     shutil.rmtree(path, ignore_errors=True)
 
 
@@ -6773,9 +6942,10 @@ def _version_is_confirmed_mtl(handler, version):
 # Cross-file: read by main()'s resume-check + save block (search
 # `current_params = get_resumable_params`) and the
 # --restore-parameters block (search `if args.restore_parameters:`).
-# UI-source/electron/downloader.js builds the resume CLI as just
-# ["--restore-parameters", "--format", fmt, "--verbose", url] — so
-# every per-download setting must come from the JSON, not the CLI.
+# aio_core/argv.py build_resume_argv builds the resume CLI as just
+# ["--restore-parameters", "--format", fmt, "--verbose", url] plus the
+# volume/epub-layout flags and the current throttle flags — so every
+# other per-download setting must come from the JSON, not the CLI.
 
 # Dests that GATE resume compatibility. If any of these changes
 # between the original run and the current invocation, the on-disk
@@ -6841,15 +7011,16 @@ _RESUME_GATING_DESTS = frozenset({
 _RESUME_TRANSIENT_DESTS = frozenset({
     # Provided per-invocation; URL also lives in run_meta.json.
     "comic_url",
-    # Format/epub_layout are intentionally re-overrideable on resume —
-    # the restore block captures the new --format / --epub-layout from
-    # the resume CLI and re-applies them after the setattr loop. Saving
-    # them would be moot.
-    "format", "epub_layout",
+    # Format is intentionally re-overrideable on resume — the restore block
+    # captures the new --format from the resume CLI and re-applies it after
+    # the setattr loop. Saving it would be moot. (epub_layout IS saved: a
+    # resume that doesn't name one must build the book that was asked for.)
+    "format",
     # The resume flag itself.
     "restore_parameters",
-    # Logging level — per-invocation choice.
-    "verbose", "debug",
+    # Logging level — per-invocation choice. events_jsonl is the host's
+    # progress transport, also per-invocation (grep _install_jsonl_sink).
+    "verbose", "debug", "events_jsonl",
     # Pure --search mode flags. The original run resolved a query to a
     # URL via search; the resume CLI passes that URL directly, so
     # re-entering search mode would be both wrong and a validation
@@ -6865,8 +7036,9 @@ _RESUME_TRANSIENT_DESTS = frozenset({
     # 297-site search instead of the seeded ~26-site subset.
     "search", "auto_pick", "search_json",
     # One-shot mode/input flags. multi_source_prefetched is a
-    # path to a per-spawn cache JSON (UI writes a fresh file before
-    # each search-initiated download); on resume we want the alts
+    # path to a per-spawn cache JSON (the app core writes a fresh file
+    # before each search-initiated download: aio_core/resumable.py
+    # write_prefetched); on resume we want the alts
     # rediscovered against current site state, so this stays
     # transient and the multi-source path re-runs the lookup.
     "multi_source_prefetched", "list_chapters", "build_final_file",
@@ -7022,8 +7194,9 @@ def _save_download_params(out_dir: str, url: str, args, title: str) -> None:
         data["epub_layout"] = getattr(args, "epub_layout", "vertical")
     path = os.path.join(out_dir, _SAVED_PARAMS_FILE)
     try:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
+        # Atomic: a truncated file reads as {} (library_state.load_saved_params
+        # swallows errors), so --update-all would replay with no saved options.
+        atomic_io.write_json(path, data, indent=2, ensure_ascii=False)
         log_verbose(f"  Saved download parameters to {path}")
     except Exception as exc:
         print(f"  Warning: could not save download parameters: {exc}")
@@ -7428,9 +7601,12 @@ def _persist_multi_source_cache(params_path: str, cache_payload: Optional[Dict[s
         if not isinstance(data, dict):
             return
         data["multi_source_cache"] = cache_payload
-        with open(params_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=4)
-    except (OSError, ValueError):
+        # Atomic: this rewrite happens MID-RUN, after chapters exist. An
+        # in-place write that a Stop (process kill) truncated made the next
+        # run read the file as unreadable and rm_tree the whole tmp folder,
+        # finished chapters included (grep "Could not read parameters file").
+        atomic_io.write_json(params_path, data, indent=4)
+    except (OSError, ValueError, TypeError):
         pass
 
 
@@ -7547,7 +7723,7 @@ def _apply_runtime_tunables(args):
     # _cpu_pool_budget). Clamped [1,100]. Module-global so the three pool sites
     # read it without threading args through. Re-applied on --restore-parameters
     # so a resumed run honors the CURRENT --max-cpu-percent — the resume CLI
-    # passes it explicitly (downloader.js resume()), and the restore loop keeps
+    # passes it explicitly (aio_core/argv.py resume_throttle_flags), and the restore loop keeps
     # explicit CLI dests. NOT in _RESUME_GATING_DESTS (speed knob, never changes
     # decoded pixels — mirrors modernize_effort).
     _cpu_pct = getattr(args, "max_cpu_percent", 100)
@@ -7639,7 +7815,6 @@ def build_final_pdf_from_chapter_folder(folder: str, verbose: bool = False) -> i
         items.sort(key=lambda t: t[0])
         inputs = [pth for _, pth, _ in items]
         out_path = os.path.join(folder, f"{prefix}.pdf")
-        tmp_out = out_path + ".tmp"
 
         # Avoid accidentally including an existing final file.
         inputs = [p for p in inputs if os.path.abspath(p) != os.path.abspath(out_path)]
@@ -7648,12 +7823,13 @@ def build_final_pdf_from_chapter_folder(folder: str, verbose: bool = False) -> i
 
         if verbose:
             print(f"[*] Building final PDF from {len(inputs)} chapter file(s) for: {prefix}")
+        _emit("phase", phase="building_final")
 
         meta = {"/Title": prefix}
-        merge_pdf_files(inputs, tmp_out, meta)
-        os.replace(tmp_out, out_path)
+        merge_pdf_files(inputs, out_path, meta)  # atomic itself (atomic_io)
 
         print(f"PDF saved → {os.path.basename(out_path)}")
+        _emit("file_saved", format="pdf", path=out_path)
         built += 1
 
     return built
@@ -7774,14 +7950,7 @@ def _image_prefetch_worker_loop() -> None:
         if job is None:  # Shutdown sentinel
             return
         try:
-            # A run-level cancel DRAINS the queue rather than working it: the
-            # foreground has stopped caring about these chapters, and the job
-            # would otherwise spend minutes fetching pages nobody consumes.
-            # Note this still falls through to the finally below, so a main
-            # thread parked in _consume_image_prefetch unblocks instead of
-            # deadlocking on a done-event that never fires.
-            if not run_cancelled():
-                _run_image_prefetch_job(job)
+            _run_image_prefetch_job(job)
         finally:
             # Always signal completion (success or failure) so the main
             # thread's _consume_image_prefetch doesn't deadlock.
@@ -7864,8 +8033,6 @@ def _run_image_prefetch_job(job: _ImgPrefetchJob) -> None:
         if not media_entries:
             return
 
-        os.makedirs(target_tdir, exist_ok=True)
-
         # S5-2 (write race): if get_chapter_images (Phase 1, network-bound) ran
         # long enough that the foreground's consume timed out and ADOPTED this
         # tdir, write NOTHING into it — the foreground owns it now and is
@@ -7881,6 +8048,17 @@ def _run_image_prefetch_job(job: _ImgPrefetchJob) -> None:
                 f"foreground owns the tdir; not writing"
             )
             return
+
+        # Start from an empty folder. What is here was left by a killed run and
+        # may be another site's pages (a rescue writes into the primary's
+        # folder); main adopts by name prefix and would pick them up.
+        # Under the lock, so the foreground can't take the folder over in between.
+        with _image_prefetch_lock:
+            if chap_label in _image_prefetch_abandoned:
+                _image_prefetch_abandoned.discard(chap_label)
+                return
+            rm_tree(target_tdir)
+        os.makedirs(target_tdir, exist_ok=True)
 
         # ── Classify entries (mirrors main's Phase 1 logic) ──
         download_tasks: List[Tuple[int, str, str, str]] = []
@@ -8500,23 +8678,20 @@ def _rewrite_cbz_comicinfo(
         had_ci = target in blobs
         blobs[target] = new_ci.encode("utf-8")
 
-        tmp = path + ".refresh.tmp"
+        # Rebuilt beside the chapter and swapped in (atomic_io: dot-prefixed
+        # temp no library glob matches, stale ones swept on the next rewrite).
         try:
-            with zipfile.ZipFile(tmp, "w") as zout:
+            with atomic_io.replacing(path) as tmp, \
+                    zipfile.ZipFile(tmp, "w") as zout:
                 for zi in infos:
                     # writestr(ZipInfo, ...) keeps the member's original
                     # compress_type — no re-deflating already-compressed art.
                     zout.writestr(zi, blobs[zi.filename])
                 if not had_ci:
                     zout.writestr(target, blobs[target])
-            os.replace(tmp, path)
             updated += 1
         except OSError:
-            try:
-                if os.path.exists(tmp):
-                    os.remove(tmp)
-            except OSError:
-                pass
+            pass
     return updated
 
 
@@ -8547,7 +8722,8 @@ def _refresh_cover_jpg(
                 fallback_url, tmp_dir, "cover_orig.jpg", scraper, cleanup=True
             )
         if got and os.path.exists(got):
-            shutil.copy2(got, os.path.join(folder, "cover.jpg"))
+            # Atomic: a Stop mid-copy must not tear the existing cover.
+            atomic_io.copy_file(got, os.path.join(folder, "cover.jpg"))
             return True
         return False
     except Exception:
@@ -8753,8 +8929,7 @@ def _refresh_library_metadata(args) -> int:
             )
         )
         try:
-            with open(details_path, "w", encoding="utf-8") as f:
-                json.dump(new_details, f, ensure_ascii=False, indent=2)
+            atomic_io.write_json(details_path, new_details, ensure_ascii=False, indent=2)
         except OSError as exc:
             print(f"  [!] {title}: details.json write failed: {exc}")
             failed.append(title)
@@ -8776,7 +8951,7 @@ def _refresh_library_metadata(args) -> int:
             if comic_data.get("status"):
                 meta["status"] = comic_data["status"]
             # Repoint the cover URL to AniList's when enrichment supplied one so
-            # .aio_series.json + the UI thumbnail (library.js keys on
+            # .aio_series.json + the UI thumbnail (aio_core/library/scan.py keys on
             # seriesMeta.cover) normalize too. comic_data["cover"] is the AniList
             # URL after enrich, or the unchanged site cover when AniList had none
             # — safe to assign unconditionally.
@@ -8986,7 +9161,7 @@ def main():
     # Scales the CPU-BOUND image pools only (grep _cpu_pool_budget). Speed knob,
     # NOT image-affecting → deliberately NOT in _RESUME_GATING_DESTS (mirrors
     # modernize_effort). Resume passes the CURRENT value explicitly so it wins
-    # over the persisted one (see downloader.js resume()).
+    # over the persisted one (see aio_core/argv.py resume_throttle_flags).
     p.add_argument(
         "--max-cpu-percent",
         type=int,
@@ -9019,7 +9194,7 @@ def main():
         default=None,
         help="Explicitly select the site handler (auto-detected by URL when omitted).",
     )
-    # ── Cross-site search (Phase 1a per snappy-forging-waffle.md) ──
+    # ── Cross-site search ──
     # See sites/search_orchestrator.py for ranking; aio_search_cli.py for
     # the per-handler scraper factory and JSON/auto-pick branching.
     p.add_argument(
@@ -9192,8 +9367,7 @@ def main():
         action="store_true",
         default=False,
         help="Enable split-fragment + cross-source-duplicate chapter collapse. "
-             "Default OFF (2026-05-27 opt-in flip — see "
-             "~/.claude/plans/ultrathink-mangafire-and-some-flickering-sparkle.md). "
+             "Default OFF. "
              "When ON, the following are merged or dropped: "
              "(a) sequential X.1/X.2/X.3 splits with no integer X "
              "(MangaDex-style upload fragments) → merged into one chapter X; "
@@ -9256,10 +9430,10 @@ def main():
              "starts downloading immediately; the first chapter that "
              "raises a strict-mode failure pays the discovery cost once, "
              "and every later chapter (including the end-of-run missed "
-             "retry pass) reuses the result. The Electron UI injects "
-             "this for EVERY multi-source download by default — it is an "
+             "retry pass) reuses the result. The app (desktop and Android) "
+             "adds this to EVERY multi-source download by default — it is an "
              "opt-out nested in the multi-source opt-in (untick it under "
-             "Settings → Default Multi-source Fallback or per-job in the "
+             "Settings → Multi-source Fallback or per-job in the "
              "New tab). Tradeoffs vs eager: (a) the collapse-splits "
              "cross-source consensus refinement can't apply — the chapter "
              "list is grouped before any failure can fire discovery; "
@@ -9588,6 +9762,17 @@ def main():
         action="store_true",
         help="Enable highly detailed debug-level logging for image processing.",
     )
+    # Machine-readable progress for the process that started this run (desktop:
+    # electron/core/runs-host.js; Android: aio_core/hosts/proc_engine.py).
+    # Transport only: it changes no download behaviour, so it is resume-transient
+    # (grep _RESUME_TRANSIENT_DESTS) and is never restored from a saved run.
+    # Grep _install_jsonl_sink.
+    p.add_argument(
+        "--events-jsonl",
+        action="store_true",
+        help="Also write structured progress events to stdout, one per line, "
+             "each prefixed by the ASCII record separator (0x1E).",
+    )
     p.add_argument(
         "--no-processing",
         action="store_true",
@@ -9841,6 +10026,8 @@ def main():
         if getattr(args, _list_dest, None) is None:
             setattr(args, _list_dest, [])
     _validate_resume_categories(p)  # fail-fast on dest typos / category overlap
+    if getattr(args, "events_jsonl", False):
+        _install_jsonl_sink("volume" if getattr(args, "download_volumes", False) else "chapter")
     args.output_dir = resolve_output_dir(getattr(args, "output_dir", None))
 
     # --mangafire-image-concurrency deprecation routing. Back-compat shim
@@ -9896,8 +10083,8 @@ def main():
     if getattr(args, "site_capabilities", False):
         # The UI's per-site feature list (Chapters | Volumes switch). Derived
         # from the handler classes, so it needs no network and no URL.
-        # Consumers: UI-source/electron/main.js (grep site-capabilities),
-        # api.py /api/handlers.
+        # Consumers: aio_core/ops.py (grep site-capabilities) runs this flag;
+        # api.py /api/handlers calls handler_capabilities() directly.
         from sites import handler_capabilities
 
         print(json.dumps(handler_capabilities()))
@@ -10071,7 +10258,7 @@ def main():
     # UI's LogPanel for users who toggle Komikku and then wonder why their
     # format selector was ignored. Cross-file: UI counterparts are
     # settings.defaults.komikku (SettingsTab.jsx) + form.komikku
-    # (DownloadTab.jsx); both emit --komikku via downloader.js boolMap.
+    # (DownloadTab.jsx); both emit --komikku via aio_core/argv.py _BOOL_FLAGS.
     if getattr(args, "komikku", False):
         coerced_bits: List[str] = []
         if args.format != "cbz":
@@ -10341,7 +10528,7 @@ def main():
     _hb("start", "parsed_args")
 
     # ------------------------------------------------------------------
-    # --search: cross-site search mode (Phase 1a per snappy-forging-waffle.md)
+    # --search: cross-site search mode
     # ------------------------------------------------------------------
     # Without --auto-pick: print JSON candidates, exit cleanly.
     # With --auto-pick: replace args.comic_url with the winner URL and fall
@@ -10588,6 +10775,7 @@ def main():
                 if rc == 0:
                     completed += 1
                     print(f"[*] Completed ({completed}/{len(urls)}): {job['url']}")
+                    _emit("batch_progress", completed=completed, total=len(urls), url=job["url"])
                     continue
 
                 job["attempt"] = int(job.get("attempt", 0)) + 1
@@ -10651,30 +10839,27 @@ def main():
     # Below this line a human is waiting on THIS run, so a challenge may open a
     # browser window (desktop zendriver) or a phone ChallengeActivity (the
     # Android WebView backend) and block until it is solved. Everything else —
-    # cross-site search, the image-quality probe, library update-checks, the
-    # Android update sweep — runs at the default of False and gets only the
+    # cross-site search, the image-quality probe, library update checks (one
+    # series or a sweep) — runs at the default of False and gets only the
     # headless tiers. See sites/crawlee_utils.py's "TWO SEPARATE QUESTIONS"
     # block for why this is opt-in rather than opt-out.
     #
     # PLACED HERE, before fetch_comic_context, because the defect this rescues
-    # (PARITY.md D2) is a challenged CHAPTER LIST at least as often as a
+    # (a Madara site behind Cloudflare) is a challenged CHAPTER LIST at least as often as a
     # challenged image — granting it later, around the download loop only, would
     # leave the run failing at "No chapters selected." with the solver idle.
     # One grant covers fetch_comic_context -> get_chapters -> get_chapter_images.
     #
-    # --list-chapters is excluded and that exclusion is load-bearing: it is the
-    # entry point BOTH the desktop UI's update-check subprocess and Android's
-    # in-process update sweep use, and neither has anyone watching to solve a
-    # CAPTCHA. Reaching this line at all means a URL was resolved, so a
-    # search-only run never gets here.
+    # --list-chapters is excluded and that exclusion is load-bearing: it is how
+    # the app checks for updates on both platforms (aio_core/updates.py), and
+    # nobody is watching a check to solve a CAPTCHA. Reaching this line at all
+    # means a URL was resolved, so a search-only run never gets here.
     #
     # Unscoped grant, not a `with`: main() has no enclosing scope to hang a
-    # finally on (it runs to EOF and returns from many points). Desktop is a
-    # fresh process per run so there is nothing to restore, and on Android
-    # aio_android wraps every main() call in interactive_solving(...) whose
-    # reset() restores the pre-call value regardless of what is set inside —
-    # grep _cf_interactive_solving there. The helper's own docstring records
-    # that this is its only sanctioned caller.
+    # finally on (it runs to EOF and returns from many points). Nothing has to
+    # restore it: every run is its own process on desktop and on Android
+    # (aio_core/hosts/engine_child.py), so the grant ends with the run. The
+    # helper's own docstring records that this is its only sanctioned caller.
     if not getattr(args, "list_chapters", False):
         from sites.crawlee_utils import allow_interactive_solving_for_this_run
 
@@ -10691,6 +10876,9 @@ def main():
 
     comic_data = context.comic
     hid, title = context.identifier, context.title
+    # Read as comic_data["hid"] by build_epub and enrich_from_anilist; a
+    # handler may set only context.identifier (kappabeast).
+    comic_data.setdefault("hid", hid)
 
     # Defensive cleanup: in some setups the title string may already include
     # a suffix like "(hid=xxxx)". We always want the folder/file naming base
@@ -10724,7 +10912,6 @@ def main():
 
         # Store the format from the new command line, as requested
         new_format = args.format
-        new_epub_layout = args.epub_layout
 
         try:
             with open(params_path, "r") as f:
@@ -10776,13 +10963,9 @@ def main():
                     f"values: {_override_summary}"
                 )
 
-            # Crucially, apply the new format settings — these are
-            # intentionally re-overrideable on resume. Redundant when the
-            # user passed --format/--epub-layout on the resume CLI (the
-            # _user_set_dests filter above would already have skipped them)
-            # but harmless: the same value gets assigned to the same dest.
+            # The format always comes from the resume CLI (its default
+            # included), even over a legacy file that saved one.
             args.format = new_format
-            args.epub_layout = new_epub_layout
 
             # Re-seed module globals from the restored args. The initial
             # apply (right after parse_args) used argparse defaults for
@@ -10965,7 +11148,8 @@ def main():
         # Two distinct outcomes the UI words differently: the SITE has no
         # volume support (`volumes_unsupported`), or THIS series has none in
         # this language (`no_volumes`). The bracketed code is the stable
-        # marker for log parsers (UI-source/electron/downloader.js).
+        # marker for log readers; the desktop reads the event's code
+        # (aio_core/progress.py VOLUME_FAILURE_TEXT).
         _emit("error", code=code, message=message)
         sys.exit(f"[!] Volumes unavailable ({code}): {message}")
 
@@ -11009,8 +11193,8 @@ def main():
     # Volumes go under `volumes`, never under `chapters`: the update check
     # diffs `chapters` against chapters_downloaded, and volume numbers there
     # would read as "+N new chapters". `chapters` stays present and empty for
-    # readers that expect the key. Cross-file: main.js _checkSeriesUpdates,
-    # aio_android.py check_series_updates.
+    # readers that expect the key. Cross-file: aio_core/library/update_check.py
+    # diff (driven by aio_core/updates.py).
     if space.is_volume and getattr(args, "list_chapters", False):
         print(json.dumps({
             **_series_listing_head(),
@@ -11036,10 +11220,10 @@ def main():
     # The discovery lives in a closure so it can run at either of two times:
     #   - eagerly, right below (CLI default — unchanged legacy behavior), or
     #   - lazily, from _process_chapter_strict's first-failure path when
-    #     --multi-source-lazy is set (grep _ms_lazy_pending). The Electron
-    #     UI injects that flag for every multi-source download by default
-    #     (opt-out chokepoint in UI-source/electron/downloader.js, grep
-    #     multiSourceLazy) because the upfront discovery costs more
+    #     --multi-source-lazy is set (grep _ms_lazy_pending). The app core
+    #     adds that flag to every multi-source download by default, on both
+    #     platforms (opt-out: aio_core/argv.py build_cli_args, grep
+    #     multiSourceLazy), because the upfront discovery costs more
     #     wall-clock than a typical 1-5 chapter delta download.
     # It reads handler/context/pool from main()'s scope at CALL time; at the
     # lazy call site those still hold the primary source (the strict
@@ -11056,9 +11240,10 @@ def main():
         #   0. --search --auto-pick: the lists the search fetched moments ago
         #      (no network here). Persisted like a fresh search, so a resume
         #      of this run (a direct-URL run) skips the search.
-        #   1. UI-supplied --multi-source-prefetched file (authoritative for
-        #      THIS spawn; the search-tab writes it just before launch, saving
-        #      the redundant ~80s search).
+        #   1. App-supplied --multi-source-prefetched file (authoritative for
+        #      THIS run; holds what the Search tab found, written by the core
+        #      when it starts the run: aio_core/resumable.py write_prefetched).
+        #      Saves the redundant ~80s search.
         #   2. Resume cache persisted by a PRIOR run of this series into
         #      run_params.json (< TTL old) — reused via the SAME payload path
         #      as the prefetched file, skipping the ~30-80s cross-site search
@@ -11229,7 +11414,8 @@ def main():
     # discovery fails or yields nothing — re-running per failed chapter would
     # just repeat an expensive no-op). Prefetched mode stays eager: reading
     # the UI's JSON skips the expensive search, and its temp file lifetime is
-    # tied to this spawn (downloader.js unlinks on close), so defer-reading
+    # tied to this spawn (aio_core/queue.py deletes it when the run exits;
+    # grep discard_prefetched), so defer-reading
     # it buys nothing.
     # --search lists are already in hand, so their discovery is always eager
     # (it costs no network). --search without them (the search found no
@@ -11268,9 +11454,9 @@ def main():
     # 52.1 next to 52, sequential split clusters, etc.) leak into the UI's
     # diff against meta.chapters_downloaded and stick as "+N new" forever
     # because no download path produces them under collapse. Cross-file: the
-    # Electron-side caller is UI-source/electron/main.js:_checkSeriesUpdates;
-    # the Library "Check All" path forwards settings.collapseSplits into the
-    # spawn so this branch fires exactly when the user has collapse on.
+    # caller is aio_core/updates.py; aio_core/library/update_check.py builds its
+    # argv and adds --collapse-splits when settings.collapseSplits is on, for a
+    # single check and for "Check All" alike.
     if getattr(args, "list_chapters", False):
         # Deduplicate by normalized chapter label. The regular flow at
         # `chapters_by_num` normalizes float/str chap fields with `:g` so
@@ -11479,10 +11665,10 @@ def main():
                 f"[*] {handler.name} lists this series only as {_ph_what}; "
                 f"downloading from {_sw_target['site']} instead: {_sw_target['url']}"
             )
-            # In-process re-entry rather than a child process: Android runs
-            # main() inside its own interpreter where self-spawn is unavailable
-            # (grep _self_spawn_unavailable), and it already drives main()
-            # through sys.argv the same way (aio_android._run_engine).
+            # Re-entry in this process rather than a child process: on Android the
+            # engine runs on an embedded interpreter that cannot spawn itself
+            # (grep _self_spawn_unavailable). main() reads its arguments from
+            # sys.argv, so the switched command line is set there for the call.
             _sw_saved_argv = sys.argv
             sys.argv = [sys.argv[0], *_argv_for_primary_switch(
                 sys.argv[1:], args.comic_url, _sw_target["url"], _sw_path, handler.name,
@@ -11525,7 +11711,7 @@ def main():
     # (grep `if args.restore_parameters:`) setattr's it back onto args BEFORE this line
     # runs again, which would feed the per-series path back into allocate_series_output_dir
     # and nest (manga/Tekyuu → manga/Tekyuu/Tekyuu). The override after get_resumable_params
-    # restores the root in the saved dict. Cross-file: UI-source/electron/downloader.js
+    # restores the root in the saved dict. Cross-file: aio_core/argv.py build_resume_argv
     # builds the resume CLI without --output-dir, so the persisted root is the only source
     # of truth on resume.
     _output_dir_root_for_resume = args.output_dir
@@ -11754,7 +11940,7 @@ def main():
     # 2/3b/6. But the Library update-check spawns `--list-chapters` with NO peer
     # data — discovery is skipped there (grep the list_chapters gate above
     # _discover_multi_source_alternatives), so its consensus-free collapse KEEPS
-    # those labels, and the main.js diff (siteChapters − chapters_downloaded)
+    # those labels, and the update check's diff (site chapters − chapters_downloaded)
     # flags them as a perpetual "+N new" that a "Download Missing" click then
     # refetches as duplicates. Record exactly the labels THIS run dropped-under-
     # consensus so the UI can subtract them. free_labels ⊇ consensus_labels
@@ -11763,8 +11949,8 @@ def main():
     # identically with or without consensus and never appear here. Empty unless
     # collapse is ON and consensus actually fired (single-source / lazy runs
     # contribute nothing; the UNION at the .aio_series.json write below preserves
-    # an earlier eager run's set). Cross-file: UI-source/electron/main.js:
-    # _checkSeriesUpdates (grep chapters_skipped_fragments).
+    # an earlier eager run's set). Cross-file: aio_core/library/update_check.py
+    # diff (grep chapters_skipped_fragments).
     _skipped_fragment_labels: Set[str] = set()
     if collapse_splits_enabled and _multi_source_consensus_set:
         _consensus_labels = {g.label for g in groups}
@@ -11842,9 +12028,10 @@ def main():
             f"  --no-partials: Filtered out {original_count - len(chapters)} partial chapters."
         )
 
-    # "chapters" / "volumes" in the selection log lines. The Electron progress
-    # parser reads "Selected N <noun>" (UI-source/electron/downloader.js,
-    # grep totalMatch), so both nouns must stay plain English plurals.
+    # "chapters" / "volumes" in the selection log lines. The old Electron
+    # progress parser regex-read "Selected N <noun>" (downloader.js, deleted in
+    # P2; git 1d8e8b5); the desktop now takes the total from the
+    # chapters_selected event, so the line is for human readers.
     _noun_pl = space.noun.lower() + "s"
 
     if args.chapters.lower() != "all":
@@ -11881,9 +12068,9 @@ def main():
         # "No chapters selected" / "No volumes selected": --update-all's child
         # classifier reads both as "nothing new" (grep _classify_update_result).
         sys.exit(f"No {_noun_pl} selected.")
-    # Always print the final chapter count so the UI can show a progress bar.
-    # This is parsed by the Electron app to determine the total for the
-    # "Chapter X/Y" progress indicator (regex: /Selected \d+ chapters/).
+    # Always print the final chapter count. The UI's "Chapter X/Y" progress
+    # total comes from the chapters_selected event beside it
+    # (aio_core/progress.py), not from this line.
     print(f"  Selected {len(chapters)} {_noun_pl}.")
     _emit("chapters_selected", total=len(chapters))
     # --- End of Chapter Selection Logic ---
@@ -11891,9 +12078,15 @@ def main():
     # Ensure output folder exists (shared by chapter files, final book, and split parts)
     out_dir = getattr(args, "output_dir", DEFAULT_OUTPUT_DIR)
     os.makedirs(out_dir, exist_ok=True)
+    # Orphaned kill-safe write temps a Stop left in this series folder
+    # (`.tmp_<name>_<rand>`, idle 10+ min). Per-destination sweeps only catch a
+    # file that gets rewritten; a per-chapter archive never is.
+    atomic_io.sweep_stale_temps(out_dir)
+    if getattr(args, "epub_dir", None) and os.path.isdir(args.epub_dir):
+        atomic_io.sweep_stale_temps(args.epub_dir)
 
     # download_params.json is the CHAPTER namespace's replay record (read by
-    # --update-all and the UI's library recipe). A volume run must not
+    # --update-all through library_state.load_saved_params). A volume run must not
     # overwrite it: its format and flags would be replayed onto the next
     # chapter update.
     if getattr(args, "save_params", False) and not space.is_volume:
@@ -11932,6 +12125,7 @@ def main():
                     old_hash = gating_hash(old_data)
                 if old_hash == current_hash:
                     print("  Parameters match. Resuming download.")
+                    _emit("phase", phase="resuming")
                     resume_mode = True
                 else:
                     print(
@@ -11964,12 +12158,14 @@ def main():
         # Top-level key, NOT in `params`, so gating_hash is unaffected.
         if _ms_resume_cache_payload:
             _run_params_obj["multi_source_cache"] = _ms_resume_cache_payload
-        with open(params_path, "w") as f:
-            json.dump(_run_params_obj, f, indent=4)
+        # Atomic like every run_params.json write (grep
+        # _persist_multi_source_cache for why it matters). ASCII JSON, so the
+        # encoding is the same bytes the old locale-default open() wrote.
+        atomic_io.write_json(params_path, _run_params_obj, indent=4)
 
-    # Save UI metadata (URL, format, title) separately from processing params.
-    # This file is read by the Electron UI to auto-fill the URL when resuming,
-    # so you don't have to re-enter it manually.
+    # Save the URL, format and title separately from the processing params. The
+    # app core reads this file to offer and start a resume without asking for
+    # the URL again (aio_core/resumable.py scan, aio_core/argv.py resume_format).
     # Written on EVERY run (not just new ones) to keep the URL current.
     meta_path = os.path.join(main_tmp_dir, "run_meta.json")
     try:
@@ -11983,8 +12179,7 @@ def main():
             # tmpvol_ dir; this saves them parsing the dir name.
             "kind": space.kind,
         }
-        with open(meta_path, "w") as f:
-            json.dump(meta_data, f, indent=4)
+        atomic_io.write_json(meta_path, meta_data, indent=4)
     except OSError:
         pass  # Non-critical — resume still works via history lookup
 
@@ -12044,9 +12239,10 @@ def main():
         try:
             if original_cover_path and os.path.exists(original_cover_path):
                 cover_dst = os.path.join(out_dir, "cover.jpg")
-                # Use copy2 so the file appears with timestamps from the
-                # tmp copy (preserves mtime for Library-tab thumb-cache).
-                shutil.copy2(original_cover_path, cover_dst)
+                # copy2 semantics (atomic_io.copy_file) so the file appears
+                # with timestamps from the tmp copy (preserves mtime for
+                # Library-tab thumb-cache); atomic so a Stop never tears it.
+                atomic_io.copy_file(original_cover_path, cover_dst)
                 log_verbose(f"  Komikku: wrote cover.jpg → {cover_dst}")
             details_payload = {
                 "title": title,
@@ -12078,8 +12274,7 @@ def main():
                 )
             )
             details_path = os.path.join(out_dir, "details.json")
-            with open(details_path, "w", encoding="utf-8") as f:
-                json.dump(details_payload, f, ensure_ascii=False, indent=2)
+            atomic_io.write_json(details_path, details_payload, ensure_ascii=False, indent=2)
             log_verbose(
                 f"  Komikku: wrote details.json (status={details_payload['status']}, "
                 f"{len(details_payload['genre'])} genre tags, "
@@ -12109,17 +12304,17 @@ def main():
     # A DELTA run is one whose selected chapters do not cover the combined
     # archive already on disk — `--chapters 51-53` against a `<Title>.cbz`
     # holding 1-50, which is exactly what the library's "download missing
-    # chapters" flow emits (UI-source/src/lib/downloadArgs.js, and the Android
-    # twin core/DownloadForm.kt). The end-of-run guard REFUSES to rebuild that
+    # chapters" flow emits (aio_core/recipe.py build_library_download_args).
+    # The end-of-run guard REFUSES to rebuild that
     # archive from the delta (grep _final_file_would_shrink) because doing so
     # truncated 50 chapters to 3. But refusing leaves the chapters just
     # downloaded with nowhere durable to go: without --keep-chapters they exist
     # only inside tmp_<hid>/, so the run spends the bandwidth and produces
     # nothing the user can open.
     #
-    # Coerced HERE, in the engine, rather than in the two arg builders: only the
-    # engine knows the guard will fire, and asking every caller to compensate
-    # for a decision it cannot see is how those two builders drift apart. Same
+    # Coerced HERE, in the engine, rather than by whoever builds the command
+    # line: only the engine knows the guard will fire, and the CLI, --update-all
+    # and the app would each have to repeat the decision. Same
     # pattern and same one-line notice as --komikku's coercion (grep
     # "[Komikku] Forcing").
     #
@@ -12176,12 +12371,14 @@ def main():
     def _save_missed(entries: List[Dict[str, Any]]) -> None:
         try:
             os.makedirs(os.path.dirname(missed_log_path) or '.', exist_ok=True)
-            with open(missed_log_path, 'w', encoding='utf-8') as f:
-                # default=str is a belt-and-suspenders: _record_missed already
-                # strips the non-serializable _aux* keys (grep _strip_aux_for_log),
-                # but any future non-JSON value must NOT silently blow away the
-                # whole missed log via the except:pass below. S5-1 review finding.
-                json.dump(entries, f, ensure_ascii=False, indent=2, default=str)
+            # default=str is a belt-and-suspenders: _record_missed already
+            # strips the non-serializable _aux* keys (grep _strip_aux_for_log),
+            # but any future non-JSON value must NOT silently blow away the
+            # whole missed log via the except:pass below. S5-1 review finding.
+            # Atomic: --missed-log may point at a user file.
+            atomic_io.write_json(
+                missed_log_path, entries, ensure_ascii=False, indent=2, default=str
+            )
         except Exception:
             pass
 
@@ -12363,6 +12560,8 @@ def main():
             ".download_complete" if args.no_processing else ".processed_complete"
         )
         marker_path = os.path.join(tdir, marker_name)
+        # What _CONTENT_RECORD's paths are relative to.
+        content_base = out_dir if args.format == "none" else tdir
 
         if force_redownload:
             # Force a clean re-download/re-process for this chapter (used by end-of-run retries)
@@ -12375,13 +12574,21 @@ def main():
             print(f"\n{space.noun} {n} (already processed, collecting files)")
             # resumed=True is the signal the ETA estimator needs: these ticks
             # cost no network time and would otherwise poison the moving
-            # average. Mirrors downloader.js:applyChapterEta's skip rule.
+            # average. Read by aio_core/progress.py Reducer._eta's skip rule.
             _emit("chapter_start", chapter=n, resumed=True)
             if args.format in {"epub", "none"}:
-                log_verbose(
-                    "  Resume mode not supported for this format; re-processing."
-                )
-                rm_tree(tdir)
+                chapter_content = _load_chapter_content(tdir, args.format, content_base)
+                if chapter_content:
+                    process_this_chapter = False
+                    chapter_content_size = sum(
+                        os.path.getsize(item["path"]) for item in chapter_content
+                    )
+                else:
+                    log_verbose(
+                        f"  Resume marker found but the finished files of Ch {n} are "
+                        f"missing or made for another format; re-processing."
+                    )
+                    rm_tree(tdir)
             elif args.format == "pdf":
                 cached_pdf_path = os.path.join(processed_tdir, f"{n}.pdf")
                 if os.path.exists(cached_pdf_path) and os.path.getsize(cached_pdf_path) > 0:
@@ -12410,7 +12617,7 @@ def main():
                     # No cached archive — fall back to the broadened image
                     # globs (legacy resume path, e.g. for users upgrading
                     # from a pre-Phase-D run).
-                    _IMG_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".avif", ".gif")
+                    _IMG_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".avif", ".jxl", ".gif")  # .jxl: --modernize output
                     if args.no_processing:
                         raw_images = []
                         for ext in _IMG_EXTS:
@@ -12435,9 +12642,9 @@ def main():
                             )
                         source_images = sorted(processed_images)
 
-                    if not source_images:
+                    if not source_images or _recorded_text(tdir):
                         log_verbose(
-                            f"  Warning: Found process marker for Ch {n} but no images. Re-processing."
+                            f"  Warning: Ch {n} was finished in a form CBZ can't reuse. Re-processing."
                         )
                         rm_tree(tdir)
                     else:
@@ -12454,7 +12661,7 @@ def main():
                 # longer assume `.jpg`. This branch covers any non-pdf,
                 # non-cbz format that still uses the image-glob resume path
                 # (kept for back-compat with formats added later).
-                _IMG_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".avif", ".gif")
+                _IMG_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".avif", ".jxl", ".gif")  # .jxl: --modernize output
                 if args.no_processing:
                     raw_images = []
                     for ext in _IMG_EXTS:
@@ -12531,6 +12738,16 @@ def main():
                 prefetch_hit = os.path.exists(prefetch_marker_path)
                 if prefetch_hit:
                     log_verbose(f"  [Img Prefetch] Using prefetched downloads for Ch {n}")
+                    # Adopted = about to be modified (transcodes replace pages,
+                    # processed/ fills up), so the marker goes NOW. A dir that
+                    # still carried it after a Stop (process kill) mid-processing
+                    # was adopted again by the next run as a pristine prefetch,
+                    # half-transcoded pages and all. Without it, that dir takes
+                    # the wipe branch below: one chapter re-downloaded.
+                    try:
+                        os.remove(prefetch_marker_path)
+                    except OSError:
+                        pass
                 elif os.path.isdir(tdir):
                     log_verbose(
                         f"  Found incomplete temporary directory for Ch {n}. Cleaning before re-download."
@@ -13201,27 +13418,16 @@ def main():
                 # output folder to avoid mixing different series in the same directory.
                 dest_dir = os.path.join(out_dir, "images", space.raw_image_dir_name(n))
                 log_verbose(f"  Copying original images to: {dest_dir}")
-                # Python 3.7 doesn't support dirs_exist_ok. Fallback if needed.
-                try:
-                    shutil.copytree(tdir, dest_dir, dirs_exist_ok=True)
-                except TypeError:
-                    if os.path.exists(dest_dir):
-                        # Emulate dirs_exist_ok=True
-                        for root, dirs, files in os.walk(tdir):
-                            rel = os.path.relpath(root, tdir)
-                            target = (
-                                os.path.join(dest_dir, rel)
-                                if rel != "."
-                                else dest_dir
-                            )
-                            os.makedirs(target, exist_ok=True)
-                            for fname in files:
-                                shutil.copy2(
-                                    os.path.join(root, fname),
-                                    os.path.join(target, fname),
-                                )
-                    else:
-                        shutil.copytree(tdir, dest_dir)
+                # copy_function=atomic_io.copy_file: a Stop mid-copy never
+                # tears a page a previous run already kept. ignore: the tmp
+                # dir's bookkeeping (dot-files: markers, .pages.json, .pending_*
+                # and .tmp_* temps) and an adopted prefetch's processed/ are not
+                # the user's images.
+                shutil.copytree(
+                    tdir, dest_dir, dirs_exist_ok=True,
+                    copy_function=atomic_io.copy_file,
+                    ignore=shutil.ignore_patterns(".*", "processed"),
+                )
 
             # Phase 1 (2026-05-11): LINE Webtoon WebP recompression.
             # Mutates raw_image_paths in place — converted .webp files
@@ -13496,7 +13702,9 @@ def main():
                         f"  CBZ fast-path: preserving original bytes for "
                         f"{len(raw_image_paths)} pages"
                     )
-                elif args.no_processing:
+                elif args.no_processing or args.format == "none":
+                    # "none" delivers the raw downloads (images/, above), so
+                    # there is nothing to decode, resize or re-encode.
                     processed_page_images = list(raw_image_paths)
                     # --no-processing: every image is the original download.
                     if args.format == "pdf":
@@ -13671,7 +13879,7 @@ def main():
                             _output_format = "auto"
                             _src_paths_for_save = None
                     else:
-                        # EPUB and "none" keep the legacy JPEG-only behavior.
+                        # EPUB keeps the legacy JPEG-only behavior.
                         _output_format = "jpeg"
                         _src_paths_for_save = None
 
@@ -13724,19 +13932,19 @@ def main():
             # page count is 1:N by design, so a count comparison proves nothing —
             # which is why the signal is the list of DROPPED SOURCES.
             #
-            # Live cause: Chaquopy's Pillow ships no WebP decoder, so a
-            # mixed-format chapter loses exactly its WebP pages
-            # (android/PARITY.md §2 D4). Pre-fix, an all-WebP chapter was caught
-            # (empty content → `empty_content`) while a mixed one silently shipped
-            # short — the loud/silent split this closes.
+            # Causes: a page format this Pillow has no decoder for (e.g. AVIF on
+            # Android before 12) or a damaged file. A chapter that loses EVERY
+            # page is caught anyway (empty content → `empty_content`); one that
+            # loses some would ship short without a word, which is what this
+            # check closes.
             #
             # RAISED, not returned. A bare `return None, …` returns NORMALLY, and
             # _process_chapter_strict only catches ChapterSkippedError — so the
             # alt-source loop, the lazy-discovery trigger and the inline retry
             # were all skipped and this landed in the main loop's weak
             # `if not chapter_content:` branch. That threw away the one rescue
-            # that actually fixes this: the live cause is a missing WebP decoder,
-            # so an ALTERNATIVE SOURCE serving JPEG succeeds where no amount of
+            # that actually fixes this: when the decoder is missing, an
+            # ALTERNATIVE SOURCE serving JPEG succeeds where no amount of
             # retrying the primary can. Multi-source was off the table for
             # precisely the chapters it was built for.
             #
@@ -13923,6 +14131,15 @@ def main():
                     ]
 
             elif args.format == "none":
+                # The output is the chapter's folder under images/: the raw pages
+                # copied there above (--format none implies keep_images) and, for
+                # prose, <n>.txt. The library reads such series by these folders
+                # (aio_core/library/scan.py _is_chapter_dir).
+                none_dir = os.path.join(out_dir, "images", space.raw_image_dir_name(n))
+                chapter_content = [
+                    {"type": "image", "path": os.path.join(none_dir, os.path.basename(p))}
+                    for p in raw_image_paths
+                ]
                 if text_blocks:
                     combined_paragraphs: List[str] = []
                     for idx, block in enumerate(text_blocks):
@@ -13930,18 +14147,20 @@ def main():
                             combined_paragraphs.append(block["title"])
                         combined_paragraphs.extend(block["paragraphs"])
                         combined_paragraphs.append("")
-                    txt_path = os.path.join(processed_tdir, f"{n}.txt")
+                    os.makedirs(none_dir, exist_ok=True)
+                    txt_path = os.path.join(none_dir, f"{n}.txt")
                     write_text_file(combined_paragraphs, txt_path)
                     chapter_content.append(
                         {"type": "text_file", "path": txt_path}
                     )
-                # keep_images already preserved raw downloads
             else:
                 chapter_content = [
                     {"type": "image", "path": p} for p in processed_page_images
                 ]
 
             if chapter_content:
+                if args.format in {"epub", "none"}:
+                    _save_chapter_content(tdir, args.format, content_base, chapter_content)
                 with open(marker_path, "w") as f:
                     pass
             chapter_content_size = sum(
@@ -13987,7 +14206,14 @@ def main():
             ch_title = f"{title} ({ch_suffix})"
             log_verbose(f"  Saving individual chapter file...")
 
-            if args.format == "epub":
+            if args.format == "epub" and not process_this_chapter and _is_newer(
+                ch_out_path, marker_path
+            ):
+                # Built from this very content before the Stop (the marker is
+                # written first); rebuilding every chapter's EPUB would make a
+                # resume of a long series slow for nothing.
+                log_verbose(f"  EPUB already built: {os.path.basename(ch_out_path)}")
+            elif args.format == "epub":
                 chapter_marker = [{"ch": ident, "page_index": 0}]
                 with _cpu_guard('build_epub'):
                     build_epub(
@@ -14016,14 +14242,16 @@ def main():
                     and chapter_content[0].get("type") == "cbz_cache"
                 ):
                     src_cbz = chapter_content[0]["path"]
+                    # atomic_io.copy_file: a Stop mid-copy keeps the
+                    # previous per-chapter file instead of a truncated one.
                     try:
                         if (not os.path.exists(ch_out_path)) or (
                             os.path.getsize(ch_out_path)
                             != os.path.getsize(src_cbz)
                         ):
-                            shutil.copy2(src_cbz, ch_out_path)
+                            atomic_io.copy_file(src_cbz, ch_out_path)
                     except OSError:
-                        shutil.copy2(src_cbz, ch_out_path)
+                        atomic_io.copy_file(src_cbz, ch_out_path)
                     print(f"CBZ saved → {os.path.basename(ch_out_path)}")
                     _emit("chapter_saved", chapter=n, format="cbz", path=ch_out_path)
                 else:
@@ -14070,10 +14298,10 @@ def main():
                     src_pdf = chapter_content[0]["path"]
                     try:
                         if (not os.path.exists(ch_out_path)) or (os.path.getsize(ch_out_path) != os.path.getsize(src_pdf)):
-                            shutil.copy2(src_pdf, ch_out_path)
+                            atomic_io.copy_file(src_pdf, ch_out_path)
                     except OSError:
                         # If size checks fail for any reason, fall back to copying.
-                        shutil.copy2(src_pdf, ch_out_path)
+                        atomic_io.copy_file(src_pdf, ch_out_path)
                 print(f"PDF Chapter saved → {os.path.basename(ch_out_path)}")
                 _emit("chapter_saved", chapter=n, format="pdf", path=ch_out_path)
 
@@ -14136,9 +14364,9 @@ def main():
             _CHAPTER_DEADLINE_CTL = None
             if timer is not None:
                 timer.cancel()
-            # Clear the global so dl_image calls outside a chapter (e.g. the
-            # cover image on the next run, or a follow-up batch URL) don't
-            # see a stale set Event that would make them fast-fail.
+            # Clear the global so dl_image calls outside a chapter (the
+            # multi-source rescue's page probes, grep probe_dir) don't see a
+            # stale set Event that would make them fast-fail.
             _CHAPTER_CANCEL = None
 
 
@@ -14251,8 +14479,6 @@ def main():
         got = _cfp.ChapterPages(pages_total=n_pages)
 
         def one(i: int):
-            if run_cancelled():
-                return None
             try:
                 e = entries[i - 1]
                 if isinstance(e, dict) and e.get("type") == "binary_image":
@@ -14397,8 +14623,6 @@ def main():
         # "can't tell", so none is fetched and the full-download budget decides.
         can_judge_head = _cfp.head_can_judge(partial)
         for alt in _ms_catalog:
-            if run_cancelled():
-                break
             if not len(alt):
                 continue
             start, how, gap = _rp.predict_ex(alt, i, _primary_full, _pairs(alt), _extract_chapter_num)
@@ -14410,7 +14634,7 @@ def main():
                 continue
             probes = full = 0
             for pos in _rp.outward(start, len(alt)):
-                if probes >= _RESCUE_PROBES_PER_SITE or run_cancelled():
+                if probes >= _RESCUE_PROBES_PER_SITE:
                     break
                 if not can_judge_head and full >= _RESCUE_FULL_PER_SITE:
                     break
@@ -14654,8 +14878,6 @@ def main():
                 ev(k, True)
         lab = _rp.episode_label(ch.get("title"))
         for alt in _rp.order_lists(_ms_catalog, _pairs):
-            if run_cancelled():
-                break
             identify = lambda q, c, _alt=alt: _identify(_alt, q, c, hide)
             loc = _rp.locate(alt, A, _primary_full, _pairs(alt), identify,
                              num_of=_extract_chapter_num)
@@ -14817,18 +15039,6 @@ def main():
             return (err.reason in ("locked", "external_link", "ghost_chapter")
                     or err.reason in _PERMANENT_SKIP_REASONS)
 
-        def _wait(seconds: float) -> bool:
-            """Sleep in 2s chunks so Cancel actually cancels (verified
-            on-device 2026-08-08). False = the run was cancelled."""
-            waited = 0.0
-            while waited < seconds:
-                if run_cancelled():
-                    return False
-                chunk = min(2.0, seconds - waited)
-                time.sleep(chunk)
-                waited += chunk
-            return not run_cancelled()
-
         # Inline retries on the primary come FIRST (user decision 2026-10-25),
         # ahead of any other site. The primary is the canonical copy: before
         # this order, LINE Webtoon lost 2 of 120 pages to a CDN stall and was
@@ -14848,7 +15058,7 @@ def main():
         attempts = 1
         list_retry_used = near_miss_used = False
         long_idx = 0
-        while not _no_retry(last_err) and not run_cancelled():
+        while not _no_retry(last_err):
             if last_err.pages_total <= 0:
                 if list_retry_used:
                     break
@@ -14870,10 +15080,7 @@ def main():
                         f"{last_err.host or 'upstream'} to recover")
             print(f"  [!] Chapter {n_for_log} {what} on {primary_state[0].name}, "
                   f"keeping the pages already downloaded...")
-            if not _wait(wait):
-                # Report the chapter as skipped; the caller records it and the
-                # main loop breaks, so everything on disk stays resumable.
-                raise last_err
+            time.sleep(wait)
             attempts += 1
             try:
                 result = _process_chapter(ch, resume_pages=True, next_chapter=next_chapter)
@@ -14881,8 +15088,6 @@ def main():
                 return result
             except ChapterSkippedError as cse_retry:
                 last_err = cse_retry
-        if run_cancelled():
-            raise last_err
 
         # The primary could not serve a chapter it was able to retry: a host
         # outage looks like this chapter after chapter. Stop the run rather
@@ -15153,40 +15358,18 @@ def main():
 
     # Chapters this run actually REACHED, as normalized labels.
     #
-    # The .aio_series.json writer used to derive "what did we download" by
-    # subtracting the recorded misses from the SELECTED list (`chapters`). That
-    # is only true of a run that ran to completion. The cancel checkpoint below
-    # BREAKs, and the abort path exits the loop too — neither records a miss for
-    # the chapters it never reached, so every un-attempted chapter was being
-    # written into `chapters_downloaded` as downloaded. The library update-check
-    # then saw nothing missing, which is the self-concealing half of the
-    # archive-overwrite hazard (android/PARITY.md D1): cancel a `--chapters
-    # 51-53` update after 51 and the metadata claimed 52 and 53, which exist
-    # nowhere on disk and would never be offered for repair.
-    #
-    # Fixed at the source rather than by the caller compensating: for any run
-    # that finishes the loop this set EQUALS the selection, so complete
-    # downloads, split runs, komikku, --format none and resume are all
-    # byte-identical. Only a run that stopped early differs, and only in the
-    # direction of claiming less. Three doors close at once — the cancel break,
-    # the `aborted_remaining` exit, and a PDF/EPUB run cancelled before any
-    # chapter finished (that one never even enters the final-file gate, so the
-    # gate's own `final_build_stranded` guard could not have caught it).
+    # The .aio_series.json writer claims this set minus the recorded misses, NOT
+    # the SELECTED list (`chapters`) minus the misses: a run that aborts
+    # (`aborted_remaining`) leaves the loop without recording a miss for the
+    # chapters it never reached, and a claimed chapter that exists nowhere on disk
+    # is never offered by the library's update check. For a run that finishes the
+    # loop the two are equal.
     attempted_chapter_labels: Set[str] = set()
 
     for ch_idx, ch in enumerate(chapters):
-        # Run-level cancel checkpoint. BREAK, don't raise: everything after this
-        # loop (details.json asset patch, .aio_series.json write, temp-dir
-        # retention, the timing/missed summaries) is what makes a partial run
-        # resumable, and an exception here would skip all of it. The chapters
-        # already on disk stay on disk. Grep request_run_cancel.
-        if run_cancelled():
-            print(f"\n[!] Cancelled — stopping before chapter {ch.get('chap')}.")
-            break
-        # Recorded AFTER the cancel check, so the chapter this run stopped
-        # before is not claimed. Recorded BEFORE any work, so a chapter that
-        # fails still counts as attempted and is removed by the missed-entry
-        # subtraction instead — the two mechanisms stay disjoint.
+        # Recorded BEFORE any work, so a chapter that fails still counts as
+        # attempted and is removed by the missed-entry subtraction instead —
+        # the two mechanisms stay disjoint.
         attempted_chapter_labels.add(_chap_label_str(ch.get("chap")))
         grp_name = handler.get_group_name(ch)
         slot = str(ch_idx)
@@ -15340,7 +15523,7 @@ def main():
                 # thing that is definitely not wrong.
                 _gate_note = (
                     "pages downloaded but could not be DECODED by this build's "
-                    "Pillow (typically a WebP source with no WebP codec) — no "
+                    "Pillow (an image format it has no decoder for, or damaged files) — no "
                     "alternative source could supply a readable format either. "
                     "Fixes: download as CBZ without --quality/--width/--scaling "
                     "(that path never decodes), or use a build whose Pillow has "
@@ -15538,7 +15721,7 @@ def main():
             _emit("still_missed", count=len(missed_entries), log_path=missed_log_path)
             try:
                 out_log = os.path.join(out_dir, f"{base_filename} (missed chapters).json")
-                shutil.copy(missed_log_path, out_log)
+                atomic_io.copy_file(missed_log_path, out_log)
             except Exception:
                 pass
         else:
@@ -15554,7 +15737,7 @@ def main():
         _emit("still_missed", count=len(_permanent_missed), log_path=missed_log_path)
         try:
             out_log = os.path.join(out_dir, f"{base_filename} (missed chapters).json")
-            shutil.copy(missed_log_path, out_log)
+            atomic_io.copy_file(missed_log_path, out_log)
         except Exception:
             pass
 
@@ -15562,7 +15745,7 @@ def main():
     # split parts they held back are written now, and the last part goes to the
     # final-file gate below through the same current_book_* names as before.
     _parts = _book.finish()
-    if not aborted_remaining and not run_cancelled():
+    if not aborted_remaining:
         for _part in _parts[:-1]:
             build_book_part(
                 args, base_filename, comic_data, _part.content, _part.chapters,
@@ -15614,49 +15797,24 @@ def main():
                 epub_markers=current_epub_markers,
             )
         else:
-            # Two guards stand between "this run produced content" and the
-            # TRUNCATING write of the series-wide archive. Both live in this
-            # branch only, so --no-final-file / --format none / split mode keep
-            # their prior behaviour byte for byte. See the block comment above
-            # _final_file_would_shrink for what they protect against.
+            # A guard stands between "this run produced content" and the write
+            # that replaces the series-wide archive. It lives in this branch
+            # only, so --no-final-file / --format none / split mode keep their
+            # prior behaviour byte for byte. See the block comment above
+            # _final_file_would_shrink for what it protects against.
             active_out_dir = getattr(args, "epub_dir", None) if args.format == "epub" else None
             final_path = os.path.join(active_out_dir or out_dir, f"{base_filename}.{args.format}")
             run_chapter_labels = [c.get("chap") for c in current_book_chapters]
-            if run_cancelled():
-                # A cancelled run holds a PREFIX of the series at best, so it can
-                # never be the authority on the combined archive. tmp_<hid>/ is
-                # deliberately kept for exactly this case (see the cleanup branch
-                # at the end of main()) and the resume re-collects every finished
-                # chapter before rebuilding.
-                final_skip: Optional[Dict[str, Any]] = {
-                    "reason": "cancelled",
-                    "run_chapters": len(run_chapter_labels),
-                    "existing_chapters": len(
-                        _final_file_recorded_coverage(
-                            existing_series_meta, args.format
-                        )
-                    ),
-                    "dropped_chapters": 0,
-                    "sample": "",
-                }
-            else:
-                final_skip = _final_file_would_shrink(
-                    run_chapter_labels,
-                    existing_series_meta,
-                    final_file_exists=os.path.exists(final_path),
-                    fmt=args.format,
-                )
+            final_skip = _final_file_would_shrink(
+                run_chapter_labels,
+                existing_series_meta,
+                final_file_exists=os.path.exists(final_path),
+                fmt=args.format,
+            )
 
             if final_skip:
                 _skip_name = os.path.basename(final_path)
-                if final_skip["reason"] == "cancelled":
-                    print(
-                        f"\n[!] Cancelled — not rebuilding {_skip_name} from this "
-                        f"partial run ({final_skip['run_chapters']} chapter(s) "
-                        f"assembled). Temporary files are kept; resume to finish "
-                        f"the series and rebuild it."
-                    )
-                elif final_skip["reason"] == "no_chapters":
+                if final_skip["reason"] == "no_chapters":
                     print(
                         f"\n[!] No chapters were assembled this run — keeping the "
                         f"existing {_skip_name} untouched."
@@ -15759,12 +15917,11 @@ def main():
                         print(f"PDF saved → {os.path.basename(final_path)}")
                         _emit("file_saved", format="pdf", path=final_path)
                         final_file_built_labels = built_labels
-                    for item in current_book_content:
-                        if item.get("type") == "pdf" and item.get("path"):
-                            try:
-                                os.remove(item["path"])
-                            except OSError:
-                                pass
+                    # The per-chapter PDF caches stay until the end-of-run
+                    # rm_tree(main_tmp_dir), like CBZ's. Deleting them here,
+                    # before the ledger write, meant a Stop in between left
+                    # markers without PDFs, and the resume re-downloaded
+                    # every chapter ("cached PDF missing").
 
     # --- Patch details.json with the sidecar-asset rollup (Komikku mode) ---
     # details.json was written once up front (before the chapter loop), so the
@@ -15793,7 +15950,7 @@ def main():
         # ATTEMPTED, not SELECTED — see _run_claimed_chapter_labels and
         # attempted_chapter_labels at the chapter loop. Equal to the selection
         # for any run that finished the loop, so complete downloads are
-        # unchanged; a cancelled or aborted run now claims only what it reached.
+        # unchanged; an aborted run claims only what it reached.
         actually_downloaded = _run_claimed_chapter_labels(
             attempted_chapter_labels, missed_entries
         )
@@ -15833,8 +15990,9 @@ def main():
             # later lazy "Download Missing" run (no consensus → empty THIS run) can't
             # wipe an eager run's set; MINUS merged_downloaded so a force-downloaded
             # fragment counts as present rather than skipped (the two on-disk sets stay
-            # disjoint). Same normalized :g labels as chapters_downloaded so the main.js
-            # Set difference matches. grep chapters_skipped_fragments.
+            # disjoint). Same normalized :g labels as chapters_downloaded so the update
+            # check's diff matches (aio_core/library/update_check.py). grep
+            # chapters_skipped_fragments.
             prev_skipped = set(
                 _chap_label_str(x)
                 for x in existing_meta.get("chapters_skipped_fragments", [])
@@ -15847,7 +16005,8 @@ def main():
 
             # Chapters the USER crossed out in the Library update-check panel.
             # Purely carried forward here — nothing in this file ever ADDS to it;
-            # the only writer is electron/main.js's set-chapters-ignored IPC. It
+            # the app core writes it (aio_core/library/writes.py set_ignored, and
+            # library/merge.py when two folders of a series are merged). It
             # needs a line anyway because this writer rebuilds series_meta from
             # scratch rather than merging over existing_meta, so a key it does not
             # name is silently dropped on the next download.
@@ -15933,16 +16092,16 @@ def main():
                 "cover": comic_data.get("cover"),
                 "genres": comic_data.get("genres", []),
                 "chapters_downloaded": merged_downloaded,
-                # Consensus-dropped duplicate fragments; subtracted by the UI
-                # update-check (main.js:_checkSeriesUpdates). Empty for single-source
+                # Consensus-dropped duplicate fragments; subtracted by the update
+                # check (aio_core/library/update_check.py diff). Empty for single-source
                 # / lazy / collapse-off series. grep chapters_skipped_fragments.
                 "chapters_skipped_fragments": merged_skipped,
                 # User-crossed-out chapters, carried forward from existing_meta (see
                 # merged_ignored above). Written only when non-empty: it is opt-in
                 # per series, and an always-present empty list would add a key to
                 # every .aio_series.json in the library for nothing. Readers must
-                # therefore treat absent as empty — main.js and aio_android.py both
-                # do. grep chapters_ignored.
+                # therefore treat absent as empty; those in aio_core/library/ and
+                # series_ledger.py do. grep chapters_ignored.
                 **({"chapters_ignored": merged_ignored} if merged_ignored else {}),
                 # Absent (not null) when no build has ever been recorded — readers
                 # must treat "missing" as "unknown", never as "covers nothing".
@@ -15954,8 +16113,9 @@ def main():
                 # None when the chapter listing was deliberately cut short by
                 # chapter_floor_hint (grep pool_is_partial): reporting a floored
                 # pool as the series total would be a lie, and "unknown" is the
-                # honest answer. Nothing reads this field today; keep it truthful
-                # anyway so anything that starts to can trust it.
+                # honest answer. Only a folder merge reads it today (it keeps the
+                # larger number: aio_core/library/merge.py); keep it truthful so
+                # anything that starts to can trust it.
                 "total_available_at_download": None if pool_is_partial else len(pool),
                 "last_downloaded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 # --- AniList enrichment fields (--metadata-source=anilist) ---
@@ -16025,8 +16185,10 @@ def main():
         if original_cover_path and os.path.exists(original_cover_path):
             dest_cover = os.path.join(out_dir, ".cover.jpg")
             if not os.path.exists(dest_cover):
+                # Atomic: this is written only while absent, so a torn copy
+                # would never be repaired.
                 try:
-                    shutil.copy2(original_cover_path, dest_cover)
+                    atomic_io.copy_file(original_cover_path, dest_cover)
                 except Exception:
                     pass
 
@@ -16043,6 +16205,7 @@ def main():
 
     _timing_other = max(0.0, _timing_total - _timing["imageurls"] - _timing["download"] - _timing["processing"])
     print(f"\n--- Timing Summary ---")
+    _emit("phase", phase="finishing")
     print(f"  Image URL fetch  : {_fmt_time(_timing['imageurls'])}")
     print(f"  Image download   : {_fmt_time(_timing['download'])}")
     print(f"  Processing       : {_fmt_time(_timing['processing'])}")
@@ -16079,10 +16242,9 @@ def main():
             )
 
     # --- Skipped chapters report ---
-    # Printed AFTER the timing summary but BEFORE 'Done.' so the Electron
-    # parser sees: '--- Timing Summary ---' (phase=finishing) → this block →
-    # 'Done.' (phase=done). User explicitly asked this to live next to the
-    # timing summary so a broken site is obvious at a glance.
+    # Printed right after the timing summary because the user asked for it there,
+    # so a broken site is obvious at a glance. For human readers only: the app
+    # takes its phases from the `phase` and `done` events (aio_core/progress.py).
     print(f"\n--- Skipped Chapters ---")
     if not missed_entries:
         total_attempted = len(chapters)
@@ -16132,44 +16294,31 @@ def main():
         # Don't wipe tmp_dir on abort — completed chapter dirs are useful for
         # a resume run, and the partial chapter dir was already wiped by the
         # impl/strict wrappers. Tell the user where to look. Exit non-zero so
-        # the Electron UI's downloader.js sees a failure (it reads exit code).
+        # the desktop sees a failure (aio_core/queue.py exited() reads the exit code).
         print(f"\nABORTED. Run stopped because chapter {aborted_chapter.get('chap') if aborted_chapter else '?'} could not be downloaded.")
         print(f"Per-chapter PDFs saved before this point are kept in: {out_dir}")
         print(f"Temporary files kept at: {main_tmp_dir}")
-        # Emit BEFORE sys.exit: SystemExit unwinds straight past an embedder's
-        # try/finally-free call site, and a UI that never hears a terminal event
-        # leaves the download stuck "running" forever.
+        # Emit BEFORE sys.exit, so the run ends with this full record; otherwise
+        # _emit_exit would send only a bare `exit` with the code.
         _emit(
             "done",
             ok=False,
             aborted=True,
             output_dir=out_dir,
             temp_dir=main_tmp_dir,
-            cancelled=run_cancelled(),
         )
         sys.exit(1)
-    elif not args.no_cleanup and not run_cancelled() and not final_build_stranded:
-        rm_tree(main_tmp_dir)
+    elif not args.no_cleanup and not final_build_stranded:
+        rm_tree(main_tmp_dir)  # run_params.json first (grep _RESUME_MARKERS)
         print("\nDone.")
-        _emit("done", ok=True, aborted=False, output_dir=out_dir, cancelled=False)
+        _emit("done", ok=True, aborted=False, output_dir=out_dir)
     else:
-        # --no-cleanup, a CANCELLED run, or a run whose combined-file build the
-        # overwrite guard declined while --keep-chapters was off (grep
-        # final_build_stranded) — in that last case the per-chapter caches in here
-        # are the ONLY copy of what was just downloaded, so wiping them would turn
-        # a refusal-to-destroy into a different data loss.
-        #
-        # A cancelled run MUST keep tmp_<hid>/ — it is the entire input to a
-        # resume, and the completed chapter dirs in it are bytes the user
-        # already paid for. Same reasoning as the abort branch above.
-        #
-        # This only ever fires for an EMBEDDED caller: cancellation is
-        # cooperative (`request_run_cancel`, whose one caller is
-        # aio_android.cancel), so a cancelled run returns normally and falls
-        # through to here. The desktop cancels by KILLING the process, so
-        # main() never reaches this block at all and its tmp dir survives for
-        # free — which is why the desktop's resume bar has always worked and
-        # why this guard was not needed until Android.
+        # --no-cleanup, or a run whose combined-file build the overwrite guard
+        # declined while --keep-chapters was off (grep final_build_stranded): the
+        # per-chapter caches in here are then the ONLY copy of what was just
+        # downloaded, so wiping them would turn a refusal-to-destroy into a
+        # different data loss. A stopped run never gets here (Stop kills the
+        # process), which is how its temp folder survives for the resume.
         print(f"\nDone. Temporary files kept at: {main_tmp_dir}")
         _emit(
             "done",
@@ -16177,11 +16326,34 @@ def main():
             aborted=False,
             output_dir=out_dir,
             temp_dir=main_tmp_dir,
-            cancelled=run_cancelled(),
         )
 
 
-if __name__ == "__main__":
+def _emit_exit(exc: BaseException) -> None:
+    """Terminal event for a run that ends by exception instead of `done`.
+
+    The many `sys.exit` sites (bad URL, no chapters, volumes unavailable…)
+    end a run without a `done` event; one hook here covers them all, so an
+    event consumer always learns the run ended and why. Two callers: the
+    `__main__` block below, and on Android aio_core/hosts/engine_child.py
+    _run_engine, which imports this module and repeats that block (keep the two
+    in step). The exit code stays authoritative.
+    """
+    if _DONE_EMITTED:
+        return
+    if isinstance(exc, SystemExit):
+        code = exc.code
+        if code is None or isinstance(code, int):
+            _emit("exit", code=code or 0, message=None)
+        else:  # sys.exit("message"): Python prints it to stderr and exits 1
+            _emit("exit", code=1, message=str(code))
+    elif isinstance(exc, KeyboardInterrupt):
+        _emit("exit", code=130, message="interrupted")
+    else:
+        _emit("exit", code=1, message=f"{type(exc).__name__}: {exc}")
+
+
+def _run_cli() -> None:
     try:
         main()
         _hb("done", "ok")
@@ -16209,4 +16381,12 @@ if __name__ == "__main__":
         if _actionable and isinstance(e, _actionable):
             print(f"\n[!] {e}", file=sys.stderr, flush=True)
             sys.exit(2)
+        raise
+
+
+if __name__ == "__main__":
+    try:
+        _run_cli()
+    except BaseException as _exit_exc:
+        _emit_exit(_exit_exc)
         raise

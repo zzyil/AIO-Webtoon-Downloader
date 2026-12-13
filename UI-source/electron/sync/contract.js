@@ -10,10 +10,11 @@
 // Read by: sync/service.js (registers CHANNELS, emits EVENT_KINDS), the pure
 // core modules (planner.js, provenance.js, job-record.js) for the enums.
 //
-// DUPLICATED LITERALS: electron/preload.js runs sandboxed and cannot
-// require() this file, and src/hooks/useDeviceSync.js is bundled by Vite, so
-// both spell the channel names and event kinds out again. The drift guard is
-// tools/_test_device_sync_contract.js. grep: deviceSync
+// DUPLICATED LITERALS: aio_core/contract.py repeats the channel names (it
+// generates preload.js and aio-api.gen.js), and src/hooks/useDeviceSync.js,
+// bundled by Vite, repeats the event kinds. Drift guards:
+// tests/test_aio_core_contract.py and tools/_test_device_sync_contract.js.
+// grep: deviceSync
 // ============================================================
 
 // Invoke channels, `sync:` + name (the search:/app-update: namespace style).

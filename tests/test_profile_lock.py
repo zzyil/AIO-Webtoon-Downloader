@@ -204,8 +204,8 @@ def test_owner_pid_is_readable_while_held(lock_dir):
 
 
 def test_a_dead_holder_does_not_strand_the_profile(lock_dir):
-    """The Electron sweep KILLS these procs on cancel (grep onAbort in
-    main.js). An OS-level lock is used precisely so the kernel drops it — a pid
+    """A cancelled update check KILLS these procs (grep killTree in
+    electron/core/engine-host.js). An OS-level lock is used precisely so the kernel drops it — a pid
     file would need stale-lock collection and would get pid reuse wrong."""
     holder = _spawn_holder(lock_dir, 30.0)
     holder.kill()

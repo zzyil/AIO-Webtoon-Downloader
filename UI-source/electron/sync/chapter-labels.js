@@ -7,31 +7,32 @@
 // detection compare these labels, so the label must never merge two real
 // chapters.
 //
-// WHY NOT library.js's numbers: _normalizeChapterToken goes through
-// parseFloat, which makes "005.10" and "005.1" both "5.1" (library.js, grep
-// _normalizeChapterToken). For the update check that only costs a re-check;
+// WHY NOT the library scan's numbers: its chapter-token normalizer goes
+// through parseFloat, which makes "005.10" and "005.1" both "5.1"
+// (aio_core/library/chapters.py, grep normalize_chapter_token). For the update check that only costs a re-check;
 // here it would let Ch 5.1's file "cover" Ch 5.10 and pre-select the delete
 // of a real chapter. So: leading zeros are stripped from the integer part,
 // "~" becomes ".", an all-zero decimal is dropped ("5.0" → "5"), any other
 // decimal is kept verbatim ("5.10" ≠ "5.1"), a letter suffix is lowercased.
 //
 // RECOGNITION PARITY: the Komikku and legacy branches recognize exactly the
-// files library.js:extractChaptersFromFiles recognizes (same KOMIKKU_CH_RE,
-// same last-" Ch " split). tools/_test_device_sync_core.js asserts it.
+// files the library scan's extract_chapters_from_files recognizes
+// (aio_core/library/chapters.py; same KOMIKKU_CH_RE, same last-" Ch " split).
+// tools/_test_device_sync_core.js asserts it.
 // Order after those: device conventions seen on the old tablet (CompareManga
 // census: `_<site>_Ch_N`, `Chap/Chapter N`, `#N -`, `Vol N`, `<folder>.<ext>`),
 // then the user's syncChapterPatterns.
 //
 // Read by: planner.js, analysis.js, service.js (sync:label-preview).
-// Depends on: library.js KOMIKKU_CH_RE, series-merge.js compareChapterLabels,
+// Depends on: shared/series-identity.js KOMIKKU_CH_RE + compareChapterLabels,
 // naming.js compactKey/stripHidSuffix.
 // ============================================================
 
-const { KOMIKKU_CH_RE } = require("../library");
-const { compareChapterLabels } = require("../series-merge");
+const { KOMIKKU_CH_RE, compareChapterLabels } = require("../shared/series-identity");
 const { compactKey, stripHidSuffix } = require("./naming");
 
-// The sign only exists for parity: extractChaptersFromFiles accepts any
+// The sign only exists for parity: the library scan
+// (aio_core/library/chapters.py extract_chapters_from_files) accepts any
 // parseFloat-able legacy token, so "Ch -1" is a chapter there too.
 const LABEL_TOKEN_RE = /^(-?)(\d+)(?:\.(\d+))?([a-z])?$/i;
 
@@ -142,7 +143,7 @@ function labelFile(name, folderName, patterns) {
   if (chIdx !== -1) {
     const chPart = stem.slice(chIdx + 4).trim();
     if (chPart) {
-      // Same range shape as extractChaptersFromFiles.
+      // Same range shape as aio_core/library/chapters.py extract_chapters_from_files.
       const r = chPart.match(/^(\d+(?:~\d+)?)\s*-\s*(\d+(?:~\d+)?)$/);
       if (r) {
         const start = conservativeLabel(r[1]);
@@ -157,7 +158,7 @@ function labelFile(name, folderName, patterns) {
           tilde: chPart.includes("~"),
         };
       }
-      // extractChaptersFromFiles accepts anything parseFloat reads as a
+      // extract_chapters_from_files accepts anything parseFloat reads as a
       // number ("5 - Extra" → 5); the label is the leading number.
       if (!Number.isNaN(parseFloat(chPart.replace("~", ".")))) {
         const lead = chPart.match(/^(\d+(?:[.~]\d+)?[a-z]?)(?![a-z])/i);
@@ -210,7 +211,7 @@ function _chapter(label, convention, tilde, appLabel) {
 const _collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
 /**
- * Chapter-label order: series-merge.js's numeric comparator, tie-broken
+ * Chapter-label order: shared/series-identity.js's numeric comparator, tie-broken
  * by a numeric collator so "5a" / "5b" and equal numbers order stably
  * (main can't import the renderer's naturalCompare).
  */

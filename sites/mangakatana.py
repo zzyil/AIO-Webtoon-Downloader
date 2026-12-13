@@ -82,7 +82,6 @@ class MangaKatanaSiteHandler(BaseSiteHandler):
         #   1. canonical `.author a` (works on the bulk of pages),
         #   2. `a[href*='/authors/']` (the site's catalog-link convention),
         #   3. label/value row scan in `.d39 li` / `.meta li` blocks.
-        # See dry_run_komikku_findings.md §A.
         authors = [
             a.get_text(strip=True)
             for a in soup.select(".author a")

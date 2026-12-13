@@ -8,15 +8,13 @@
 //     network preset hard-overrides (imageConcurrency, imageWorkers,
 //     imagePrefetchParallel, imagePrefetchDepth, searchParallelism).
 //
-// KEEP IN SYNC with ../../electron/resource-limits.js — that CommonJS module is
-// the SOURCE OF TRUTH (it drives the actual spawn args in main.js). This mirror
-// exists only because the Vite renderer bundle can't import the electron module
-// across the process boundary. The two preset tables MUST stay identical; a
-// drift guard asserting equality runs in the verification suite.
+// KEEP IN SYNC with aio_core/argv.py, the SOURCE OF TRUTH (the core applies it
+// to downloads and searches). electron/resource-limits.js is a third copy, for
+// Device Sync's CPU level. tests/test_aio_core_argv.py checks all three agree.
 // ============================================================
 
 // Python argparse defaults for the network knobs (aio-dl.py). Mirror of
-// electron NET_DEFAULTS. Used as the "manual" fallback when a stored knob is
+// aio_core/argv.py NET_DEFAULTS. Used as the "manual" fallback when a stored knob is
 // unset, so an Unlimited preview / effective value still shows a concrete number.
 export const NET_DEFAULTS = {
   imageConcurrency: 8,
@@ -26,14 +24,14 @@ export const NET_DEFAULTS = {
   searchParallelism: 6,
 };
 
-// Hard-override presets. MUST match electron/resource-limits.js NETWORK_PRESETS.
+// Hard-override presets. MUST match aio_core/argv.py NETWORK_PRESETS.
 export const NETWORK_PRESETS = {
   high: { imageConcurrency: 6, imageWorkers: 3, imagePrefetchParallel: 2, imagePrefetchDepth: 2, searchParallelism: 5 },
   balanced: { imageConcurrency: 4, imageWorkers: 2, imagePrefetchParallel: 1, imagePrefetchDepth: 1, searchParallelism: 3 },
   low: { imageConcurrency: 2, imageWorkers: 1, imagePrefetchParallel: 1, imagePrefetchDepth: 1, searchParallelism: 2 },
 };
 
-// Max-CPU presets → --max-cpu-percent value. MUST match electron CPU_PRESETS.
+// Max-CPU presets → --max-cpu-percent value. MUST match aio_core/argv.py CPU_PRESETS.
 export const CPU_PRESETS = { high: 75, balanced: 50, low: 25 };
 
 // Dropdown option lists. "unlimited" first (the default / no-op).
@@ -70,11 +68,13 @@ export function networkEffective(level, key, storedValue) {
 
 // One-line effect preview under the Max-network dropdown, e.g.
 // "curl_cffi 2 · workers 1 · prefetch 1×1 · search 2". null when Unlimited.
-export function networkPreviewText(level) {
+// fastImagePath: hasCap("fastImagePath"); without curl_cffi its number means nothing.
+export function networkPreviewText(level, fastImagePath = true) {
   const lvl = normLevel(level);
   if (lvl === "unlimited") return null;
   const p = NETWORK_PRESETS[lvl];
-  return `curl_cffi ${p.imageConcurrency} · workers ${p.imageWorkers} · prefetch ${p.imagePrefetchParallel}×${p.imagePrefetchDepth} · search ${p.searchParallelism}`;
+  const curl = fastImagePath ? `curl_cffi ${p.imageConcurrency} · ` : "";
+  return `${curl}workers ${p.imageWorkers} · prefetch ${p.imagePrefetchParallel}×${p.imagePrefetchDepth} · search ${p.searchParallelism}`;
 }
 
 // One-line effect preview under the Max-CPU dropdown, e.g. "~50% of CPU cores".

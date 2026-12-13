@@ -1,6 +1,6 @@
 """Regression tests for chapter-number parsing in comix + mangapill handlers.
 
-Background: aio-dl.py's chapter bucketing (~line 5885) calls float(ch["chap"])
+Background: aio-dl.py's chapter bucketing (grep chapters_by_num) calls float(ch["chap"])
 to sort and group chapter versions. Handlers that store a non-numeric string
 (the full "Chapter 123" title) or a literal "None" fail this float() call;
 every chapter gets skipped with "Skipping chapter with invalid number: ..."
@@ -86,7 +86,7 @@ class TestMangaPillGetChaptersStoresNumericChap:
         handler = MangaPillSiteHandler()
         chapters = handler.get_chapters(ctx, MagicMock(), "en", MagicMock())
         assert len(chapters) == 2
-        # The contract aio-dl.py:5885 enforces: float(chap) must succeed.
+        # The contract aio-dl.py's chapter bucketing enforces: float(chap) must succeed.
         for ch in chapters:
             float(ch["chap"])  # would raise ValueError on regression
         assert chapters[0]["chap"] == "47"

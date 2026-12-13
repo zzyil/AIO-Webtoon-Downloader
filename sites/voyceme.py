@@ -21,7 +21,6 @@ class VoyceMeSiteHandler(BaseSiteHandler):
     # Komikku's details.json `artist` field will stay empty for voyceme
     # series — that's a site-side schema limitation, not a parser bug.
     # The displayed author covers both creator roles by site convention.
-    # See dry_run_komikku_findings.md §C.
     DETAILS_QUERY = """
         query($slug: String!) {
             voyce_series(

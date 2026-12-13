@@ -92,15 +92,17 @@ if (!fs.existsSync(reqSrc)) {
 fs.copyFileSync(reqSrc, path.join(DEST, "requirements.txt"));
 console.log("  ✓ requirements.txt");
 
-// Copy root-level helper modules used by aio-dl.py, the REST API, and
-// Electron IPC. They are siblings of aio-dl.py, so sites/ recursion does not
-// pick them up.
+// Copy root-level helper modules used by aio-dl.py, the REST API, the app core
+// and engine-host.js (metadata_cli.py). They are siblings of aio-dl.py, so the
+// sites/ copy does not pick them up.
 for (const file of [
   "aio_search_cli.py",
   "aio_config.py",
   "library_state.py",
   "item_kinds.py",
   "series_ledger.py",
+  "file_lock.py",
+  "atomic_io.py",
   "metadata_editor.py",
   "metadata_cli.py",
   "migrate_library.py",
@@ -128,7 +130,7 @@ for (const file of [
 //                                  shipping a valid JSON file matches the
 //                                  rest of python-src/ and silences any
 //                                  ENOENT log noise from the Electron side.
-// Cross-file: aio_config.py:CONFIG_FILENAME (line 12), load_aio_config (line 20).
+// Cross-file: aio_config.py CONFIG_FILENAME, load_aio_config.
 const configSrc = path.join(AIO_SOURCE, "aio_config.json");
 const configDest = path.join(DEST, "aio_config.json");
 if (fs.existsSync(configSrc)) {
@@ -150,6 +152,18 @@ copyDirSync(sitesSrc, path.join(DEST, "sites"));
 // Count copied site files
 const siteFiles = fs.readdirSync(path.join(DEST, "sites")).filter((f) => f.endsWith(".py"));
 console.log(`  ✓ sites/ (${siteFiles.length} handlers)`);
+
+// Copy aio_core/ — the app core Electron runs as `python -m aio_core`
+// (electron/core/client.js spawns it with cwd = this folder). Its JS twins
+// (preload.js, aio-api.gen.js, core/contract.gen.js) ship in electron/**, and
+// core.hello refuses a mismatched pair, so both halves must come from one build.
+const coreSrc = path.join(AIO_SOURCE, "aio_core");
+if (!fs.existsSync(path.join(coreSrc, "__main__.py"))) {
+  console.error(`ERROR: aio_core/ package not found at ${coreSrc}`);
+  process.exit(1);
+}
+copyDirSync(coreSrc, path.join(DEST, "aio_core"));
+console.log("  ✓ aio_core/");
 
 console.log("");
 console.log("  Done! python-src/ is ready for electron-builder.");

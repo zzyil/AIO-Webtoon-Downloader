@@ -6,7 +6,8 @@
 // (deviation 5). service.js drives it; sync:get-state serves its snapshot so
 // a reloaded renderer re-adopts a running job.
 //
-// Shaped like update-check-record.js, with the same two invariants:
+// Shaped like the old update-check-record.js (now aio_core/updates.py
+// SweepRecord), with the same two invariants:
 //   1. ONE live job. begin() refuses while one runs (the `busy` refusal,
 //      carrying the snapshot, like the Check All re-entrancy guard).
 //   2. Every emission carries its runId and is DROPPED when it belongs to a

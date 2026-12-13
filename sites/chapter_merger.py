@@ -2,7 +2,7 @@
 
 Given chapter lists from N different sources for the same series, build a
 unified chapter map: chapter_number → list of (source_name, chapter_entry)
-sorted by source quality. Per the snappy-forging-waffle.md plan, this uses
+sorted by source quality. This uses
 *strict label matching* — chapter numbers extracted via regex, sources only
 merge into the same map when their chapter-number sets agree closely enough
 to be confident the merge is correct.
@@ -126,8 +126,7 @@ class AlignmentResult:
     after alignment. Used by ``group_chapters_for_download`` (download side)
     and ``_classify_chapter_breakdown`` (display side) to identify source-only
     fragment-shaped decimals (.1/.2/.3/.4) for duplicate detection — see the
-    Rule 2 refinement and the duplicate-detection-plan in
-    ~/.claude/plans/ultrathink-mangafire-and-some-flickering-sparkle.md.
+    Rule 2 refinement in group_chapters_for_download.
     Empty when only one source contributed (no peer signal); the consumers
     fall through to current single-source heuristics in that case.
 
@@ -569,7 +568,6 @@ def align_chapter_lists(
     Numbers present only in non-anchor sources → orphan entries (only added
     if the source's overall compatibility is above threshold).
 
-    See snappy-forging-waffle.md for the design rationale (Phase 4 plan).
     Collapse-aware alignment landed 2026-05-29 — see
     ``_collapse_source_for_alignment`` for the motivating case.
     """
@@ -718,8 +716,7 @@ def align_chapter_lists(
     # A chapter number is "in consensus" iff ≥2 sources contributed it.
     # Used by _classify_main_chapters / _classify_chapter_breakdown (display
     # side) AND group_chapters_for_download (download side) to identify
-    # source-only fragment-shaped decimals for duplicate detection. See
-    # plan: ~/.claude/plans/ultrathink-mangafire-and-some-flickering-sparkle.md.
+    # source-only fragment-shaped decimals for duplicate detection.
     #
     # With collapse_splits=True, consensus_set is keyed at post-collapse
     # floors. Downstream group_chapters_for_download still queries this set
@@ -835,8 +832,7 @@ def group_chapters_for_download(
     collapse_splits: bool = True,
     consensus_set: Optional[Set[float]] = None,
 ) -> List[ChapterGroup]:
-    """Apply the cluster rule (snappy-forging-waffle.md item 8) to produce
-    download-ready groups.
+    """Apply the cluster rule (below) to produce download-ready groups.
 
     For each integer floor X across the chapter list (extracted via
     `_extract_chapter_num`), partition entries into the integer entry
@@ -854,7 +850,6 @@ def group_chapters_for_download(
                 Shangri-La Frontier case where mangafire emits {52, 52.1}
                 but peers only have {52} — the .1 is an upload fragment,
                 not a real "Chapter 52.5: Side Story"-style sub-chapter.
-                See ~/.claude/plans/ultrathink-mangafire-and-some-flickering-sparkle.md.
         Rule 3. Integer X + ≥2 decimals — sub-classified:
               3a (sequential .1/.2/.3...): e.g. {1, 1.1, 1.2, 1.3}
                 → 1 group: ChapterGroup(label="X", parts=[X])

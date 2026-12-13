@@ -22,13 +22,16 @@ Who reads it
 - aio-dl.py: tmp dir, filenames, keep-images folder, coercions (grep ``space.``)
 - library_state.py: volume file scan (``parse_volume_number_from_name``)
 - series_ledger.py: the kind names used as ledger namespaces
-- aio_android.py: tmp dir scan for resume (``parse_tmp_dir_name``)
-- JS twins: UI-source/electron/series-ledger.js (parseTmpDirName,
-  VOLUME_FILE_RE). Keep the two in step; the shared cases live in
+- aio_core/resumable.py, aio_core/downloads.py: the tmp dir scan for resume, on
+  desktop and Android (``parse_tmp_dir_name``; series-ledger.js's JS copy was
+  deleted in P3, git 1d8e8b5).
+- Twin: aio_core/library/ledger_view.py ``_VOLUME_FILE_RE`` (VOLUME_FILE_RE
+  with JS semantics, checked against the 1d8e8b5 series-ledger.js, not this
+  file). Keep the two in step; this file's cases live in
   tests/fixtures/series_ledger_cases.json.
 
-Depends on: stdlib only. It is imported by the Android engine and by
-library_state, neither of which can pull in aio-dl.py.
+Depends on: stdlib only. library_state, series_ledger and the app core
+(aio_core) import it, and none of them may pull in aio-dl.py.
 """
 from __future__ import annotations
 
@@ -46,7 +49,7 @@ def tilde_decimal(label: str) -> str:
 
     Same rule as aio-dl.py's ``format_chap_for_filename`` (grep
     ``_DECIMAL_DOT_LAST_RE``): ``~`` makes lexical order match numeric order
-    ("1" < "1~5" < "2"). Readers reverse it (library.js, library_state.py).
+    ("1" < "1~5" < "2"). Readers reverse it (aio_core/library/chapters.py, library_state.py).
     """
     return re.sub(r"(\d)\.(\d)(?!.*\d\.\d)", r"\1~\2", str(label).strip(), count=1)
 
@@ -126,7 +129,8 @@ class ItemSpace:
         volume:  ``"{base} Vol.{NN}.{fmt}"``
 
         The volume form has no "Ch" anywhere, so neither chapter parser
-        (library_state.CHAPTER_FILE_RE, library.js KOMIKKU_CH_RE and the
+        (library_state.CHAPTER_FILE_RE, KOMIKKU_CH_RE in
+        aio_core/library/chapters.py + electron/shared/series-identity.js, and the
         " Ch " marker) can read it as a chapter. Komikku runs never reach the
         volume branch, because --komikku forces volume mode off.
         """
@@ -193,7 +197,7 @@ def parse_tmp_dir_name(name: str) -> Optional[Tuple[str, str]]:
 # A volume archive stem ENDS in "Vol.<NN>[~d]", preceded by start-of-name or a
 # space. Anchoring at the end is what rejects Komikku's chapter form
 # "Vol.01 Ch.005", where Vol is only the chapter's volume membership.
-# JS twin: UI-source/electron/series-ledger.js VOLUME_FILE_RE.
+# Twin: aio_core/library/ledger_view.py _VOLUME_FILE_RE (JS semantics).
 VOLUME_FILE_RE = re.compile(r"(?:^|\s)Vol\.(\d+(?:~\d+)?)$", re.IGNORECASE)
 RAW_VOLUME_DIR_RE = re.compile(r"^Volume_([0-9]+(?:[.~][0-9]+)?)$", re.IGNORECASE)
 

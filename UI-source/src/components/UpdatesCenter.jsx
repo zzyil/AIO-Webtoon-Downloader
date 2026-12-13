@@ -11,7 +11,7 @@
 //   the Map<folderPath, row>; LibraryTab forwards it here. We
 //   never own the canonical state, and neither does LibraryTab
 //   any more — it unmounts on every tab switch while the sweep
-//   keeps running in the main process, which is exactly the bug
+//   keeps running in the app core, which is exactly the bug
 //   that moved this state up a level.
 //
 // Closing the panel mid-scan does NOT cancel the scan, and
@@ -35,9 +35,9 @@
 // this file only renders it and fires the write.
 //
 // Cross-file:
-//   - electron/main.js:check-all-updates handler emits the events;
-//     set-chapters-ignored persists a cross-out
-//   - electron/preload.js exposes checkAllUpdates / cancelCheckAllUpdates /
+//   - aio_core/updates.py runs the sweep and emits the events;
+//     aio_core/library/writes.py set_ignored persists a cross-out
+//   - aio_core/contract.py defines checkAllUpdates / cancelCheckAllUpdates /
 //     setChaptersIgnored
 //   - components/ChapterChips.jsx is the expanded row's chip list
 //   - LibraryTab.jsx hosts this component + handles the queue actions
@@ -63,6 +63,7 @@ import { Button } from "@/components/ui/primitives";
 import { cn, chaptersToRangeString, getInitials, naturalCompare } from "@/lib/utils";
 import ChapterChips, { ChapterChipsLegend, selectedChapters } from "./ChapterChips";
 import { KOMIKKU_VOLUMES_MESSAGE } from "@/lib/downloadArgs";
+import { useBackHandler } from "@/hooks/useBackHandler";
 
 // Volume ticks share the panel's `deselections` Map under a second key per
 // series. NUL can't occur in a path, so it can't collide with a folderPath.
@@ -105,7 +106,7 @@ const SECTION_THEME = {
 };
 
 // ── Helpers ──
-// chaptersToRangeString + getInitials are shared from @/lib/utils (imported
+// chaptersToRangeString (a label here) + getInitials are shared from @/lib/utils (imported
 // above). formatDuration below is LOCAL and intentionally distinct from the
 // utils one — it renders the scan duration as "Nms"/"N.Ns"/"MmSSs", which is
 // a different format than utils.formatDuration ("Ns"/"Mm Ss").
@@ -648,7 +649,7 @@ export default function UpdatesCenter({
   // Map<folderPath, SeriesState>
   seriesStates,
   scanState, // "idle" | "running" | "done"
-  scanStats, // { completed, total, durationMs, aborted }
+  scanStats, // { completed, total, durationMs, aborted, error }
   onRescan,
   onCancel,
   // (row, chapters) → start a single download via parent's onStartDownload.
@@ -683,21 +684,14 @@ export default function UpdatesCenter({
     setAnimateIn(false);
   }, [open]);
 
-  // Escape key closes the panel.
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  // Escape / Android Back close the panel (lib/backStack.js).
+  useBackHandler(open, onClose);
 
   // ── Per-chapter controls ──
   // Which rows are expanded, which chapters the user unticked, and which rows
   // have a cross-out write in flight. All three are TRANSIENT and live here on
   // purpose: a tick means "not in this queue click", so it should not outlive
-  // the panel, whereas a cross-out is persisted by main and comes back on the
+  // the panel, whereas a cross-out is persisted by the core and comes back on the
   // row itself. Keyed by folderPath, so a row replaced by a fresh progress
   // event keeps its expansion instead of snapping shut mid-scan.
   const [expandedRows, setExpandedRows] = useState(() => new Set());
@@ -904,12 +898,16 @@ export default function UpdatesCenter({
         <span className={cn(
           totalFound > 0
             ? "text-orange-300"
+            : scanStats.error
+            ? "text-red-300"
             : cancelledClean
             ? "text-zinc-400"
             : "text-emerald-300/90"
         )}>
           {totalFound > 0
             ? `${totalFound} UPDATES`
+            : scanStats.error
+            ? "CHECK FAILED"
             : cancelledClean
             ? "CANCELLED"
             : "ALL CLEAR"}
@@ -1049,6 +1047,16 @@ export default function UpdatesCenter({
               <p className="text-xs text-zinc-400 max-w-[280px] leading-relaxed">
                 None of your series have a source URL saved. Open a series'
                 detail view and paste its URL to enable update checks.
+              </p>
+            </div>
+          ) : seriesStates.size === 0 && isDone ? (
+            <div className="flex flex-col items-center justify-center text-center h-full py-16 px-8 gap-3">
+              <p className="text-xs text-zinc-400 max-w-[280px] leading-relaxed">
+                {scanStats.error
+                  ? `The check could not run: ${scanStats.error}`
+                  : scanStats.aborted
+                  ? "Cancelled before any series was checked."
+                  : "No series to check."}
               </p>
             </div>
           ) : seriesStates.size === 0 ? (

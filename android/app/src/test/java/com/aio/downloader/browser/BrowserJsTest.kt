@@ -11,13 +11,11 @@ import org.junit.Test
  *
  * These run on a plain JVM (`gradlew :app:testDebugUnitTest`), which is the
  * entire reason that file has no Android imports. The alternative is finding out
- * on the device that a quoting bug turned MangaFire's signer bootstrap into a
+ * on the device that a quoting bug turned MangaFire's reader bootstrap into a
  * syntax error, three minutes and one install into a test run.
  *
  * Exotic characters are built with `Char(code)` rather than written as escapes,
- * because a literal control byte in a Kotlin source file is invisible in a diff
- * and has already cost this project one debugging session (see core/LogFilter.kt
- * on why its ESC is spelled out).
+ * because a literal control byte in a Kotlin source file is invisible in a diff.
  */
 class BrowserJsTest {
 
@@ -32,10 +30,23 @@ class BrowserJsTest {
     }
 
     @Test
+    fun `a failed site is not a check, a check's own statuses are not a failed site`() {
+        for (down in listOf(500, 502, 504, 520, 522, 525)) assertTrue(isServerDown(down))
+        for (other in listOf(200, 403, 404, 429, 503)) assertFalse(isServerDown(other))
+    }
+
+    @Test
+    fun `a block page is not a check`() {
+        assertTrue(looksLikeBlock("Sorry, you have been blocked\nYou are unable to access x.org\nCloudflare Ray ID: a69"))
+        assertFalse(looksLikeBlock("Just a moment...\nCloudflare Ray ID: a69"))
+        assertFalse(looksLikeBlock("Chapter 12: You have been blocked"))
+    }
+
+    @Test
     fun `awaits a returned promise`() {
         // THE reason this wrapper exists. evaluateJavascript hands back the
-        // synchronous result, so without Promise.resolve an async signer
-        // returns a stringified Promise and every token comes back null.
+        // synchronous result, so without Promise.resolve an async script
+        // returns a stringified Promise and every MangaFire read comes back empty.
         val out = buildEvalScript("id-1", "async () => 1", "")
         assertTrue(out.contains("Promise.resolve(__out).then("))
     }
@@ -191,10 +202,10 @@ class BrowserJsTest {
     @Test
     fun `degrades harmlessly on non-http urls`() {
         // "about" rather than "about:blank" — the port-stripping rule cannot
-        // tell a port from a scheme-specific part. A don't-care case: the two
-        // callers key a "already asked" set and title a notification, and
-        // neither ever sees a non-http URL. Pinned so the behaviour is a
-        // decision rather than a surprise.
+        // tell a port from a scheme-specific part. A don't-care case: the
+        // callers key an "already asked" set and name the site to the user, for
+        // http(s) pages. Pinned so the behaviour is a decision rather than a
+        // surprise.
         assertEquals("about", hostOf("about:blank"))
         assertEquals("", hostOf(""))
     }

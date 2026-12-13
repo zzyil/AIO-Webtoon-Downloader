@@ -8,13 +8,14 @@ double-encoded. On a device those surface as "MangaFire returns no pages", three
 layers away from the cause and only after a full rebuild-install-run cycle. Here
 they surface as an assertion.
 
-The fake bridge below stands in for browser/WebViewBridge.kt. Its method names
+The fake below stands in for a Kotlin browser/BrowserProfile.kt. Its method names
 and positional signatures ARE the contract — if a name changes on one side and
 not the other, Chaquopy raises at runtime with no compile-time warning, so these
 tests are also the only thing pinning them.
 
-Cross-file: android/app/src/main/java/com/aio/downloader/browser/WebViewBridge.kt
-(the real implementation), sites/browser_backend.py (the Protocol being adapted).
+Cross-file, under android/app/src/main/java/com/aio/downloader/:
+browser/BrowserProfile.kt (the interface), engine/BrowserClient.kt (what an
+engine process installs). sites/browser_backend.py is the Protocol being adapted.
 """
 
 from __future__ import annotations
@@ -287,7 +288,7 @@ def test_solve_challenge_survives_a_malformed_payload(backend, bridge):
 # --------------------------------------------------------------------------
 
 class FakeBridgeFactory:
-    """Stands in for the Kotlin WebViewBridge object."""
+    """Stands in for the Kotlin object that makes sessions (BrowserClient)."""
 
     def __init__(self) -> None:
         self.requested: list[str] = []
@@ -314,8 +315,8 @@ def test_set_browser_bridge_gives_each_profile_its_own_session(clean_registry):
     fetch = bb.custom_backend("fetch")
 
     assert factory.requested == ["mangafire", "fetch"]
-    # Distinct sessions is the point: MangaFire bootstraps window.__aioMfSign
-    # into a live page and an unrelated navigation on the same WebView would
+    # Distinct sessions is the point: MangaFire bootstraps window.__aioMfGetMany
+    # into a live page, and an unrelated navigation on the same WebView would
     # wipe it.
     assert mangafire is not fetch
 
@@ -347,3 +348,30 @@ def test_installed_backend_satisfies_the_protocol(clean_registry):
     backend = bb.custom_backend("cf")
     assert isinstance(backend, bb.BrowserBackend)
     assert backend.unavailable_reason is None
+
+
+def test_a_java_error_reaches_the_caller_without_its_stack_trace(backend, bridge):
+    class JavaError(Exception):
+        """str() as Chaquopy gives it: the message, then the Java stack trace."""
+
+        def getMessage(self):  # noqa: N802 — Java name
+            return "verification cancelled"
+
+    def boom(*args):
+        raise JavaError("verification cancelled\n\tat com.aio.downloader.X.y(X.kt:1)")
+
+    for name in ("goto", "evaluate", "content", "solveChallenge"):
+        setattr(bridge, name, boom)
+    for call in (lambda: backend.goto("https://x"), lambda: backend.evaluate("() => 1"),
+                 backend.content, lambda: backend.solve_challenge("https://x")):
+        with pytest.raises(RuntimeError) as e:
+            call()
+        assert str(e.value) == "verification cancelled"
+
+
+def test_any_other_error_keeps_its_type(backend, bridge):
+    def boom(*args):
+        raise ValueError("ours")
+    bridge.goto = boom
+    with pytest.raises(ValueError, match="ours"):
+        backend.goto("https://x")

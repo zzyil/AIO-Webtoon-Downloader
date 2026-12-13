@@ -18,7 +18,7 @@ import org.junit.Test
  *
  * WHAT IS AND IS NOT REACHABLE. `UpdateFeed` and `Applicability` are `internal`
  * rather than `private` precisely so this file can reach them; the rest of
- * AppUpdater is Context/Notification/DownloadManager-bound and needs a device.
+ * AppUpdater needs a Context, the network or notifications, so a device.
  * [AppUpdater.UpdateFeed.applicability] takes `installedVersionCode`,
  * `deviceSdk` and `deviceAbis` as parameters whose defaults read
  * `BuildConfig`/`Build` — **every test below passes all three explicitly**,
@@ -28,8 +28,7 @@ import org.junit.Test
  * off the device.
  *
  * The real org.json is on the test classpath (app/build.gradle.kts, grep
- * `libs.json`) — the stubbed one in android.jar throws on every method. Same
- * argument as core/LibraryModelsTest.kt.
+ * `libs.json`) — the stubbed one in android.jar throws on every method.
  */
 class AppUpdaterTest {
 

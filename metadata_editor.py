@@ -1,8 +1,13 @@
 import os
-import shutil
-import tempfile
 import zipfile
 import xml.etree.ElementTree as ET
+
+# Every writer below rebuilds the book beside it and swaps it in through
+# atomic_io (temp_path_for / commit): a kill mid-rewrite leaves the old book,
+# never a half-copied one, and the original's permission bits are kept
+# (os.replace carries the TEMP's mode; on device `-rw-rw----` became
+# `-rw-------` when the temp came from mkstemp).
+import atomic_io
 
 # Make sure we use pypdf if available
 try:
@@ -22,9 +27,9 @@ except ImportError:
 # ---------------------------------------------------------
 # EVERY writer below funnels its incoming value through _as_text, because the
 # callers legitimately disagree about the shape of a multi-value field.
-# LibraryTab.jsx's MetadataEditorPanel splits "Writers"/"Pencillers"/"Genres" on
-# commas and POSTs them as JSON ARRAYS; the Android editor and metadata_cli's
-# stdin payload can carry either. Everything on disk is a single delimited
+# LibraryTab.jsx's MetadataEditorPanel (desktop and Android) splits
+# "Writers"/"Pencillers"/"Genres" on commas and sends them as JSON ARRAYS; a
+# payload piped to metadata_cli by hand can carry either. Everything on disk is a single delimited
 # string (ComicInfo <Writer>, OPF dc:creator, PDF /Author), so a list has to
 # collapse somewhere — and collapsing it here, once, is what keeps the three
 # format writers from each inventing their own rule.
@@ -32,42 +37,6 @@ except ImportError:
 # This was a live bug, not a hypothetical: the setters called `value.strip()`
 # directly, so a list raised AttributeError and every desktop metadata save that
 # touched those three fields failed outright.
-
-def _replace_preserving_mode(temp_path: str, dest_path: str) -> None:
-    """Move `temp_path` over `dest_path`, keeping the ORIGINAL's permissions.
-
-    Every writer below rebuilds the archive into a `tempfile.mkstemp()` file and
-    moves it into place. mkstemp creates with mode 0600 by design, and when the
-    temp file is on another filesystem shutil.move degrades to copy2 + unlink —
-    which copies the SOURCE's mode onto the destination. So editing metadata
-    silently rewrites the file's permissions to 0600, discarding whatever they
-    were. Observed on device: `-rw-rw----` became `-rw-------`.
-
-    An in-place edit changing a file's permissions is wrong on its own terms,
-    and it matters most where the library is a SHARED folder that other apps
-    read (the whole point of the MANAGE_EXTERNAL_STORAGE option) or a
-    multi-user/NAS path on desktop.
-
-    Scope note, because the device measurement is easy to over-read: on Android
-    app-scoped external storage, aio-dl.py's OWN downloads also land as 0600, so
-    this was not the difference between a readable and an unreadable library
-    there. It is a correctness fix, not a rescue.
-
-    Best-effort: a filesystem that cannot chmod (Android's FUSE-mounted external
-    storage rejects it outright; on Windows it only moves the read-only bit)
-    must not fail the save over it.
-    """
-    try:
-        mode = os.stat(dest_path).st_mode
-    except OSError:
-        mode = None
-    shutil.move(temp_path, dest_path)
-    if mode is not None:
-        try:
-            os.chmod(dest_path, mode & 0o7777)
-        except OSError:
-            pass
-
 
 def _as_text(value) -> str:
     """One field's value as the single string every container format stores.
@@ -132,8 +101,7 @@ def read_cbz_metadata(path: str) -> dict:
     return meta
 
 def update_cbz_metadata(path: str, data: dict, cover_path: str = None):
-    temp_fd, temp_path = tempfile.mkstemp(suffix=".cbz")
-    os.close(temp_fd)
+    temp_path = atomic_io.temp_path_for(path)
     
     try:
         with zipfile.ZipFile(path, 'r') as zin, zipfile.ZipFile(temp_path, 'w', zipfile.ZIP_DEFLATED) as zout:
@@ -173,7 +141,7 @@ def update_cbz_metadata(path: str, data: dict, cover_path: str = None):
                 ext = os.path.splitext(cover_path)[1]
                 zout.write(cover_path, f"0000_cover{ext}")
                 
-        _replace_preserving_mode(temp_path, path)
+        atomic_io.commit(temp_path, path)
     except Exception as e:
         if os.path.exists(temp_path):
             os.remove(temp_path)
@@ -228,8 +196,7 @@ def read_epub_metadata(path: str) -> dict:
     return meta
 
 def update_epub_metadata(path: str, data: dict, cover_path: str = None):
-    temp_fd, temp_path = tempfile.mkstemp(suffix=".epub")
-    os.close(temp_fd)
+    temp_path = atomic_io.temp_path_for(path)
     
     try:
         with zipfile.ZipFile(path, 'r') as zin, zipfile.ZipFile(temp_path, 'w', zipfile.ZIP_DEFLATED) as zout:
@@ -295,7 +262,7 @@ def update_epub_metadata(path: str, data: dict, cover_path: str = None):
                 # We expect the EPUB usually holds images/cover.jpg
                 zout.write(cover_path, "EPUB/images/cover.jpg")
                 
-        _replace_preserving_mode(temp_path, path)
+        atomic_io.commit(temp_path, path)
     except Exception as e:
         if os.path.exists(temp_path):
             os.remove(temp_path)
@@ -324,8 +291,7 @@ def update_pdf_metadata(path: str, data: dict, cover_path: str = None):
     if not HAS_PYPDF:
         return
         
-    temp_fd, temp_path = tempfile.mkstemp(suffix=".pdf")
-    os.close(temp_fd)
+    temp_path = atomic_io.temp_path_for(path)
     
     try:
         reader = PdfReader(path)
@@ -374,7 +340,7 @@ def update_pdf_metadata(path: str, data: dict, cover_path: str = None):
         with open(temp_path, "wb") as f:
             writer.write(f)
             
-        _replace_preserving_mode(temp_path, path)
+        atomic_io.commit(temp_path, path)
     except Exception as e:
         if os.path.exists(temp_path):
             os.remove(temp_path)

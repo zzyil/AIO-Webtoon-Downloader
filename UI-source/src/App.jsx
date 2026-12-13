@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useDownloader } from "@/hooks/useDownloader";
+import { usePermissions } from "@/hooks/usePermissions";
 import { useDeviceSync } from "@/hooks/useDeviceSync";
 import DownloadTab from "@/components/DownloadTab";
 import SearchTab from "@/components/SearchTab";
@@ -9,6 +10,7 @@ import SettingsTab from "@/components/SettingsTab";
 import LibraryTab from "@/components/LibraryTab";
 import ResumeBar from "@/components/ResumeBar";
 import ConfirmQuitDialog from "@/components/ConfirmQuitDialog";
+import CoreStatusBanner from "@/components/CoreStatusBanner";
 import SyncTab from "@/components/sync/SyncTab";
 import ConnectPrompt, { RailBadge } from "@/components/sync/ConnectPrompt";
 import { railBadge } from "@/components/sync/connectView";
@@ -27,6 +29,7 @@ import {
   FolderSync,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { makeTabTrail, setBackFallback } from "@/lib/backStack";
 
 // Tab definitions — each tab has an ID, label, and icon.
 // Search sits between New and Queue: cross-site discovery feeds the same
@@ -54,6 +57,26 @@ export default function App() {
 
   // Central hook that manages all download state and Electron IPC
   const dl = useDownloader();
+
+  // Re-scan a library that was already listed when what the scan can see
+  // changed: the saved library folder (Android's libraryDir; desktop's
+  // workingDir) or Android's all-files access (without it the scan saw only
+  // the app's own files: usePermissions / StorageAccessBanner.jsx). Here, not
+  // in LibraryTab, because tabs unmount on every switch and the change usually
+  // happens on the Settings tab. Nothing is scanned before the first listing:
+  // the Library tab does that when it opens.
+  const permissions = usePermissions();
+  // null until the host's first answer, so that answer is not taken for a change.
+  const storageGranted = permissions?.state ? !!permissions.state.storage?.granted : null;
+  const libraryWhere = `${dl.settings?.libraryDir || ""}\n${dl.settings?.workingDir || ""}`;
+  const libraryRescanSeen = useRef({ where: libraryWhere, granted: storageGranted });
+  useEffect(() => {
+    const prev = libraryRescanSeen.current;
+    libraryRescanSeen.current = { where: libraryWhere, granted: storageGranted };
+    const moved = prev.where !== libraryWhere;
+    const accessCameOn = prev.granted === false && storageGranted === true;
+    if ((moved || accessCameOn) && dl.libraryEntries) dl.loadLibrary();
+  }, [libraryWhere, storageGranted, dl.libraryEntries, dl.loadLibrary]);
 
   // Device Sync, mounted once here so its event subscription lives as long as
   // the window: the Sync tab and Settings → Sync both read this one instance
@@ -139,6 +162,33 @@ export default function App() {
     return [...BASE_TABS.slice(0, at), SYNC_TAB, ...BASE_TABS.slice(at)];
   }, [sync.enabled]);
 
+  // Android's Back, once no dialog or sub-page is open, walks back through
+  // the tabs visited, then to New, then leaves the app (lib/backStack.js: the
+  // fallback under every open surface; desktop Escape never reaches it).
+  // Every tab change is recorded except the ones Back itself makes.
+  const tabTrail = useRef(null);
+  if (!tabTrail.current) tabTrail.current = makeTabTrail(BASE_TABS[0].id);
+  const shownTab = useRef(activeTab);
+  const steppingBack = useRef(false);
+  const tabIsOpen = useRef(() => true);
+  tabIsOpen.current = (id) => id === "library" || tabs.some((t) => t.id === id);
+  useEffect(() => {
+    if (shownTab.current === activeTab) return;
+    if (!steppingBack.current) tabTrail.current.visit(shownTab.current);
+    steppingBack.current = false;
+    shownTab.current = activeTab;
+  }, [activeTab]);
+  useEffect(() => {
+    setBackFallback(() => {
+      const to = tabTrail.current.back(shownTab.current, (id) => tabIsOpen.current(id));
+      if (!to) return false;
+      steppingBack.current = true;
+      setActiveTab(to);
+      return true;
+    });
+    return () => setBackFallback(null);
+  }, []);
+
   // Turning sync off while its tab is open would leave the view on a tab the
   // rail no longer shows; land on Settings, where the switch that did it is.
   useEffect(() => {
@@ -188,6 +238,7 @@ export default function App() {
         <button
           onClick={() => setActiveTab("library")}
           title="Library"
+          aria-current={activeTab === "library" ? "page" : undefined}
           className={cn(
             "flex items-center justify-center w-10 h-10 mb-4 rounded-lg transition-all duration-150",
             activeTab === "library"
@@ -218,6 +269,7 @@ export default function App() {
                 setActiveTab(tab.id);
               }}
               title={tab.label}
+              aria-current={isActive ? "page" : undefined}
               className={cn(
                 "relative flex flex-col items-center justify-center w-12 h-12 rounded-lg",
                 "transition-all duration-150",
@@ -274,6 +326,9 @@ export default function App() {
           </h1>
         </div>
 
+        {/* The download engine is slow to start, restarting or down (all tabs). */}
+        <CoreStatusBanner />
+
         {/* Tab content area */}
         <div className="flex-1 min-h-0 overflow-hidden">
           {activeTab === "library" && (
@@ -283,7 +338,7 @@ export default function App() {
               onStartDownload={dl.queueDownload}
               onSwitchTab={setActiveTab}
               settings={dl.settings}
-              onSaveSettings={dl.saveSettings}
+              onSaveSettings={dl.saveSettingsNow}
               libraryEntries={dl.libraryEntries}
               libraryLoading={dl.libraryLoading}
               loadLibrary={dl.loadLibrary}
@@ -309,7 +364,7 @@ export default function App() {
               cancelSearch={dl.cancelSearch}
               clearSearchLogs={dl.clearSearchLogs}
               settings={dl.settings}
-              onSaveSettings={dl.saveSettings}
+              onSaveSettings={dl.saveSettingsNow}
               resumable={dl.resumable}
               onResumeDownload={async (item) => {
                 // Resume now routes through the serial queue; jump to the Queue
@@ -353,6 +408,9 @@ export default function App() {
               onCancel={dl.cancelDownload}
               onRemoveFromQueue={dl.removeFromQueue}
               onStartQueuedNow={dl.startQueuedNow}
+              paused={dl.queuePaused}
+              pausedReason={dl.queuePausedReason}
+              onSetPaused={dl.setQueuePaused}
               onClearCompleted={dl.clearCompleted}
             />
           )}
@@ -361,7 +419,7 @@ export default function App() {
               logs={dl.logs}
               onClearLogs={dl.clearLogs}
               settings={dl.settings}
-              onSaveSettings={dl.saveSettings}
+              onSaveSettings={dl.saveSettingsNow}
             />
           )}
           {activeTab === "sync" && sync.enabled && (
@@ -392,7 +450,9 @@ export default function App() {
           {activeTab === "settings" && (
             <SettingsTab
               settings={dl.settings}
+              settingsLoaded={dl.settingsLoaded}
               onSave={dl.saveSettings}
+              onSaveNow={dl.saveSettingsNow}
               searchSiteHealth={dl.searchSiteHealth}
               initialCategory={settingsCategory}
               sync={sync}
@@ -406,6 +466,7 @@ export default function App() {
         {/* Resume bar — pinned at the bottom, visible when unfinished downloads exist */}
         <ResumeBar
           resumable={dl.resumable}
+          settings={dl.settings}
           onResume={async (item) => {
             // Serial-queue the resume (bug fix) and surface it: jump to the Queue
             // tab on accept. Skip on a dedupe no-op / missing-API result.

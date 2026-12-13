@@ -77,6 +77,19 @@ jobs:
           # downloaded target wheels.
           cache: gradle
 
+      # The APK bundles the desktop's React renderer: app/build.gradle.kts's
+      # buildWebUi<Variant> task runs UI-source's own Vite, so Node and
+      # UI-source's node_modules must exist before Gradle (grep BuildWebUiTask).
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: UI-source/package-lock.json
+
+      - name: Install UI-source npm dependencies
+        working-directory: UI-source
+        run: npm ci
+
       - uses: actions/setup-python@v6
         id: buildpython
         with:

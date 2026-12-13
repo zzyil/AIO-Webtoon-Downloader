@@ -1,9 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  KEEP IN SYNC with LightTokens.background in ui/theme/Color.kt (`0 0% 98%`).
-  This is the pre-composition window background; a mismatch shows up as a flash
-  of the wrong shade on every cold start.
+  The colours native windows need, taken from the page's light tokens
+  (UI-source/src/styles/globals.css, `:root`; the HSL is each token's value
+  there). values-night/ holds the dark ones. The window background is what shows
+  before the page paints, so a mismatch flashes the wrong shade on a cold start.
+  The rest are browser/ChallengeActivity.kt's.
 -->
 <resources>
-    <color name="aio_window_background">#FAFAFA</color>
+    <color name="aio_window_background">#FAFAFA</color> <!-- background 0 0% 98% -->
+    <color name="aio_foreground">#1C1F26</color> <!-- foreground 220 15% 13% -->
+    <color name="aio_muted_foreground">#6C727F</color> <!-- muted-foreground 220 8% 46% -->
+    <color name="aio_border">#DDDFE3</color> <!-- border 220 10% 88% -->
+    <color name="aio_primary">#2060DF</color> <!-- primary 220 75% 50% -->
+    <color name="aio_primary_foreground">#FFFFFF</color> <!-- primary-foreground 0 0% 100% -->
+    <color name="aio_info">#1AA1E6</color> <!-- info 200 80% 50% -->
+    <color name="aio_warning">#F59F0A</color> <!-- warning 38 92% 50% -->
+    <color name="aio_success">#29A356</color> <!-- success 142 60% 40% -->
 </resources>

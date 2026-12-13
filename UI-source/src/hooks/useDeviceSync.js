@@ -55,7 +55,7 @@
 // not a list rebuilt from a render. useConfigOps.js only counts pending ops
 // for its surface's buttons.
 //
-// Read by: App.jsx (grep useDeviceSync). Depends on: preload.js sync* wrappers and
+// Read by: App.jsx (grep useDeviceSync). Depends on: electronAPI's sync* members and
 // onSyncEvent. The event kinds below duplicate sync/contract.js EVENT_KINDS;
 // tools/_test_device_sync_contract.js keeps them equal, and
 // tools/_test_device_sync_hook.js runs this file. grep: deviceSync
@@ -93,7 +93,7 @@ const INITIAL = Object.freeze({
   selection: {}, // targetId → selectionQueue state (renderer-only)
 });
 
-// Action name → preload wrapper. get-state is refresh(); events come from
+// Action name → electronAPI member. get-state is refresh(); events come from
 // onSyncEvent. Every wrapper resolves {ok:true,…} or {ok:false, code, message}.
 const ACTIONS = {
   configOp: "syncConfigOp",

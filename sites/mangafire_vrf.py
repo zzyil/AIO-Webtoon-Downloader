@@ -136,8 +136,9 @@ _CF_LAST_PROMPT_AT = 0.0
 # How many times to try the channel launch before downgrading the identity.
 #
 # WHY THIS IS NOT 1: Chromium locks its user-data-dir, and this profile is shared
-# by every process the app runs (the Electron app spawns searcher.js and
-# downloader.js separately, both carrying PLAYWRIGHT_BROWSERS_PATH). When another
+# by every process the app runs (the Electron app spawns searches and downloads
+# separately, core/engine-host.js and core/runs-host.js, both carrying
+# PLAYWRIGHT_BROWSERS_PATH). When another
 # process holds it, Chrome starts and immediately self-exits — Playwright surfaces
 # that as TargetClosedError with `exitCode=21`, which looks nothing like "this
 # build doesn't know the channel" but hit the same except branch. The first cut
@@ -166,8 +167,8 @@ _CHANNEL_RETRY_DELAY_S = 0.75
 # library update checks failed while ordinary downloads kept working.
 #
 # SIZED AGAINST THE CALLER'S DEADLINE, not against how long a peer might take.
-# The desktop update sweep kills a check at 60s (UI-source/electron/main.js, grep
-# "Timed out after 60 seconds"), and the wait is only the FIRST thing that budget
+# The app kills an update check at 60s (aio_core/library/update_check.py, grep
+# LIST_TIMEOUT_MS), and the wait is only the FIRST thing that budget
 # pays for — browser boot, any Cloudflare clear, the bootstrap and the actual API
 # reads all come after it. So this deliberately leaves the majority of the 60s to
 # the work: waiting the whole budget and then being killed mid-bootstrap is
@@ -176,7 +177,8 @@ _CHANNEL_RETRY_DELAY_S = 0.75
 # 25s still covers what waiting can actually fix — a peer running its own check,
 # which takes seconds. It cannot rescue a check that collides with a long
 # DOWNLOAD holding the profile for minutes, and no value could. The sweep also
-# caps browser-backed sites at one in-flight check (grep _SERIAL_BROWSER_SITES),
+# caps browser-backed sites at one in-flight check (aio_core/engine.py, grep
+# SERIAL_PROFILE_SITES),
 # so in the normal case this wait is never exercised at all.
 _PROFILE_WAIT_ENV = "AIO_MANGAFIRE_PROFILE_WAIT_S"
 _PROFILE_WAIT_DEFAULT_S = 25.0

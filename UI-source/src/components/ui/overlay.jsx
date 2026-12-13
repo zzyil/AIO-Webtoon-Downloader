@@ -7,8 +7,9 @@
 // sources) and an anchored Popover (the Re-check / target settings menus).
 //
 // Contract shared by all three:
-//   * Escape closes (onClose), unless a field inside already handled it
-//     (preventDefault, e.g. cancelling an inline rename). Dialog and Sheet
+//   * Escape (and Android's Back) closes (onClose), unless a field inside
+//     already handled it (preventDefault, e.g. cancelling an inline rename);
+//     the order across ALL open surfaces is lib/backStack.js's. Dialog and Sheet
 //     also close on a scrim click, keep Tab inside the panel (focus trap),
 //     and return focus to whatever held it when they opened.
 //   * `contained` swaps `fixed` for `absolute`, so the DEV gallery
@@ -26,11 +27,12 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useBackHandler } from "@/hooks/useBackHandler";
 
-// Escape closes the topmost open overlay only: each open overlay pushes itself
-// here and the key handler acts only when it is last. Tab is different: the
-// topmost TRAPPING overlay owns it, so a Popover (trap:false) open inside a
-// Sheet doesn't let Tab leave the Sheet.
+// Tab ownership: the topmost TRAPPING overlay owns Tab, so a Popover
+// (trap:false) open inside a Sheet doesn't let Tab leave the Sheet. Escape is
+// not decided here: useBackHandler puts every overlay on the app-wide back
+// stack (lib/backStack.js), with the hand-rolled panels.
 const STACK = [];
 
 const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
@@ -84,8 +86,7 @@ const scrimDown = (onClose) => (e) => {
 };
 
 function useOverlayLifecycle(open, onClose, panelRef, { restoreFocus = true, trap = true } = {}) {
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
+  useBackHandler(open, onClose);
   useEffect(() => {
     if (!open) return undefined;
     const token = { trap };
@@ -96,17 +97,11 @@ function useOverlayLifecycle(open, onClose, panelRef, { restoreFocus = true, tra
     const panel = panelRef.current;
     if (panel && !panel.contains(document.activeElement)) panel.focus({ preventScroll: true });
     const onKey = (e) => {
-      if (e.key === "Tab") {
-        // A field that handles Tab itself (accepting a suggestion) wins.
-        if (!trap || e.defaultPrevented) return;
-        const owner = [...STACK].reverse().find((t) => t.trap);
-        if (owner === token) trapTab(e, panelRef.current);
-        return;
-      }
-      if (STACK[STACK.length - 1] !== token) return;
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      e.stopPropagation();
-      closeRef.current?.();
+      if (e.key !== "Tab") return;
+      // A field that handles Tab itself (accepting a suggestion) wins.
+      if (!trap || e.defaultPrevented) return;
+      const owner = [...STACK].reverse().find((t) => t.trap);
+      if (owner === token) trapTab(e, panelRef.current);
     };
     window.addEventListener("keydown", onKey);
     return () => {
@@ -268,7 +263,7 @@ function CloseButton({ onClick }) {
       type="button"
       onClick={onClick}
       aria-label="Close"
-      className="-mr-1 -mt-0.5 rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="-mr-1 -mt-0.5 rounded-md p-1 coarse:p-3 text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <X className="h-4 w-4" />
     </button>

@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useMemo } from "react";
 import { Button, Input, Switch, Label } from "@/components/ui/primitives";
 import { Trash2, Copy, ArrowDownToLine, Search, Check, Pause, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { copyText } from "@/lib/clipboard";
 
 // Color classes for each log level
 const LEVEL_COLORS = {
@@ -22,6 +23,7 @@ export default function LogPanel({ logs: rawLogs, onClearLogs, settings, onSaveS
   const containerRef = useRef(null);
   // Track the previous log count so we only auto-scroll when new lines arrive
   const prevLogCountRef = useRef(0);
+  const prevNewestRef = useRef(null);
   // Debounce timer for handleScroll. Without this, every scroll event
   // (60+/sec during a smooth animation or rapid wheel) re-evaluates the
   // near-bottom heuristic, racing with batched log arrivals to flip
@@ -39,7 +41,8 @@ export default function LogPanel({ logs: rawLogs, onClearLogs, settings, onSaveS
 
   // Filter logs by:
   //   1. Verbose toggle — when off, drop entries classified as "verbose" by
-  //      downloader.js:classifyLogLevel (indented detail / dimmed lines).
+  //      classifyLogLevel (indented detail / dimmed lines): electron/log-filter.js
+  //      on desktop, its twin aio_core/logfilter.py on Android.
   //      The toggle still controls --verbose for future spawns; OFF means
   //      "stop emitting verbose AND hide the dimmed lines that piled up
   //      from earlier runs."
@@ -67,21 +70,28 @@ export default function LogPanel({ logs: rawLogs, onClearLogs, settings, onSaveS
   //     scrollHeight grew but the animation is still aiming at the OLD bottom).
   //   - imperative set is instant, doesn't generate phantom scroll events,
   //     and lands precisely at the current bottom.
-  //   Mirrors SearchTab.jsx:170-174's working pattern for its log feed.
+  //   Same pattern as SearchTab.jsx's log feed (grep logFeedRef).
   //
   // requestAnimationFrame defers the scrollTop write until AFTER React has
   // committed and the browser has laid out the new lines. Without this,
   // containerRef.scrollHeight reflects the pre-render value and we'd land
   // mid-content when a batch of 50+ lines arrives in one flush.
+  // "New lines arrived" = the count grew OR the newest line is a different
+  // one: at LOG_CAP (lib/downloadsView.js) every flush drops as many old lines
+  // as it adds, so the count alone stops moving (reached right after a reload,
+  // which restores the core's 5000-line tail).
+  const newest = filteredLogs[filteredLogs.length - 1];
   useEffect(() => {
-    if (filteredLogs.length > prevLogCountRef.current && autoScroll && containerRef.current) {
+    const grew = filteredLogs.length > prevLogCountRef.current || newest !== prevNewestRef.current;
+    if (grew && autoScroll && containerRef.current) {
       const el = containerRef.current;
       requestAnimationFrame(() => {
         el.scrollTop = el.scrollHeight;
       });
     }
     prevLogCountRef.current = filteredLogs.length;
-  }, [filteredLogs.length, autoScroll]);
+    prevNewestRef.current = newest;
+  }, [filteredLogs.length, newest, autoScroll]);
 
   // Re-anchor prevLogCountRef whenever the visible-count basis changes
   // (filter typed, verbose toggled). filteredLogs can SHRINK on these
@@ -130,10 +140,19 @@ export default function LogPanel({ logs: rawLogs, onClearLogs, settings, onSaveS
     if (scrollDebounceRef.current) clearTimeout(scrollDebounceRef.current);
   }, []);
 
-  const handleCopy = () => {
+  // "ok" | "failed" for a moment after Copy: the button is the only feedback
+  // (nothing else on screen changes when text lands on the clipboard).
+  const [copied, setCopied] = useState(null);
+  const copiedTimer = useRef(null);
+  useEffect(() => () => clearTimeout(copiedTimer.current), []);
+  const handleCopy = async () => {
     const text = filteredLogs.map((e) => `[${e.timestamp}] ${e.line}`).join("\n");
-    navigator.clipboard?.writeText(text);
+    const ok = await copyText(text);
+    setCopied(ok ? "ok" : "failed");
+    clearTimeout(copiedTimer.current);
+    copiedTimer.current = setTimeout(() => setCopied(null), 1500);
   };
+  const copyLabel = copied === "ok" ? "Copied" : copied === "failed" ? "Copy failed" : "Copy all logs";
 
   return (
     <div className="flex flex-col h-full">
@@ -172,10 +191,16 @@ export default function LogPanel({ logs: rawLogs, onClearLogs, settings, onSaveS
 
         {/* Action buttons */}
         <div className="flex gap-1">
-          <Button variant="ghost" size="sm" onClick={handleCopy} title="Copy all logs">
-            <Copy className="w-3.5 h-3.5" />
+          <Button variant="ghost" size="sm" onClick={handleCopy} title={copyLabel} aria-label={copyLabel}>
+            {copied === "ok" ? (
+              <Check className="w-3.5 h-3.5 text-success" />
+            ) : copied === "failed" ? (
+              <X className="w-3.5 h-3.5 text-destructive" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
           </Button>
-          <Button variant="ghost" size="sm" onClick={onClearLogs} title="Clear logs">
+          <Button variant="ghost" size="sm" onClick={onClearLogs} title="Clear logs" aria-label="Clear logs">
             <Trash2 className="w-3.5 h-3.5" />
           </Button>
           <Button
@@ -192,6 +217,7 @@ export default function LogPanel({ logs: rawLogs, onClearLogs, settings, onSaveS
               if (el) requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; });
             }}
             title="Scroll to bottom"
+            aria-label="Scroll to bottom"
           >
             <ArrowDownToLine className="w-3.5 h-3.5" />
           </Button>
@@ -214,7 +240,7 @@ export default function LogPanel({ logs: rawLogs, onClearLogs, settings, onSaveS
           <div>
             {filteredLogs.map((entry, i) => {
               // Divider entries punctuate the log between download runs.
-              // Injected by useDownloader.onDownloadComplete with level
+              // The core adds one when a run ends (aio_core/run_log.py): level
               // "divider" + status / title / duration. Render as a centered
               // gradient hr — visually punctuates without competing with the
               // log content. Status chooses icon + color from the existing

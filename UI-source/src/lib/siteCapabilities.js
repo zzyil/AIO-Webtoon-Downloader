@@ -2,8 +2,8 @@
 // Which site handler a URL belongs to, and whether it offers native volumes.
 //
 // Source of truth: `aio-dl.py --site-capabilities` (sites.handler_capabilities),
-// fetched once per app session through the "site-capabilities" IPC
-// (electron/main.js caches it). Matching is by host against each handler's
+// fetched once per app session through electronAPI.siteCapabilities (the app
+// core runs it once per core session and caches it: aio_core/ops.py). Matching is by host against each handler's
 // `domains`, done here, rather than by asking Python about the URL: a MangaFire
 // probe would launch its signer browser on every keystroke.
 //
@@ -21,7 +21,7 @@ export function loadSiteCapabilities() {
     if (!api?.siteCapabilities) return Promise.resolve([]);
     _cache = api.siteCapabilities().then((r) => {
       if (!r?.ok || !Array.isArray(r.sites)) {
-        _cache = null; // main didn't cache a failure either; retry next time
+        _cache = null; // the core didn't cache a failure either; retry next time
         return [];
       }
       return r.sites;

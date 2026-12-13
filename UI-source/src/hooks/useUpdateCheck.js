@@ -12,10 +12,12 @@
 // once, for the app's lifetime) is what fixes that — same reason
 // libraryEntries and the thumbnail stream were lifted there.
 //
-// STATE OWNERSHIP: main.js is the record (grep _updateCheckRun), this hook is
-// the live mirror. Rows arrive fully-derived on `event.row` — there is no
-// second copy of the "is this found / uptodate / error" reducer here, which
-// is what lets a get-update-check-state snapshot and a live event agree.
+// STATE OWNERSHIP: the app core is the record (aio_core/updates.py
+// SweepRecord), this hook is the live mirror. Rows arrive fully derived on
+// `event.row` — there is no second copy of the "is this found / uptodate /
+// error" reducer here, nor of the row patches a cross-out or a queue/dismiss
+// makes (the core applies those and sends the row as an "updated" event), which
+// is what lets a getUpdateCheckState snapshot and a live event agree.
 //
 // STARTUP ORDERING: the snapshot IPC and the event stream race, so events
 // that arrive before the snapshot resolves are BUFFERED and drained after it
@@ -23,24 +25,21 @@
 // ordering where both sources compose without any merge rules — which is why
 // adoptSnapshot can be a plain overwrite.
 //
-// KNOWN LIMIT: rows the user queues or dismisses are resolved here only —
-// main's record still calls them "found". A window reload mid-sweep would
-// therefore resurrect a dismissed row. Packaged builds expose no reload, and
-// paying an IPC round-trip per dismiss to close a devtools-only hole isn't
-// worth it; revisit if a reload path ever ships.
+// QUEUE / DISMISS vs CROSS-OUT: resolveRows (queue / dismiss) is recorded in
+// the core's sweep record only — it survives a reload and a core restart but
+// not the next sweep, because "I've seen this" is not the same claim as "never
+// offer me this". setRowIgnored writes .aio_series.json, so a crossed-out
+// chapter stays crossed out in every future sweep.
 //
-// setRowIgnored is the exception and does NOT share that limit: crossing a
-// chapter out writes .aio_series.json, so it survives a reload, the app
-// closing, and every future sweep — that persistence is the feature, not an
-// implementation detail. It is also the only action here that talks to disk;
-// resolveRows (queue / dismiss) stays session-local on purpose, because
-// "I've seen this" is not the same claim as "never offer me this".
+// A CORE RESTART: the core restores its record and sends it as a "snapshot"
+// event (a sweep that was running shows as interrupted), adopted like the
+// startup snapshot.
 //
 // Cross-file:
-//   - electron/main.js  — check-all-updates / get-update-check-state /
-//                         cancel-check-all-updates handlers + the record
-//   - electron/preload.js — event shapes are documented on
-//                         onUpdateCheckProgress
+//   - aio_core/updates.py — the sweep, its record, the row patches
+//   - aio_core/contract.py — checkAllUpdates / getUpdateCheckState /
+//                         cancelCheckAllUpdates / resolveUpdateRows, and the
+//                         event kinds on onUpdateCheckProgress
 //   - hooks/useDownloader.js — instantiates this and re-exports it as
 //                         `updateCheck`
 //   - components/LibraryTab.jsx — consumes it; owns only the panel's
@@ -54,12 +53,12 @@ const hasAPI = () => typeof window !== "undefined" && !!window.electronAPI;
 
 // Frozen because it is handed straight to setScanStats as a value (not a
 // copy) on every reset — a mutation would corrupt the reset itself.
-const IDLE_STATS = Object.freeze({ completed: 0, total: 0, durationMs: 0, aborted: false });
+const IDLE_STATS = Object.freeze({ completed: 0, total: 0, durationMs: 0, aborted: false, error: null });
 
 // What a row's "+N new" badge counts: new chapters plus new volumes (a
-// series that tracks volumes reports them as row.newVolumes; electron/
-// update-check-record.js). One definition so the sweep, the snapshot and a
-// local cross-out can't disagree.
+// series that tracks volumes reports them as row.newVolumes; aio_core/library/
+// update_check.py result_row). One definition so the sweep, the snapshot and a
+// cross-out can't disagree.
 function rowNewCount(row) {
   return row && row.state === "found"
     ? (row.newChapters?.length || 0) + (row.newVolumes?.length || 0)
@@ -67,8 +66,8 @@ function rowNewCount(row) {
 }
 
 export function useUpdateCheck({ setLibraryEntries }) {
-  // Map<folderPath, row>. Rows are stored verbatim as main built them; see
-  // preload.js:onUpdateCheckProgress for the shape. Immutable-on-write (a
+  // Map<folderPath, row>. Rows are stored verbatim as the core built them; see
+  // aio_core/contract.py onUpdateCheckProgress for the shape. Immutable-on-write (a
   // fresh Map per event) because UpdatesCenter memoizes its grouping on the
   // Map identity — the previous ref+version-counter dance copied the whole
   // Map on every bump anyway, so this costs the same and reads honestly.
@@ -80,16 +79,11 @@ export function useUpdateCheck({ setLibraryEntries }) {
   const [newChapterCounts, setNewChapterCounts] = useState({});
 
   // runId of the sweep we're mirroring. 0 = none seen yet. A different id on
-  // an incoming event means main started a new sweep, so the previous run's
+  // an incoming event means the core started a new sweep, so the previous run's
   // rows are dropped wholesale.
   const runIdRef = useRef(0);
   const scanStateRef = useRef(scanState);
   scanStateRef.current = scanState;
-  // Latest committed rows, so setRowIgnored can read the row it is patching
-  // without taking `rows` as a dependency (which would re-create the callback
-  // on every progress event and re-render every chapter chip in the panel).
-  const rowsRef = useRef(rows);
-  rowsRef.current = rows;
   // Keeps applyEvent's identity stable while still reaching the current
   // library setter (the splice below writes fresh site metadata into it).
   const setLibraryEntriesRef = useRef(setLibraryEntries);
@@ -118,11 +112,44 @@ export function useUpdateCheck({ setLibraryEntries }) {
       total: snap.total || 0,
       durationMs: snap.durationMs || 0,
       aborted: !!snap.aborted,
+      error: snap.error || null,
+    });
+  }, []);
+
+  // The badge for one row: set when it offers something new, dropped when not.
+  // The DELETE branch matters as much as the set: badges survive tab switches,
+  // so a series that was "+3 new" and is up to date now has to lose its badge.
+  const applyBadge = useCallback((row) => {
+    setNewChapterCounts((prev) => {
+      const n = rowNewCount(row);
+      if (n > 0) {
+        return prev[row.folderPath] === n ? prev : { ...prev, [row.folderPath]: n };
+      }
+      if (!(row.folderPath in prev)) return prev;
+      const next = { ...prev };
+      delete next[row.folderPath];
+      return next;
     });
   }, []);
 
   const applyEvent = useCallback((event) => {
     if (!event || typeof event !== "object") return;
+
+    // A restored record (the core restarted): the same plain overwrite as the
+    // startup snapshot.
+    if (event.kind === "snapshot") {
+      if (event.snapshot) adoptSnapshot(event.snapshot);
+      return;
+    }
+    // A row the core patched (cross-out, queue/dismiss). Only for the run on
+    // screen: it must never start a new run the way an unknown runId does below.
+    if (event.kind === "updated") {
+      const row = event.row;
+      if (event.runId !== runIdRef.current || !row || !row.folderPath) return;
+      setRows((prev) => new Map(prev).set(row.folderPath, row));
+      applyBadge(row);
+      return;
+    }
 
     // A runId we haven't seen = a sweep started (by us, or by a Rescan that
     // preempted the previous one). Drop the old run's rows so a 30-series
@@ -143,6 +170,7 @@ export function useUpdateCheck({ setLibraryEntries }) {
         total: event.total || 0,
         durationMs: event.durationMs || 0,
         aborted: !!event.aborted,
+        error: event.error || null, // the library could not be read: nothing was checked
       });
       return;
     }
@@ -161,20 +189,7 @@ export function useUpdateCheck({ setLibraryEntries }) {
 
     if (event.kind !== "completed") return;
 
-    // Badge bookkeeping. The DELETE branch matters as much as the set: now
-    // that badges survive tab switches, a series that was "+3 new" and is
-    // up to date on the next sweep has to lose its badge, or the fix that
-    // made state persistent would just make staleness persistent.
-    setNewChapterCounts((prev) => {
-      const n = rowNewCount(row);
-      if (n > 0) {
-        return prev[row.folderPath] === n ? prev : { ...prev, [row.folderPath]: n };
-      }
-      if (!(row.folderPath in prev)) return prev;
-      const next = { ...prev };
-      delete next[row.folderPath];
-      return next;
-    });
+    applyBadge(row);
 
     // Splice fresh site metadata (status / authors / cover / genres) into
     // the library entries so the grid card + detail view reflect the live
@@ -194,7 +209,7 @@ export function useUpdateCheck({ setLibraryEntries }) {
         });
       });
     }
-  }, []);
+  }, [adoptSnapshot, applyBadge]);
 
   // ── Subscribe + hydrate (once, for the app's lifetime) ──
   useEffect(() => {
@@ -221,23 +236,36 @@ export function useUpdateCheck({ setLibraryEntries }) {
     };
 
     // Adopt a sweep this renderer never saw start. Null result = no sweep
-    // has run this session, which is also the answer on an older main.js
-    // without the handler (the optional-call below resolves undefined).
-    const snapshot = window.electronAPI.getUpdateCheckState?.();
-    if (snapshot && typeof snapshot.then === "function") {
-      snapshot
+    // has run in this app session. Each hydrate has a generation: only the
+    // newest adopts its snapshot and ends the buffering (two overlapping
+    // resyncs must not let events in before an older snapshot lands).
+    let hydrateGen = 0;
+    const hydrate = () => {
+      const gen = ++hydrateGen;
+      hydrated = false;
+      Promise.resolve(window.electronAPI.getUpdateCheckState?.())
         .then((snap) => {
-          if (!disposed && snap) adoptSnapshot(snap);
+          if (!disposed && snap && gen === hydrateGen) adoptSnapshot(snap);
         })
         .catch((err) => console.error("Update-check state hydration failed:", err))
-        .finally(drain);
-    } else {
-      drain();
-    }
+        .finally(() => {
+          if (gen === hydrateGen) drain();
+        });
+    };
+    hydrate();
+
+    // Android only: sweep events were dropped while the app was in the
+    // background (aio_core/transport_inproc.py Outbox); the record holds every row.
+    // Buffered like the mount (snapshot, then the events that came meanwhile):
+    // an event applied before an older snapshot's reply would be rolled back.
+    const unsubResync = window.electronAPI.onResync?.(() => {
+      hydrate();
+    });
 
     return () => {
       disposed = true;
       if (unsub) unsub();
+      unsubResync?.();
     };
   }, [applyEvent, adoptSnapshot]);
 
@@ -252,14 +280,15 @@ export function useUpdateCheck({ setLibraryEntries }) {
       return { status: "already-running" };
     }
     // Optimistic reset so the panel switches to "preparing scan…" on the
-    // click rather than after the library re-scan main does first.
+    // click rather than after the library scan the core does first.
     runIdRef.current = 0;
     setRows(new Map());
     setScanState("running");
     setScanStats(IDLE_STATS);
     try {
+      // Answers at once ({status:"started", runId}); rows follow as events.
       const result = await window.electronAPI.checkAllUpdates({ force });
-      // Main refused because a sweep is already live (our local guard can
+      // The core refused because a sweep is already live (our local guard can
       // miss it: another window, or a run started before this renderer).
       // Its snapshot is the truth — adopt it instead of showing an empty
       // "preparing scan…" forever.
@@ -285,22 +314,14 @@ export function useUpdateCheck({ setLibraryEntries }) {
 
   // ── Mark rows the user has actioned (queued or dismissed) ──
   // The row drops to "uptodate" rather than vanishing, so the Updates Found
-  // section shrinks while the series still shows the action took effect.
+  // section shrinks while the series still shows the action took effect. The
+  // core records it (so a reload keeps it) and sends the rows back as
+  // "updated" events; nothing is patched here.
   const resolveRows = useCallback((folderPaths) => {
     const paths = Array.isArray(folderPaths) ? folderPaths : [folderPaths];
     if (paths.length === 0) return;
-    setRows((prev) => {
-      let changed = false;
-      const next = new Map(prev);
-      for (const p of paths) {
-        const row = next.get(p);
-        if (!row || row.state !== "found") continue;
-        // Queue / dismiss covers both kinds the row offered.
-        next.set(p, { ...row, state: "uptodate", newChapters: undefined, newVolumes: undefined });
-        changed = true;
-      }
-      return changed ? next : prev;
-    });
+    // Badges are this hook's own state and cover series the record may not hold
+    // (a single check's result sets one too): cleared here, at once, for every path.
     setNewChapterCounts((prev) => {
       let changed = false;
       const next = { ...prev };
@@ -312,33 +333,27 @@ export function useUpdateCheck({ setLibraryEntries }) {
       }
       return changed ? next : prev;
     });
+    if (!hasAPI() || !window.electronAPI.resolveUpdateRows) return;
+    window.electronAPI.resolveUpdateRows(paths).catch((err) => {
+      console.error("Resolve update rows failed:", err);
+    });
   }, []);
 
   // ── Cross out / restore individual chapters ──
-  // Persists to .aio_series.json:chapters_ignored through main (which does the
-  // read-modify-write, so two fast clicks can't clobber each other), then moves
-  // the chapters between the row's two lists and re-derives its state.
+  // Persists to .aio_series.json:chapters_ignored through the core (which does
+  // the read-modify-write as a delta, so two fast clicks can't clobber each
+  // other); the core then moves the chapters on the sweep's row and sends it
+  // as an "updated" event — never optimistic, so a row never shows a chapter
+  // struck through that the file deciding the NEXT check does not hold.
   //
-  // AWAIT FIRST, PATCH SECOND — deliberately not optimistic. The write is a
-  // local JSON file, so the delay is imperceptible, and the alternative is a
-  // row that renders a chapter struck through while the file that decides what
-  // the NEXT check reports says otherwise.
-  //
-  // The row is rebuilt with the same conditional-spread shape
-  // electron/update-check-record.js:resultRow uses (empty list ⇒ key absent),
-  // so a locally-patched row and one that arrives from a later sweep are
-  // indistinguishable.
-  //
-  // `kind` "volume" crosses out VOLUMES: it writes volumes.ignored and moves
-  // labels between the row's newVolumes / ignoredVolumes instead. The chapter
-  // lists are never touched by a volume call, and vice versa.
+  // `kind` "volume" crosses out VOLUMES: it writes volumes.ignored and the row's
+  // newVolumes / ignoredVolumes move instead. The chapter lists are never
+  // touched by a volume call, and vice versa.
   const setRowIgnored = useCallback(async (folderPath, chapters, ignored, kind = "chapter") => {
     if (!hasAPI() || !window.electronAPI.setChaptersIgnored) return { ok: false };
     const list = (Array.isArray(chapters) ? chapters : [chapters]).map(String);
     if (list.length === 0) return { ok: true };
     const isVolume = kind === "volume";
-    const newKey = isVolume ? "newVolumes" : "newChapters";
-    const ignoredKey = isVolume ? "ignoredVolumes" : "ignoredChapters";
 
     let res;
     try {
@@ -349,65 +364,17 @@ export function useUpdateCheck({ setLibraryEntries }) {
     }
     if (!res?.ok) return res || { ok: false };
 
-    // Derived ONCE, off the ref, and then handed to both setState calls. The
-    // badge count has to agree with the row exactly, and re-deriving it inside
-    // a second updater would read the rows Map at an unspecified point in the
-    // commit. A progress event landing on this same series in the gap would
-    // lose the patch, but it carries its own row and count and so corrects
-    // both in the same breath.
-    // ONLY these two states carry chapter lists. A queued / running / error row
-    // has none, so re-deriving its state from an empty list would rewrite a
-    // failed check as "uptodate" — the detail view can cross a chapter out for
-    // a series whose panel row is mid-check or errored, and that must not
-    // launder the error away. Those rows get their real state from the sweep.
-    const row = rowsRef.current.get(folderPath);
-    if (row && (row.state === "found" || row.state === "uptodate")) {
-      const moved = new Set(list);
-      const byNumber = (a, b) => parseFloat(a) - parseFloat(b);
-      const wasNew = row[newKey] || [];
-      const wasIgnored = row[ignoredKey] || [];
-      // Filter-the-source / concat-into-the-target, so clicking a chapter the
-      // row already has on the target side is a no-op rather than a duplicate.
-      const nextNew = ignored
-        ? wasNew.filter((c) => !moved.has(c))
-        : [...wasNew, ...wasIgnored.filter((c) => moved.has(c))].sort(byNumber);
-      const nextIgnored = ignored
-        ? [...wasIgnored, ...wasNew.filter((c) => moved.has(c))].sort(byNumber)
-        : wasIgnored.filter((c) => !moved.has(c));
-
-      const patched = { ...row };
-      delete patched[newKey];
-      delete patched[ignoredKey];
-      if (nextNew.length > 0) patched[newKey] = nextNew;
-      if (nextIgnored.length > 0) patched[ignoredKey] = nextIgnored;
-      // Found while EITHER kind still has something new.
-      const anyNew = (patched.newChapters?.length || 0) + (patched.newVolumes?.length || 0) > 0;
-      patched.state = anyNew ? "found" : "uptodate";
-      setRows((prev) => new Map(prev).set(folderPath, patched));
-
-      // The grid badge counts what is actually downloadable, so crossing out
-      // the last new chapter must clear it exactly as an up-to-date sweep does.
-      setNewChapterCounts((prev) => {
-        const n = rowNewCount(patched);
-        if (n > 0) return prev[folderPath] === n ? prev : { ...prev, [folderPath]: n };
-        if (!(folderPath in prev)) return prev;
-        const next = { ...prev };
-        delete next[folderPath];
-        return next;
-      });
-    }
-
     // Mirror onto the library entry so the detail view's own update-check
-    // agrees with the panel without a library rescan. main returned the full
-    // new list, so this is an assignment, not another merge — but only when it
-    // actually sent one: treating a missing field as "the list is now empty"
-    // would let an older main.js silently wipe the entry's cross-outs.
+    // agrees with the panel without a library rescan. The core returned the
+    // full new list, so this is an assignment, not another merge — but only
+    // when it actually sent one: treating a missing field as "the list is now
+    // empty" would wipe the entry's cross-outs.
     if (isVolume && setLibraryEntriesRef.current && Array.isArray(res.ignoredItems)) {
       setLibraryEntriesRef.current((entries) => {
         if (!Array.isArray(entries)) return entries;
         return entries.map((e) => {
           if (e.folderPath !== folderPath) return e;
-          // Same rule as main's write (series-ledger.js applyIgnored): an
+          // Same rule as the core's write (ledger_view.py apply_ignored): an
           // empty list never creates the block, which would mean "tracks
           // volumes".
           if (!e.seriesMeta?.volumes && res.ignoredItems.length === 0) return e;

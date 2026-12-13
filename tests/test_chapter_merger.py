@@ -323,9 +323,8 @@ def test_rule_5_synthesized_merged_dict_carries_metadata():
 #
 # These tests cover the Rule 2 / 3b / 6 refinement that uses a peer-source
 # consensus_set to drop source-only .1/.2/.3/.4 fragments without touching
-# real side stories. See ~/.claude/plans/ultrathink-mangafire-and-some-
-# flickering-sparkle.md for the design and sites/chapter_merger.py for
-# the implementation (_is_source_only_fragment, _classify_chapter_breakdown).
+# real side stories. See sites/chapter_merger.py for the implementation
+# (_is_source_only_fragment, _classify_chapter_breakdown).
 # ────────────────────────────────────────────────────────────────────────
 
 def test_is_fragment_shaped_decimal_dot_one_through_four():
@@ -827,7 +826,7 @@ def test_align_classifies_source_only_dot_one_as_fragment():
 # Pre-collapse helper used by align_chapter_lists when collapse_splits=True
 # so cross-source matches happen at the post-collapse group label rather
 # than at each part's raw chapter number. Each test checks the helper's
-# output shape mirrors what aio-dl.py:7003-7028 produces for the primary's
+# output shape mirrors what aio-dl.py (grep group_chapters_for_download) produces for the primary's
 # download list — same labels, same _merged_parts on Rule-5 clusters.
 # ────────────────────────────────────────────────────────────────────────
 
@@ -905,8 +904,8 @@ def test_collapse_helper_preserves_non_chap_fields():
 # The chapter_map's keys depend on collapse_splits when True. This is the
 # fix for the bug where mangafire's {29.1, 29.2, 29.3} cluster never
 # matched peers' integer 29 (or peers' identical Rule-5 cluster) at the
-# strict-wrapper's chap_float=29.0 lookup. See git log for context and
-# the diagnostic script _diag_ch29_alts.py.
+# strict-wrapper's chap_float=29.0 lookup. See _collapse_source_for_alignment
+# in sites/chapter_merger.py.
 # ────────────────────────────────────────────────────────────────────────
 
 

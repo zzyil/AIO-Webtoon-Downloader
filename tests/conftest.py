@@ -34,8 +34,8 @@ def _no_interactive_solve_leak():
     """Every test starts with the Cloudflare-solve permission off, as a fresh
     desktop process does. aio-dl.py main() grants it for the rest of its context
     with no undo (sites/crawlee_utils.allow_interactive_solving_for_this_run),
-    which is safe in the shipped hosts (one process per download; Android scopes
-    every main() call) but leaked across tests here: after any in-process
+    which is safe in the shipped hosts (every engine job is its own process, on
+    desktop and Android) but leaked across tests here: after any in-process
     main() test, tests/test_mangafire_vrf.py's background-op and permission
     tests read the grant and failed only in a full-suite run. reset() restores
     the value from before the test, whatever the test set after it."""

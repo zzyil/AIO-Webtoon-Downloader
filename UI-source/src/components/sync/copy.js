@@ -367,18 +367,6 @@ export const SUGGESTION_TIER_COPY = Object.freeze({
   name: "Same name",
   similar: "Similar name",
 });
-export const LIBRARY_STATUS_COPY = Object.freeze({
-  synced: "In sync",
-  pending: "Changes to copy",
-  absent: "Not on the target yet",
-  removed: "Removed on the target",
-});
-export const PREWARM_PAUSE_COPY = Object.freeze({
-  download: "paused while a download runs",
-  "check-all": "paused while checking for updates",
-  search: "paused while a search runs",
-  "sync-job": "paused while a sync job runs",
-});
 
 // ── device-listing-suspect, worded by its `cause` (prepare.js / planner.js
 // set it; one text for every cause misled when the root itself was missing).

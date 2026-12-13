@@ -1,8 +1,7 @@
 """Cross-site search orchestrator.
 
 Owns: fan-out across all search-capable handlers, title-match scoring,
-candidate dedupe, ranking. Phase 1a per the plan
-(C:\\Users\\legoc\\.claude\\plans\\snappy-forging-waffle.md).
+candidate dedupe, ranking.
 
 Reads:
   - sites.iter_search_capable_handlers() — handler registry filtered to those
@@ -214,8 +213,7 @@ except (TypeError, ValueError):
 # search flaked — no longer the alarming 'down' that auto-recommends disabling
 # a download-healthy site), unreachable+anything -> 'down/unreachable' (the one
 # true dead bucket). This DELIBERATELY reverses the feature's original "zero
-# new network round-trips" constraint (plan
-# ~/.claude/plans/certain-sites-that-we-refactored-elephant.md) — that
+# new network round-trips" constraint — that
 # constraint is precisely what made the labels mechanism-based-and-wrong.
 # BOUNDED so it can't re-inflate the wall time the 2026-07-12 perf rework won
 # back: fires ONLY when a site was already flagged (a healthy all-ok search
@@ -338,8 +336,8 @@ def _quality_basis(s: "SourceEntry") -> str:
         common with the main group; the rating is relative to that group.
       - "solo": the only source that served pages; nothing to compare with
         (img_quality_score None, the seed shows).
-      - "unmatched": served pages, none matched a peer's (webtoon strips until
-        P3, a different layout or edition); seed shows.
+      - "unmatched": served pages, none matched a peer's (a different layout or
+        edition); seed shows.
       - "unreachable": every non-timeout fetch failed, or no readable chapter;
         rated 0.0 and sinks.
       - "pending": timed out or cut by the deadline; seed shows, re-probed soon.
@@ -347,8 +345,8 @@ def _quality_basis(s: "SourceEntry") -> str:
         probe scope, SKIP_QUALITY_PROBE, skip_probe_sites, late fan-out).
 
     Cross-file: emitted as `quality_basis` in SeriesCandidate.to_json; read by
-    UI-source/src/components/SearchSourceCard.jsx, UI-source/electron/sync/
-    find-sources.js and Android SearchModels.kt, all through one rule: only
+    UI-source/src/components/SearchSourceCard.jsx (desktop and Android) and
+    UI-source/electron/sync/find-sources.js, both through one rule: only
     "matched" / "partial" show a number, every other value a reason label
     (UI-source/src/lib/qualityDisplay.js, grep measuredRating).
     """

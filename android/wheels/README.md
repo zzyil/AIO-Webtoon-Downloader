@@ -91,10 +91,10 @@ python -c "import zipfile; z=zipfile.ZipFile('android/wheels/rapidfuzz-3.14.5-py
 
 ## Pillow + chaquopy-libwebp — a WebP codec inside Pillow
 
-**Chaquopy's own Pillow has no WebP codec.** Confirmed by unpacking
-`app/build/python/pip/debug/{arm64-v8a,x86_64}/PIL/`: the five other extensions
-are there and `_webp.so` is not, in either ABI (`common/PIL/` carries only
-`_webp.pyi`, a type stub). 11.0.0 is the only Pillow that index publishes, so
+**Chaquopy's own Pillow has no WebP codec.** Its index wheel (build 0) carries
+the five other extensions and no `_webp.so`, in either ABI, only `_webp.pyi`, a
+type stub. (`app/build/python/pip/debug/<abi>/PIL/` shows what a build really
+used; with the wheels here `_webp.so` is there.) 11.0.0 is the only Pillow that index publishes, so
 there was no version to bump to. The cause is upstream's recipe — Chaquopy's
 `server/pypi/packages/pillow/meta.yaml` lists exactly two host requirements,
 `chaquopy-libjpeg` and `chaquopy-freetype`, and **there is no
@@ -106,7 +106,7 @@ against it.
 
 ### This is an optimization, not a rescue
 
-**Nothing is broken without these wheels.** `sites/image_codec.py` plus the
+**Nothing is broken without these wheels.** `image_codec.py` plus the
 Kotlin `ImageCodecBridge` already give Pillow a WebP opener and saver over
 `BitmapFactory` / `Bitmap.compress`, and that is verified working on device.
 What the rebuild buys:
@@ -182,10 +182,11 @@ the webp-less build. Each libwebp wheel must list four:
 libwebp's own dependency and is easy to drop by accident, at which point
 `import PIL._webp` fails on device with an unhelpful linker error.
 
-On device, the one-line answer is already logged. `Aio.kt` logs the snapshot
-`set_image_codec_bridge` returns, so `adb logcat -s AioCore:*` reports
-`pillow_webp_decode` / `pillow_webp_encode` true and `bridge_installed` empty
-when these wheels are working — the bridge correctly buying nothing.
+On device, the one-line answer is already logged. Every engine process reports
+the snapshot `set_image_codec_bridge` returns, in the "engine in slot N ready"
+line of `adb logcat -s AioEngine`. When these wheels are working,
+`pillow_webp_decode` / `pillow_webp_encode` are true and `bridge_installed` has
+no `WEBP` (it lists `AVIF` on Android 12+, which Pillow 11 cannot read).
 
 ### Regenerating them
 
@@ -282,9 +283,10 @@ the reason is that it is not one cross-compile but three stacked:
   and highway) or via the crate's `vendored` feature, which builds libjxl from
   source with CMake inside the Rust build, under the NDK toolchain.
 
-Against that, the payoff is narrow: `--modernize` is opt-in, it is **not wired
-into the Android UI at all**, and it is an archival re-encode of an existing
-library rather than anything a download needs. `build-wheel.py` does support
+Against that, the payoff is narrow: `--modernize` is opt-in and an archival
+re-encode, not anything a download needs. Its Settings switch does show on
+Android (the shared renderer has no gate for it), and the engine refuses the
+flag there because the encoder is missing. `build-wheel.py` does support
 `rust` as a build requirement (`rustup` on `PATH`), so this is not impossible —
 it is just badly priced. Revisit only if `--modernize` becomes a shipped
 Android feature.

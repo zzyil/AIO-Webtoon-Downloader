@@ -67,6 +67,11 @@ from typing import Any, Callable, Dict, List, Optional, Protocol, runtime_checka
 # None) must be able to pass a literal null through to the page.
 NOARG = object()
 
+# How long a person has to pass a check shown to them (crawlee_utils.get_cf_session).
+# Minutes, not seconds: in the background they come through a notification.
+# Twin: WebViewBridge.kt CHALLENGE_SOLVE_TIMEOUT_MS.
+CHALLENGE_SOLVE_TIMEOUT_S = 180.0
+
 
 class BrowserUnavailable(RuntimeError):
     """No usable browser backend. Carries the concrete reason (missing binary,
@@ -142,8 +147,8 @@ class BrowserBackend(Protocol):
 # Profiles exist because the consumers genuinely want separate browser state:
 # mangafire keeps a persistent profile so its Cloudflare cookies survive across
 # runs, while the CF solver wants a visible window and per-domain cookies. On
-# Android every profile collapses onto the single WebView, which is fine — the
-# WebView backend just ignores the name.
+# Android each profile name gets a WebView of its own (aio_android.py, grep
+# forProfile); only the cookies are shared between them.
 # ---------------------------------------------------------------------------
 
 _FACTORY: Optional[Callable[[str], BrowserBackend]] = None
@@ -155,9 +160,9 @@ def set_backend_factory(factory: Optional[Callable[[str], BrowserBackend]]) -> N
     """Install the process-wide backend factory, replacing any existing one and
     closing already-built instances.
 
-    Android calls this exactly once from aio_android.py before any handler
-    runs. Desktop never calls it — the default Patchright factory below is used
-    when this is None.
+    Android calls this once in each engine process, from aio_android.py before any
+    handler is imported. Desktop never calls it — the default Patchright factory
+    below is used when this is None.
     """
     global _FACTORY
     with _LOCK:
@@ -216,8 +221,7 @@ def available(profile: str = "default") -> bool:
 
 
 def reset() -> None:
-    """Close and forget every instance. For tests, and for the Android side
-    when the hosting Activity goes away and its WebView dies with it."""
+    """Close and forget every instance. For tests and the atexit hook below."""
     with _LOCK:
         _close_all_locked()
 

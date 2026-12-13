@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  DEBUG BUILDS ONLY (src/debug is merged into the debug variant, never release).
+  The device harness (plan sync-temp/plans/android-shared-ui.md §16.12, §17.10):
+  it runs a pushed Python script, a WebView load series or a collation pass
+  inside the real app process, driven by adb intent extras. Exported so adb can
+  start it. See ProbeActivity.kt's header.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name=".probe.ProbeActivity"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboardHidden"
+            android:exported="true" />
+    </application>
+</manifest>

@@ -17,31 +17,6 @@ except ImportError:
     def fetch_html_playwright(*args, **kwargs):
         raise ImportError("Playwright not available")
 
-# Zendriver-based CF cookie path (ported from upstream/main 2026-05-13).
-# Used by handlers that set use_zendriver=True in sites/__init__.py — these
-# sites' WAF challenges can't be solved by cloudscraper but Zendriver +
-# headless Chrome can. fetch_html_zendriver fetches the page; sync_cf_cookies
-# copies the live cf_clearance cookie into the scraper session so subsequent
-# plain requests (image fetches, chapter pages) inherit the solved challenge.
-# Graceful fallback when zendriver isn't installed — affected handlers will
-# still load but will fail on actual fetch attempts with a clear error.
-#
-# ZENDRIVER_AVAILABLE is deliberately NOT imported here. It was, and it was
-# never read, and a module-scope flag named that is an invitation to gate a
-# rescue on it — which is exactly the bug this family just had (see
-# _fetch_html_guarded). The live question is cf_solver_available(), imported
-# where it is used.
-try:
-    from .crawlee_utils import (
-        fetch_html_zendriver,
-        sync_cf_cookies,
-    )
-except ImportError:
-    def fetch_html_zendriver(*args, **kwargs):
-        raise ImportError("zendriver not available")
-    def sync_cf_cookies(*args, **kwargs):
-        pass
-
 class MangaThemesiaSiteHandler(BaseSiteHandler):
     """Base handler for MangaThemesia framework sites."""
     
@@ -54,7 +29,6 @@ class MangaThemesiaSiteHandler(BaseSiteHandler):
         url_normalizer: Optional[Callable[[str], str]] = None,
         chapter_filter: Optional[str] = None,
         use_playwright: bool = False,
-        use_zendriver: bool = False,
         chapter_selector: Optional[str] = None,
         verify_ssl: bool = True,
     ):
@@ -65,7 +39,6 @@ class MangaThemesiaSiteHandler(BaseSiteHandler):
         self._url_normalizer = url_normalizer
         self._chapter_filter = chapter_filter
         self.use_playwright = use_playwright
-        self.use_zendriver = use_zendriver
         self.chapter_selector = chapter_selector
         self.verify_ssl = verify_ssl
         self.chapter_ajax = None
@@ -88,9 +61,8 @@ class MangaThemesiaSiteHandler(BaseSiteHandler):
         """`make_request` + Cloudflare detect-and-divert. Use this instead of a
         bare make_request anywhere the result gets parsed for series data.
 
-        WHY IT EXISTS: 27 of the 28 registered MangaThemesia variants have no CF
-        handling at all — only kingofshojo sets use_zendriver, and use_playwright
-        (violetscans) navigates but does not solve. Everyone else did a bare
+        WHY IT EXISTS: the MangaThemesia variants have no CF handling of their own
+        (use_playwright, violetscans, navigates but does not solve). They did a bare
         `make_request` and parsed whatever came back, so a challenged site
         yielded a title of "Unknown" and zero chapters with nothing logged. That
         is the same defect as sites/madara.py:_fetch_html and this mirrors its
@@ -320,21 +292,7 @@ class MangaThemesiaSiteHandler(BaseSiteHandler):
 
     def fetch_comic_context(self, url: str, scraper, make_request) -> SiteComicContext:
         url = self._normalize_url(url)
-        if self.use_zendriver:
-            # Zendriver-based path: fetch via headless Chrome to solve CF
-            # challenges, then sync the captured cf_clearance cookie back
-            # into the scraper so subsequent plain HTTP calls (image fetches,
-            # chapter listing) inherit the solved challenge. wait_selector
-            # waits for the series title element to ensure the page actually
-            # rendered before we parse. Stashed raw HTML lets get_chapters
-            # reuse it without re-launching Chrome.
-            html = fetch_html_zendriver(
-                url,
-                wait_selector="h1.entry-title, h1.series-title, h1.post-title",
-            )
-            sync_cf_cookies(scraper, url)
-            soup = BeautifulSoup(html, "html.parser")
-        elif self.use_playwright:
+        if self.use_playwright:
             html = fetch_html_playwright(url)
             soup = BeautifulSoup(html, "html.parser")
         else:
@@ -402,8 +360,8 @@ class MangaThemesiaSiteHandler(BaseSiteHandler):
 
         # Artists — real MangaThemesia exposes a separate Artist row. Komikku's
         # details.json requires the artist field; we now extract it here. Before
-        # this fix the base parser had no `artists` extraction at all (see
-        # dry_run_komikku_findings.md §A — rizzfables/rizzcomic/violetscans).
+        # this fix the base parser had no `artists` extraction at all
+        # (rizzfables/rizzcomic/violetscans).
         artists: List[str] = []
         imptdt_artists = self._extract_imptdt_values(soup, "Artist")
         if imptdt_artists:
@@ -484,21 +442,7 @@ class MangaThemesiaSiteHandler(BaseSiteHandler):
     ) -> List[Dict]:
         url = context.comic["url"]
 
-        if self.use_zendriver:
-            # Reuse the HTML already fetched by fetch_comic_context (stashed
-            # in context.comic["_raw_html"] above) to avoid launching a
-            # second browser window for the same series. CF cookies were
-            # cached on the first Zendriver call so subsequent plain make_request
-            # calls also inherit the solved challenge.
-            cached_html = context.comic.get("_raw_html")
-            if cached_html:
-                soup = BeautifulSoup(cached_html, "html.parser")
-            else:
-                # Fallback: cookies should already be cached from fetch_comic_context
-                sync_cf_cookies(scraper, url)
-                html = self._fetch_html_guarded(url, scraper, make_request)
-                soup = BeautifulSoup(html, "html.parser")
-        elif self.use_playwright:
+        if self.use_playwright:
             # Use custom selector for waiting if available
             wait_sel = self.chapter_selector if self.chapter_selector else "#chapterlist li, .eplister li"
             html = fetch_html_playwright(url, wait_selector=wait_sel)
@@ -600,15 +544,7 @@ class MangaThemesiaSiteHandler(BaseSiteHandler):
 
         html: Optional[str]
         soup: Optional[BeautifulSoup]
-        if self.use_zendriver:
-            # Reuse CF cookies captured in fetch_comic_context. The scraper
-            # session already carries the solved cf_clearance, so a plain
-            # make_request works — no need to open yet another Chrome
-            # window per chapter (which would 5-10× the per-chapter latency).
-            sync_cf_cookies(scraper, url)
-            html = self._fetch_html_guarded(url, scraper, make_request)
-            soup = BeautifulSoup(html, "html.parser")
-        elif self.use_playwright:
+        if self.use_playwright:
             html = fetch_html_playwright(url, wait_selector="img.ts-main-image")
             soup = BeautifulSoup(html, "html.parser")
         else:

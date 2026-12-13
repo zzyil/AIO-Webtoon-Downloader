@@ -1,5 +1,5 @@
 {
-  "_comment": "Shared cases for series_ledger.py (tests/test_series_ledger.py) and its JS twin UI-source/electron/series-ledger.js. Change both sides together.",
+  "_comment": "Shared cases for series_ledger.py and the app core reader aio_core/library/ledger_view.py, both asserted by tests/test_series_ledger.py test_shared_fixture_cases. Change both sides together.",
   "tracked_kinds": [
     {"name": "no ledger", "meta": {}, "expected": ["chapter"]},
     {"name": "legacy chapters", "meta": {"chapters_downloaded": ["1", "2"]}, "expected": ["chapter"]},

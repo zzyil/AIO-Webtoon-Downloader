@@ -6,8 +6,8 @@
 // entries); this file renders chips and calls back. The only state here is
 // the local "filter the filters" query and the per-group expand toggle.
 //
-// There is no Popover primitive in ui/primitives.jsx, so the dropdown is
-// hand-rolled: absolutely positioned inside an anchor wrapper that LibraryTab
+// The dropdown is hand-rolled (it predates ui/overlay.jsx's Popover):
+// absolutely positioned inside an anchor wrapper that LibraryTab
 // owns, dismissed on Escape + mousedown outside that wrapper. The wrapper
 // CONTAINS this panel, so one containment test covers both "clicked inside
 // the panel" and "clicked the toggle button" — testing the button separately
@@ -21,13 +21,14 @@
 //   - LibraryTab.jsx builds `groups` / `filters` and owns persistence
 //     (settings.libraryOpts.filters) — grep facetIndex / applyFilters
 //   - facet values originate in .aio_series.json (aio-dl.py writes it;
-//     electron/library.js passes it through unfiltered as entry.seriesMeta)
+//     aio_core/library/scan.py passes it through unfiltered as entry.seriesMeta)
 // ============================================================
 
 import React, { useEffect, useMemo, useState } from "react";
 import { Search, X, Tag, Globe, CircleDot, Sparkles, FilterX } from "lucide-react";
 import { Input, Switch } from "@/components/ui/primitives";
 import { cn, naturalCompare } from "@/lib/utils";
+import { useBackHandler } from "@/hooks/useBackHandler";
 
 // ── Facet group → presentational metadata + filter semantics ──
 // Single source of truth. EXPORTED because LibraryTab's active-filter chip row
@@ -133,19 +134,15 @@ export default function LibraryFilterPanel({
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState(() => new Set());
 
+  // Mounted only while open: Escape / Back close it through the app's back
+  // stack (lib/backStack.js), a press outside the anchor here.
+  useBackHandler(true, onClose);
   useEffect(() => {
-    const onKey = (e) => {
-      if (e.key === "Escape") onClose();
-    };
     const onDown = (e) => {
       if (!anchorRef?.current?.contains(e.target)) onClose();
     };
-    window.addEventListener("keydown", onKey);
     window.addEventListener("mousedown", onDown);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("mousedown", onDown);
-    };
+    return () => window.removeEventListener("mousedown", onDown);
   }, [anchorRef, onClose]);
 
   const lowerQuery = query.trim().toLowerCase();
@@ -270,7 +267,7 @@ export default function LibraryFilterPanel({
               type="button"
               onClick={() => setQuery("")}
               aria-label="Clear"
-              className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+              className="touch-hit absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
             >
               <X className="w-3 h-3" />
             </button>

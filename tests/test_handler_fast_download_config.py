@@ -6,7 +6,7 @@ now on BaseSiteHandler with FAST_DL_* class attributes that subclasses
 override for handler-specific Referer / UA / impersonate / extra headers.
 
 Cross-file: sites/base.py:fast_download_images is the lifted body;
-aio-dl.py:5992-6008 + 3884-3902 are the call sites that read
+aio-dl.py's prefetch worker (_run_image_prefetch_job) and chapter loop read
 SUPPORTS_FAST_DOWNLOAD before invoking. These tests are wire-level checks
 on the class attributes, not behavioral tests of the curl_cffi async
 machinery (which would need a mocked event loop and HTTP fixtures).

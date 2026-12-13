@@ -64,9 +64,9 @@ from .manhuaus import ManhuaUSSiteHandler
 # — rather than the 3 sites that actually need it. That is a real platform, not
 # a hypothetical: Android via Chaquopy is the live case.
 #
-# Failures are RECORDED, not swallowed — a site vanishing silently is how you
-# spend an afternoon wondering why a URL says "no handler". Cross-file:
-# aio_android.py logs _OPTIONAL_HANDLER_ERRORS at startup.
+# Failures are RECORDED in _OPTIONAL_HANDLER_ERRORS, not raised. Nothing prints
+# that dict: when a URL of one of these sites says "no handler", look there
+# first (python -c "import sites; print(sites._OPTIONAL_HANDLER_ERRORS)").
 # ---------------------------------------------------------------------------
 _OPTIONAL_HANDLER_ERRORS: dict = {}
 
@@ -184,7 +184,6 @@ for site_conf in MANGATHEMESIA_SITES:
         url_normalizer=site_conf.get("url_normalizer"),
         chapter_filter=site_conf.get("chapter_filter"),
         use_playwright=site_conf.get("use_playwright", False),
-        use_zendriver=site_conf.get("use_zendriver", False),
         chapter_selector=site_conf.get("chapter_selector"),
         verify_ssl=site_conf.get("verify_ssl", True),
     )
@@ -261,9 +260,8 @@ def iter_search_capable_handlers() -> Iterable[BaseSiteHandler]:
     Used by sites.search_orchestrator.search_all to skip handlers that haven't
     implemented search() yet. We compare unbound function objects on the class
     so subclasses that explicitly override the method are picked up; subclasses
-    that just inherit the base are filtered out. This matches the "no
-    reliability tracking — handlers that can't search just don't show up" rule
-    from the plan (snappy-forging-waffle.md core principle 1).
+    that just inherit the base are filtered out: there is no reliability
+    tracking, a handler that can't search just doesn't show up.
     """
     base_search = BaseSiteHandler.search
     for handler in _REGISTERED_HANDLERS:
@@ -285,9 +283,8 @@ def handler_capabilities() -> List[Dict[str, Any]]:
     Every flag is DERIVED from the code by an override check, never declared,
     so a UI can't offer something a handler doesn't implement.
 
-    Readers: aio-dl.py --site-capabilities (the Electron app caches it per
-    session; grep site-capabilities in UI-source/electron/main.js) and
-    api.py /api/handlers.
+    Readers: aio-dl.py --site-capabilities (the app core caches it per session;
+    grep site-capabilities in aio_core/ops.py) and api.py /api/handlers.
     """
     rows: List[Dict[str, Any]] = []
     base_search = BaseSiteHandler.search

@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
+import atomic_io  # stdlib-only root sibling; packaged with this module
+
 DEFAULT_OUTPUT_DIR = "manga"
 CANONICAL_HID_MARKER = ".series_hid"
 LEGACY_HID_MARKER = ".mangafire_hid"
@@ -80,8 +82,10 @@ def read_hid_marker(folder: str | os.PathLike[str]) -> str | None:
 
 def write_hid_marker(folder: str | os.PathLike[str], hid: str) -> None:
     path = Path(folder) / CANONICAL_HID_MARKER
+    # Atomic (atomic_io): an empty marker left by a Stop reads as "no marker",
+    # so the series folder would lose its identity check.
     try:
-        path.write_text(str(hid), encoding="utf-8")
+        atomic_io.write_text(str(path), str(hid))
     except Exception:
         pass
 

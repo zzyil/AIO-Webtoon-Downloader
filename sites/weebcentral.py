@@ -230,7 +230,6 @@ class WeebCentralSiteHandler(BaseSiteHandler):
         # Komikku's details.json. When absent (the dominant case — WeebCentral
         # typically conflates author + artist into the Author row), `artists`
         # stays empty and the field is documented as a per-site limitation.
-        # See dry_run_komikku_findings.md §A.
         artists = self._extract_list_values(
             hero or soup, ["artist", "illustrator"]
         )

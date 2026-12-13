@@ -108,6 +108,7 @@ class FakeChallengeBackend:
     def __init__(self, profile: str = "cf") -> None:
         self.profile = profile
         self.solved: List[str] = []
+        self.timeouts: List[float] = []
         self.solve_error: Optional[Exception] = None
 
     # -- the parts get_cf_session uses ------------------------------------
@@ -119,6 +120,7 @@ class FakeChallengeBackend:
         self, url: str, *, timeout_s: float = 45.0, interactive: bool = True
     ) -> Dict[str, Any]:
         self.solved.append(url)
+        self.timeouts.append(timeout_s)
         if self.solve_error is not None:
             raise self.solve_error
         return {
@@ -287,6 +289,7 @@ def test_get_cf_session_routes_to_the_embedder_backend(android):
         session = crawlee_utils.get_cf_session("https://example.org/manga/x")
 
     assert android.solved == ["https://example.org/manga/x"]
+    assert android.timeouts == [180.0]  # a person needs minutes
     assert session.headers["User-Agent"].startswith("Mozilla/5.0 (Linux; Android")
     assert session.cookies.get("cf_clearance") == "solved"
 
@@ -461,7 +464,7 @@ def test_manhwaread_leaves_a_healthy_page_alone(android, solver_calls):
 
 
 # --------------------------------------------------------------------------
-# mangathemesia — 28 handlers, 27 of which had no CF handling at all
+# mangathemesia — one base class for every registered variant
 # --------------------------------------------------------------------------
 
 
@@ -576,8 +579,8 @@ def test_a_fresh_thread_does_not_inherit_permission():
     context and reads the DEFAULT — so permission can never be granted around a
     pool submission and reach the workers, and (the direction that protects
     people) a worker cannot inherit a download's permission. It is also why
-    search_orchestrator._probe_one sets False INSIDE the worker rather than
-    around the thread start."""
+    sites/match_session.py sets False INSIDE the worker (grep
+    interactive_solving) rather than around the thread start."""
     import threading
 
     seen: List[bool] = []
@@ -689,15 +692,13 @@ def test_a_blocked_solve_says_so_on_stderr_and_names_the_fix(android, monkeypatc
     assert "re-run this series as a download" in err
 
 
-def test_mangathemesia_use_zendriver_contract_is_intact():
-    """Repo CLAUDE.md pins this: a constructor kwarg, default False, three use
-    sites. sites/__init__.py registers kingofshojo with it."""
-    assert _mt(use_zendriver=True).use_zendriver is True
-    assert _mt().use_zendriver is False
-    import inspect
+def test_no_mangathemesia_site_skips_the_guarded_fetch():
+    """kingofshojo once forced a desktop browser (a use_zendriver mode), so it could
+    not work on Android although the site answers plain HTTP. Every site goes
+    through _fetch_html_guarded, which asks for a solver only when challenged."""
+    from sites.mangathemesia_sites import MANGATHEMESIA_SITES
 
-    src = inspect.getsource(MangaThemesiaSiteHandler)
-    assert src.count("if self.use_zendriver:") == 3
+    assert not [s["name"] for s in MANGATHEMESIA_SITES if "use_zendriver" in s]
 
 
 # --------------------------------------------------------------------------

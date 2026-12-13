@@ -43,7 +43,7 @@ utils_py = pytest.importorskip("rapidfuzz.utils_py")
 
 
 # Real strings from the matcher's documented failure cases (the AniList
-# disambiguation invariants in CLAUDE.md) plus the shapes that historically
+# matcher, sites/external_metadata.py) plus the shapes that historically
 # broke it: all-caps, subtitle prefixes, romanization drift, CJK/Hangul.
 TITLES = [
     "Frieren", "Sousou no Frieren", "Frieren: Beyond Journey's End",

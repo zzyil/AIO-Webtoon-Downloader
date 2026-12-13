@@ -34,8 +34,6 @@ is documented in the plan file's Verification section but not run here.
 Cross-file:
   - sites/comix.py (handler + bridge — under test).
   - sites/mangadex.py (sibling daemon+queue + lazy-start pattern).
-  - sites/mangafire_vrf_simple.py:1965-2106 (reference idiom for the
-    legacy executor-based pattern).
 """
 
 from __future__ import annotations

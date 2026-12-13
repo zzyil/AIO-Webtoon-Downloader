@@ -155,8 +155,6 @@ class AssortedScansSiteHandler(BaseSiteHandler):
         # left blank and the visible info is rendered in the DOM via Jinja
         # template macros. We try meta first (cheaper / canonical when
         # available) then fall through to DOM scrapes so both sites work.
-        # See dry_run_komikku_findings.md §A for the 2026-05-19 audit that
-        # surfaced the assortedscans 0/5 case.
         desc = self._meta_content(initial_soup, "description")
         if not desc:
             dom_desc = initial_soup.select_one(

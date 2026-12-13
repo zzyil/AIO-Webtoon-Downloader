@@ -319,8 +319,8 @@ class MangaDexSiteHandler(BaseSiteHandler):
         upload), smaller cache files, and CDN-fronted on
         ``uploads.mangadex.org`` which makes it more reliably served. Mihon
         and HakuNeko both prefer the 512px variant for the same reasons.
-        Cross-file: the Library tab's cover-cache fetch (electron/library.js
-        :downloadCoverImage) also benefits — bare ``https.get`` against the
+        Cross-file: the Library tab's cover-cache fetch (aio_core/library/
+        covers.py:download_cover) also benefits — a bare urllib GET against the
         thumbnail variant is more permissive than against the raw upload.
         """
         for rel in relationships:
@@ -383,7 +383,7 @@ class MangaDexSiteHandler(BaseSiteHandler):
             # (chapter_count_hint vs actual_chapter_count). For
             # Komikku-mode details.json, the genre array will be empty
             # on those titles. Not a parser bug; the data is hollowed at
-            # the source. See dry_run_komikku_findings.md §C.
+            # the source.
             "genres": [tag.get("name") for tag in attributes.get("tags", []) if tag.get("name")],
             "_manga_id": manga_id,
         }

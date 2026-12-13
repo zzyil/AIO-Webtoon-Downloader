@@ -26,7 +26,6 @@ MANGATHEMESIA_SITES = [
         "display_name": "KingOfShojo",
         "base_url": "https://kingofshojo.com",
         "domains": ("kingofshojo.com", "www.kingofshojo.com"),
-        "use_zendriver": True,
     },
     {
         "name": "kirascans",

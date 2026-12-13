@@ -9,8 +9,9 @@ Covered here:
     volume block that an older build dropped.
   - The read-modify-write re-reads under the lock, so a stale snapshot cannot
     erase a peer's labels (checked in-process and across two processes).
-  - The shared fixture the JS twin (UI-source/electron/series-ledger.js) also
-    reads.
+  - The shared fixture, which the app core's JS-exact reader
+    (aio_core/library/ledger_view.py) must also satisfy, so the engine and the
+    Library tab agree on what a ledger tracks.
 """
 from __future__ import annotations
 
@@ -77,7 +78,7 @@ def test_volume_run_refuses_chapter_keys_in_shared():
 def test_volume_run_unions_and_clears_cross_outs_it_now_has():
     first = sl.merge_volume_run({}, shared={}, downloaded=["1"], fmt="cbz",
                                 language="en", total_available=3)
-    first = sl.set_ignored(first, VOLUME, ["2", "3"])
+    first["volumes"]["ignored"] = ["2", "3"]
     second = sl.merge_volume_run(first, shared={}, downloaded=["2"], fmt="cbz",
                                  language="en", total_available=3)
     assert second["volumes"]["downloaded"] == ["1", "2"]
@@ -110,24 +111,6 @@ def test_chapter_writer_carries_the_volume_block_through_a_rebuild():
 )
 def test_tracked_kinds(meta, files, expected):
     assert sl.tracked_kinds(meta, volume_files_present=files) == expected
-
-
-def test_set_ignored_per_kind_and_absent_means_empty():
-    m = sl.set_ignored(LEGACY, CHAPTER, [])
-    assert "chapters_ignored" not in m
-    m = sl.set_ignored(m, VOLUME, ["3", "1.0"])
-    assert m["volumes"]["ignored"] == ["1", "3"]
-    assert "chapters_ignored" not in m
-    m = sl.set_ignored(m, VOLUME, [])
-    assert "ignored" not in m["volumes"]
-
-
-def test_set_ignored_empty_never_creates_the_volume_block():
-    # A block alone makes a series track volumes, so clearing volume
-    # cross-outs on a chapter-only series must not start tracking them.
-    m = sl.set_ignored(LEGACY, VOLUME, [])
-    assert "volumes" not in m
-    assert sl.tracked_kinds(m) == {CHAPTER}
 
 
 def test_update_rereads_under_the_lock(tmp_path):
@@ -165,8 +148,8 @@ def test_update_writes_the_same_bytes_as_json_dump_indent_2(tmp_path):
     sl.update_series_meta(str(tmp_path), lambda m: dict(LEGACY))
     assert (tmp_path / sl.SERIES_META_FILE).read_text(encoding="utf-8") == json.dumps(LEGACY, indent=2)
     # Nothing but the ledger lands in the series folder: no temp file and no
-    # lock file. series-merge.js would read a lock file as a leftover and
-    # refuse to remove a merged folder.
+    # lock file. The folder merge (aio_core/library/merge.py) would read a lock
+    # file as a leftover and refuse to remove a merged folder.
     assert sorted(p.name for p in tmp_path.iterdir()) == [sl.SERIES_META_FILE]
 
 
@@ -207,14 +190,111 @@ def test_two_processes_writing_both_kinds_lose_nothing(tmp_path):
     assert final["volumes"]["downloaded"] == sl.sorted_labels(labels)
 
 
-def test_shared_fixture_cases():
-    """The same cases are asserted by the JS twin (series-ledger.js)."""
+@pytest.mark.parametrize("impl", ["series_ledger", "ledger_view"])
+def test_shared_fixture_cases(impl):
+    """The engine's ledger rules (series_ledger.py) and the app core's JS-exact
+    port of the old Electron reader (aio_core/library/ledger_view.py, which the
+    library scan and update check use) on the same cases."""
+    if impl == "series_ledger":
+        tracked, view = sl.tracked_kinds, sl.kind_view
+    else:
+        from aio_core.library import ledger_view as lv
+        tracked, view = lv.tracked_kinds, lv.kind_view
     cases = json.loads(FIXTURE.read_text(encoding="utf-8"))
     assert cases["tracked_kinds"], "fixture must not be empty"
     for case in cases["tracked_kinds"]:
-        got = sl.tracked_kinds(case["meta"], volume_files_present=case.get("volume_files_present", False))
+        got = tracked(case["meta"], volume_files_present=case.get("volume_files_present", False))
         assert sorted(got) == sorted(case["expected"]), case["name"]
     for case in cases["kind_view"]:
-        got = sl.kind_view(case["meta"], case["kind"])
+        got = view(case["meta"], case["kind"])
         for key, value in case["expected"].items():
             assert got[key] == value, (case["name"], key)
+
+
+# ── In-process exclusion and strict loads (the app core writes ledgers from
+#    worker threads; plan §15.5) ──
+
+def test_threads_of_one_process_do_not_interleave_a_write(tmp_path):
+    """The OS lock is reentrant per PROCESS, so without the thread lock two
+    threads both 'hold' it and the second write erases the first. 8 threads ×
+    25 increments must all land."""
+    import threading
+    import time
+
+    folder = str(tmp_path)
+    sl.update_series_meta(folder, lambda m: {**m, "n": 0})
+
+    def bump(meta):
+        n = meta["n"]
+        time.sleep(0.0005)  # widen the read→write window
+        return {**meta, "n": n + 1}
+
+    def worker():
+        for _ in range(25):
+            sl.update_series_meta(folder, bump)
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sl.load_series_meta(folder)["n"] == 200
+    import atomic_io
+    assert not [f for f in os.listdir(folder) if atomic_io.is_temp_name(f) or f.endswith(".tmp")]
+
+
+@pytest.mark.parametrize("content,code", [(None, "no_metadata"), ("{not json", "invalid_metadata"),
+                                          ("[1, 2]", "invalid_metadata")])
+def test_strict_update_refuses_and_leaves_the_file_alone(tmp_path, content, code):
+    path = tmp_path / ".aio_series.json"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    with pytest.raises(sl.LedgerError) as e:
+        sl.update_series_meta(str(tmp_path), lambda m: {**m, "chapters_ignored": ["1"]}, strict=True)
+    assert e.value.code == code
+    assert (path.read_text(encoding="utf-8") if path.exists() else None) == content
+    # The lenient default keeps its old meaning: absent/corrupt reads as {}.
+    assert sl.load_series_meta(str(tmp_path)) == {}
+
+
+def _hold_ledger_lock(folder, ready, release):
+    import series_ledger as child
+
+    def mutate(meta):
+        ready.set()
+        release.wait(10)
+        return {**meta, "child": True}
+
+    child.update_series_meta(folder, mutate)
+
+
+def test_a_second_process_waits_on_the_same_lock_file(tmp_path):
+    """Same lock identity across processes and import paths: a writer in
+    another process (as aio-dl.py) holds the lock; this process's write waits
+    for it and then sees the child's key (it re-reads under the lock)."""
+    import time
+
+    ctx = multiprocessing.get_context("spawn")
+    ready, release = ctx.Event(), ctx.Event()
+    folder = str(tmp_path)
+    proc = ctx.Process(target=_hold_ledger_lock, args=(folder, ready, release))
+    proc.start()
+    try:
+        assert ready.wait(30)
+        t0 = time.monotonic()
+        import threading
+        threading.Timer(0.6, release.set).start()
+        out = sl.update_series_meta(folder, lambda m: {**m, "parent": True})
+        assert time.monotonic() - t0 >= 0.5
+        assert out == {"child": True, "parent": True}
+    finally:
+        release.set()
+        proc.join(10)
+
+
+def test_core_and_engine_import_paths_share_one_lock_registry():
+    import file_lock
+    from sites import profile_lock
+
+    assert profile_lock is file_lock
+    assert sl._lock_for("X") is file_lock.get(os.path.join(sl._lock_dir(), sl._lock_for("X").path.split(os.sep)[-1][:-5]))

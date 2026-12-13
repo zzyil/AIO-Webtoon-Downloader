@@ -1,0 +1,1307 @@
+{
+ "ref": "1d8e8b5",
+ "scenarios": [
+  {
+   "name": "fresh pdf run with final file",
+   "kind": "chapter",
+   "steps": [
+    {
+     "line": "Toradora! (hid=6oz)",
+     "ev": {
+      "kind": "series",
+      "title": "Toradora!",
+      "hid": "6oz",
+      "url": "u",
+      "item_kind": "chapter"
+     },
+     "t": 100,
+     "stream": "stdout"
+    },
+    {
+     "line": "  Selected 4 chapters.",
+     "ev": {
+      "kind": "chapters_selected",
+      "total": 4
+     },
+     "t": 200,
+     "stream": "stdout"
+    },
+    {
+     "line": "Chapter 1 (No Group)",
+     "ev": {
+      "kind": "chapter_start",
+      "chapter": 1,
+      "group": "No Group",
+      "resumed": false
+     },
+     "t": 1000,
+     "stream": "stdout"
+    },
+    {
+     "line": "PDF Chapter saved → Toradora! Ch.1.pdf",
+     "ev": {
+      "kind": "chapter_saved",
+      "chapter": 1,
+      "format": "pdf",
+      "path": "D:/m/Toradora!/Toradora! Ch.1.pdf"
+     },
+     "t": 1500,
+     "stream": "stdout"
+    },
+    {
+     "line": "Chapter 2 (No Group)",
+     "ev": {
+      "kind": "chapter_start",
+      "chapter": 2,
+      "group": "No Group",
+      "resumed": false
+     },
+     "t": 4000,
+     "stream": "stdout"
+    },
+    {
+     "line": "Chapter 3 (No Group)",
+     "ev": {
+      "kind": "chapter_start",
+      "chapter": 3,
+      "group": "No Group",
+      "resumed": false
+     },
+     "t": 6000,
+     "stream": "stdout"
+    },
+    {
+     "line": "Chapter 4 (No Group)",
+     "ev": {
+      "kind": "chapter_start",
+      "chapter": 4,
+      "group": "No Group",
+      "resumed": false
+     },
+     "t": 9000,
+     "stream": "stdout"
+    },
+    {
+     "line": "Building final file...",
+     "ev": {
+      "kind": "phase",
+      "phase": "building_final"
+     },
+     "t": 12000,
+     "stream": "stdout"
+    },
+    {
+     "line": "PDF saved → Toradora!.pdf",
+     "ev": {
+      "kind": "file_saved",
+      "format": "pdf",
+      "path": "D:/m/Toradora!/Toradora!.pdf"
+     },
+     "t": 13000,
+     "stream": "stdout"
+    },
+    {
+     "line": "--- Timing Summary ---",
+     "ev": {
+      "kind": "phase",
+      "phase": "finishing"
+     },
+     "t": 13100,
+     "stream": "stdout"
+    },
+    {
+     "line": "Done. Temporary files kept at: x",
+     "ev": {
+      "kind": "done",
+      "ok": true,
+      "aborted": false
+     },
+     "t": 13200,
+     "stream": "stdout"
+    }
+   ],
+   "states": [
+    {
+     "phase": "starting",
+     "title": "Toradora!",
+     "totalChapters": 0,
+     "currentChapter": 0,
+     "itemKind": "chapter",
+     "hid": "6oz"
+    },
+    {
+     "phase": "starting",
+     "title": "Toradora!",
+     "totalChapters": 4,
+     "currentChapter": 0,
+     "itemKind": "chapter",
+     "hid": "6oz"
+    },
+    {
+     "phase": "downloading",
+     "title": "Toradora!",
+     "totalChapters": 4,
+     "currentChapter": 1,
+     "itemKind": "chapter",
+     "hid": "6oz",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 1
+    },
+    {
+     "phase": "downloading",
+     "title": "Toradora!",
+     "totalChapters": 4,
+     "currentChapter": 1,
+     "itemKind": "chapter",
+     "hid": "6oz",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 1,
+     "chapterSaved": true
+    },
+    {
+     "phase": "downloading",
+     "title": "Toradora!",
+     "totalChapters": 4,
+     "currentChapter": 2,
+     "itemKind": "chapter",
+     "hid": "6oz",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 2,
+     "chapterSaved": true
+    },
+    {
+     "phase": "downloading",
+     "title": "Toradora!",
+     "totalChapters": 4,
+     "currentChapter": 3,
+     "itemKind": "chapter",
+     "hid": "6oz",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 3,
+     "chapterSaved": true,
+     "chapterMsEma": 2700,
+     "etaSamples": 2,
+     "etaMs": 2700
+    },
+    {
+     "phase": "downloading",
+     "title": "Toradora!",
+     "totalChapters": 4,
+     "currentChapter": 4,
+     "itemKind": "chapter",
+     "hid": "6oz",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 4,
+     "chapterSaved": true,
+     "chapterMsEma": 2790,
+     "etaSamples": 3,
+     "etaMs": 0
+    },
+    {
+     "phase": "building",
+     "title": "Toradora!",
+     "totalChapters": 4,
+     "currentChapter": 4,
+     "itemKind": "chapter",
+     "hid": "6oz",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 4,
+     "chapterSaved": true,
+     "chapterMsEma": 2790,
+     "etaSamples": 3,
+     "etaMs": 0
+    },
+    {
+     "phase": "saving",
+     "title": "Toradora!",
+     "totalChapters": 4,
+     "currentChapter": 4,
+     "itemKind": "chapter",
+     "hid": "6oz",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 4,
+     "chapterSaved": true,
+     "chapterMsEma": 2790,
+     "etaSamples": 3,
+     "etaMs": 0,
+     "savedFile": "Toradora!.pdf"
+    },
+    {
+     "phase": "finishing",
+     "title": "Toradora!",
+     "totalChapters": 4,
+     "currentChapter": 4,
+     "itemKind": "chapter",
+     "hid": "6oz",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 4,
+     "chapterSaved": true,
+     "chapterMsEma": 2790,
+     "etaSamples": 3,
+     "etaMs": 0,
+     "savedFile": "Toradora!.pdf"
+    },
+    {
+     "phase": "done",
+     "title": "Toradora!",
+     "totalChapters": 4,
+     "currentChapter": 4,
+     "itemKind": "chapter",
+     "hid": "6oz",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 4,
+     "chapterSaved": true,
+     "chapterMsEma": 2790,
+     "etaSamples": 3,
+     "etaMs": 0,
+     "savedFile": "Toradora!.pdf"
+    }
+   ]
+  },
+  {
+   "name": "resume with cached prefix, per-chapter cbz",
+   "kind": "chapter",
+   "steps": [
+    {
+     "line": "  Parameters match. Resuming download.",
+     "ev": {
+      "kind": "phase",
+      "phase": "resuming"
+     },
+     "t": 50,
+     "stream": "stdout"
+    },
+    {
+     "line": "Solo (hid=ab1)",
+     "ev": {
+      "kind": "series",
+      "title": "Solo",
+      "hid": "ab1",
+      "item_kind": "chapter"
+     },
+     "t": 60,
+     "stream": "stdout"
+    },
+    {
+     "line": "  Selected 6 chapters.",
+     "ev": {
+      "kind": "chapters_selected",
+      "total": 6
+     },
+     "t": 70,
+     "stream": "stdout"
+    },
+    {
+     "line": "Chapter 1 (already processed, collecting files)",
+     "ev": {
+      "kind": "chapter_start",
+      "chapter": 1,
+      "resumed": true
+     },
+     "t": 100,
+     "stream": "stdout"
+    },
+    {
+     "line": "Chapter 2 (already processed, collecting files)",
+     "ev": {
+      "kind": "chapter_start",
+      "chapter": 2,
+      "resumed": true
+     },
+     "t": 110,
+     "stream": "stdout"
+    },
+    {
+     "line": "Chapter 3 (already processed, collecting files)",
+     "ev": {
+      "kind": "chapter_start",
+      "chapter": 3,
+      "resumed": true
+     },
+     "t": 120,
+     "stream": "stdout"
+    },
+    {
+     "line": "Chapter 4 (No Group)",
+     "ev": {
+      "kind": "chapter_start",
+      "chapter": 4,
+      "group": "No Group",
+      "resumed": false
+     },
+     "t": 2000,
+     "stream": "stdout"
+    },
+    {
+     "line": "CBZ saved → Solo Ch.4.cbz",
+     "ev": {
+      "kind": "chapter_saved",
+      "chapter": 4,
+      "format": "cbz",
+      "path": "D:/m/Solo/Solo Ch.4.cbz"
+     },
+     "t": 2500,
+     "stream": "stdout"
+    },
+    {
+     "line": "Chapter 5 (No Group)",
+     "ev": {
+      "kind": "chapter_start",
+      "chapter": 5,
+      "group": "No Group",
+      "resumed": false
+     },
+     "t": 5000,
+     "stream": "stdout"
+    },
+    {
+     "line": "Chapter 6 (No Group)",
+     "ev": {
+      "kind": "chapter_start",
+      "chapter": 6,
+      "group": "No Group",
+      "resumed": false
+     },
+     "t": 7000,
+     "stream": "stdout"
+    },
+    {
+     "line": "--- Timing Summary ---",
+     "ev": {
+      "kind": "phase",
+      "phase": "finishing"
+     },
+     "t": 9000,
+     "stream": "stdout"
+    },
+    {
+     "line": "Done.",
+     "ev": {
+      "kind": "done",
+      "ok": true
+     },
+     "t": 9100,
+     "stream": "stdout"
+    }
+   ],
+   "states": [
+    {
+     "phase": "resuming",
+     "title": "",
+     "totalChapters": 0,
+     "currentChapter": 0,
+     "itemKind": "chapter"
+    },
+    {
+     "phase": "resuming",
+     "title": "Solo",
+     "totalChapters": 0,
+     "currentChapter": 0,
+     "itemKind": "chapter",
+     "hid": "ab1"
+    },
+    {
+     "phase": "resuming",
+     "title": "Solo",
+     "totalChapters": 6,
+     "currentChapter": 0,
+     "itemKind": "chapter",
+     "hid": "ab1"
+    },
+    {
+     "phase": "downloading",
+     "title": "Solo",
+     "totalChapters": 6,
+     "currentChapter": 1,
+     "itemKind": "chapter",
+     "hid": "ab1",
+     "chapterCached": true,
+     "chapterTick": true,
+     "processedChapters": 1
+    },
+    {
+     "phase": "downloading",
+     "title": "Solo",
+     "totalChapters": 6,
+     "currentChapter": 2,
+     "itemKind": "chapter",
+     "hid": "ab1",
+     "chapterCached": true,
+     "chapterTick": true,
+     "processedChapters": 2
+    },
+    {
+     "phase": "downloading",
+     "title": "Solo",
+     "totalChapters": 6,
+     "currentChapter": 3,
+     "itemKind": "chapter",
+     "hid": "ab1",
+     "chapterCached": true,
+     "chapterTick": true,
+     "processedChapters": 3
+    },
+    {
+     "phase": "downloading",
+     "title": "Solo",
+     "totalChapters": 6,
+     "currentChapter": 4,
+     "itemKind": "chapter",
+     "hid": "ab1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 4
+    },
+    {
+     "phase": "saving",
+     "title": "Solo",
+     "totalChapters": 6,
+     "currentChapter": 4,
+     "itemKind": "chapter",
+     "hid": "ab1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 4,
+     "savedFile": "Solo Ch.4.cbz"
+    },
+    {
+     "phase": "downloading",
+     "title": "Solo",
+     "totalChapters": 6,
+     "currentChapter": 5,
+     "itemKind": "chapter",
+     "hid": "ab1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 5,
+     "savedFile": "Solo Ch.4.cbz"
+    },
+    {
+     "phase": "downloading",
+     "title": "Solo",
+     "totalChapters": 6,
+     "currentChapter": 6,
+     "itemKind": "chapter",
+     "hid": "ab1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 6,
+     "savedFile": "Solo Ch.4.cbz",
+     "chapterMsEma": 2700,
+     "etaSamples": 2,
+     "etaMs": 0
+    },
+    {
+     "phase": "finishing",
+     "title": "Solo",
+     "totalChapters": 6,
+     "currentChapter": 6,
+     "itemKind": "chapter",
+     "hid": "ab1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 6,
+     "savedFile": "Solo Ch.4.cbz",
+     "chapterMsEma": 2700,
+     "etaSamples": 2,
+     "etaMs": 0
+    },
+    {
+     "phase": "done",
+     "title": "Solo",
+     "totalChapters": 6,
+     "currentChapter": 6,
+     "itemKind": "chapter",
+     "hid": "ab1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 6,
+     "savedFile": "Solo Ch.4.cbz",
+     "chapterMsEma": 2700,
+     "etaSamples": 2,
+     "etaMs": 0
+    }
+   ]
+  },
+  {
+   "name": "fractional labels and unknown total",
+   "kind": "chapter",
+   "steps": [
+    {
+     "line": "Frac (hid=f1)",
+     "ev": {
+      "kind": "series",
+      "title": "Frac",
+      "hid": "f1"
+     },
+     "t": 0,
+     "stream": "stdout"
+    },
+    {
+     "line": "Chapter 10.5 (Official)",
+     "ev": {
+      "kind": "chapter_start",
+      "chapter": "10.5",
+      "group": "Official",
+      "resumed": false
+     },
+     "t": 1000,
+     "stream": "stdout"
+    },
+    {
+     "line": "Chapter 3~1 (No Group)",
+     "ev": {
+      "kind": "chapter_start",
+      "chapter": "3~1",
+      "group": "No Group",
+      "resumed": false
+     },
+     "t": 2000,
+     "stream": "stdout"
+    },
+    {
+     "line": "Chapter 11 (No Group)",
+     "ev": {
+      "kind": "chapter_start",
+      "chapter": 11,
+      "group": "No Group",
+      "resumed": false
+     },
+     "t": 3500,
+     "stream": "stdout"
+    },
+    {
+     "line": "Chapter 12 (No Group)",
+     "ev": {
+      "kind": "chapter_start",
+      "chapter": 12,
+      "group": "No Group",
+      "resumed": false
+     },
+     "t": 6000,
+     "stream": "stdout"
+    }
+   ],
+   "states": [
+    {
+     "phase": "starting",
+     "title": "Frac",
+     "totalChapters": 0,
+     "currentChapter": 0,
+     "itemKind": "chapter",
+     "hid": "f1"
+    },
+    {
+     "phase": "downloading",
+     "title": "Frac",
+     "totalChapters": 0,
+     "currentChapter": 10.5,
+     "itemKind": "chapter",
+     "hid": "f1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 1
+    },
+    {
+     "phase": "downloading",
+     "title": "Frac",
+     "totalChapters": 0,
+     "currentChapter": 3.1,
+     "itemKind": "chapter",
+     "hid": "f1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 2
+    },
+    {
+     "phase": "downloading",
+     "title": "Frac",
+     "totalChapters": 0,
+     "currentChapter": 11,
+     "itemKind": "chapter",
+     "hid": "f1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 3,
+     "chapterMsEma": 1150,
+     "etaSamples": 2,
+     "etaMs": null
+    },
+    {
+     "phase": "downloading",
+     "title": "Frac",
+     "totalChapters": 0,
+     "currentChapter": 12,
+     "itemKind": "chapter",
+     "hid": "f1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 4,
+     "chapterMsEma": 1555,
+     "etaSamples": 3,
+     "etaMs": null
+    }
+   ]
+  },
+  {
+   "name": "missed, recovered, still missed",
+   "kind": "chapter",
+   "steps": [
+    {
+     "line": "M (hid=m1)",
+     "ev": {
+      "kind": "series",
+      "title": "M",
+      "hid": "m1"
+     },
+     "t": 0,
+     "stream": "stdout"
+    },
+    {
+     "line": "  Selected 3 chapters.",
+     "ev": {
+      "kind": "chapters_selected",
+      "total": 3
+     },
+     "t": 1,
+     "stream": "stdout"
+    },
+    {
+     "line": "Chapter 1 (No Group)",
+     "ev": {
+      "kind": "chapter_start",
+      "chapter": 1,
+      "group": "No Group",
+      "resumed": false
+     },
+     "t": 1000,
+     "stream": "stdout"
+    },
+    {
+     "line": "Chapter 2 (No Group)",
+     "ev": {
+      "kind": "chapter_start",
+      "chapter": 2,
+      "group": "No Group",
+      "resumed": false
+     },
+     "t": 2000,
+     "stream": "stdout"
+    },
+    {
+     "line": "Chapter 3 (No Group)",
+     "ev": {
+      "kind": "chapter_start",
+      "chapter": 3,
+      "group": "No Group",
+      "resumed": false
+     },
+     "t": 3000,
+     "stream": "stdout"
+    },
+    {
+     "line": "[*] Missed 2 chapter(s). Retrying at the end...",
+     "ev": {
+      "kind": "missed",
+      "count": 2
+     },
+     "t": 4000,
+     "stream": "stdout"
+    },
+    {
+     "line": "  [+] Recovered chapter 2",
+     "ev": {
+      "kind": "recovered",
+      "chapter": 2
+     },
+     "t": 5000,
+     "stream": "stdout"
+    },
+    {
+     "line": "[!] Still missed 1 chapter(s). A log was saved to: x.json",
+     "ev": {
+      "kind": "still_missed",
+      "count": 1,
+      "log_path": "x.json"
+     },
+     "t": 6000,
+     "stream": "stdout"
+    },
+    {
+     "line": "--- Timing Summary ---",
+     "ev": {
+      "kind": "phase",
+      "phase": "finishing"
+     },
+     "t": 7000,
+     "stream": "stdout"
+    },
+    {
+     "line": "Done.",
+     "ev": {
+      "kind": "done",
+      "ok": true
+     },
+     "t": 7100,
+     "stream": "stdout"
+    }
+   ],
+   "states": [
+    {
+     "phase": "starting",
+     "title": "M",
+     "totalChapters": 0,
+     "currentChapter": 0,
+     "itemKind": "chapter",
+     "hid": "m1"
+    },
+    {
+     "phase": "starting",
+     "title": "M",
+     "totalChapters": 3,
+     "currentChapter": 0,
+     "itemKind": "chapter",
+     "hid": "m1"
+    },
+    {
+     "phase": "downloading",
+     "title": "M",
+     "totalChapters": 3,
+     "currentChapter": 1,
+     "itemKind": "chapter",
+     "hid": "m1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 1
+    },
+    {
+     "phase": "downloading",
+     "title": "M",
+     "totalChapters": 3,
+     "currentChapter": 2,
+     "itemKind": "chapter",
+     "hid": "m1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 2
+    },
+    {
+     "phase": "downloading",
+     "title": "M",
+     "totalChapters": 3,
+     "currentChapter": 3,
+     "itemKind": "chapter",
+     "hid": "m1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 3,
+     "chapterMsEma": 1000,
+     "etaSamples": 2,
+     "etaMs": 0
+    },
+    {
+     "phase": "retrying",
+     "title": "M",
+     "totalChapters": 3,
+     "currentChapter": 3,
+     "itemKind": "chapter",
+     "hid": "m1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 3,
+     "chapterMsEma": 1000,
+     "etaSamples": 2,
+     "etaMs": 0,
+     "missedCount": 2
+    },
+    {
+     "phase": "retrying",
+     "title": "M",
+     "totalChapters": 3,
+     "currentChapter": 3,
+     "itemKind": "chapter",
+     "hid": "m1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 3,
+     "chapterMsEma": 1000,
+     "etaSamples": 2,
+     "etaMs": 0,
+     "missedCount": 2,
+     "recovered": true
+    },
+    {
+     "phase": "retrying",
+     "title": "M",
+     "totalChapters": 3,
+     "currentChapter": 3,
+     "itemKind": "chapter",
+     "hid": "m1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 3,
+     "chapterMsEma": 1000,
+     "etaSamples": 2,
+     "etaMs": 0,
+     "missedCount": 1,
+     "recovered": true,
+     "stillMissed": 1,
+     "hasError": true
+    },
+    {
+     "phase": "finishing",
+     "title": "M",
+     "totalChapters": 3,
+     "currentChapter": 3,
+     "itemKind": "chapter",
+     "hid": "m1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 3,
+     "chapterMsEma": 1000,
+     "etaSamples": 2,
+     "etaMs": 0,
+     "missedCount": 1,
+     "recovered": true,
+     "stillMissed": 1,
+     "hasError": true
+    },
+    {
+     "phase": "done",
+     "title": "M",
+     "totalChapters": 3,
+     "currentChapter": 3,
+     "itemKind": "chapter",
+     "hid": "m1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 3,
+     "chapterMsEma": 1000,
+     "etaSamples": 2,
+     "etaMs": 0,
+     "missedCount": 1,
+     "recovered": true,
+     "stillMissed": 1,
+     "hasError": true
+    }
+   ]
+  },
+  {
+   "name": "permanent still-missed without a retry pass",
+   "kind": "chapter",
+   "steps": [
+    {
+     "line": "P (hid=p1)",
+     "ev": {
+      "kind": "series",
+      "title": "P",
+      "hid": "p1"
+     },
+     "t": 0,
+     "stream": "stdout"
+    },
+    {
+     "line": "Chapter 1 (No Group)",
+     "ev": {
+      "kind": "chapter_start",
+      "chapter": 1,
+      "group": "No Group",
+      "resumed": false
+     },
+     "t": 1000,
+     "stream": "stdout"
+    },
+    {
+     "line": "[!] Still missed 4 chapter(s). A log was saved to: y.json",
+     "ev": {
+      "kind": "still_missed",
+      "count": 4,
+      "log_path": "y.json"
+     },
+     "t": 2000,
+     "stream": "stdout"
+    }
+   ],
+   "states": [
+    {
+     "phase": "starting",
+     "title": "P",
+     "totalChapters": 0,
+     "currentChapter": 0,
+     "itemKind": "chapter",
+     "hid": "p1"
+    },
+    {
+     "phase": "downloading",
+     "title": "P",
+     "totalChapters": 0,
+     "currentChapter": 1,
+     "itemKind": "chapter",
+     "hid": "p1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 1
+    },
+    {
+     "phase": "retrying",
+     "title": "P",
+     "totalChapters": 0,
+     "currentChapter": 1,
+     "itemKind": "chapter",
+     "hid": "p1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 1,
+     "missedCount": 4,
+     "stillMissed": 4,
+     "hasError": true
+    }
+   ]
+  },
+  {
+   "name": "aborted run keeps finishing phase",
+   "kind": "chapter",
+   "steps": [
+    {
+     "line": "A (hid=a1)",
+     "ev": {
+      "kind": "series",
+      "title": "A",
+      "hid": "a1"
+     },
+     "t": 0,
+     "stream": "stdout"
+    },
+    {
+     "line": "Chapter 1 (No Group)",
+     "ev": {
+      "kind": "chapter_start",
+      "chapter": 1,
+      "group": "No Group",
+      "resumed": false
+     },
+     "t": 1000,
+     "stream": "stdout"
+    },
+    {
+     "line": "Chapter 2 (No Group)",
+     "ev": {
+      "kind": "chapter_start",
+      "chapter": 2,
+      "group": "No Group",
+      "resumed": false
+     },
+     "t": 2000,
+     "stream": "stdout"
+    },
+    {
+     "line": "--- Timing Summary ---",
+     "ev": {
+      "kind": "phase",
+      "phase": "finishing"
+     },
+     "t": 3000,
+     "stream": "stdout"
+    },
+    {
+     "line": "ABORTED. Run stopped because chapter 3 could not be downloaded.",
+     "ev": {
+      "kind": "done",
+      "ok": false,
+      "aborted": true
+     },
+     "t": 3100,
+     "stream": "stdout"
+    }
+   ],
+   "states": [
+    {
+     "phase": "starting",
+     "title": "A",
+     "totalChapters": 0,
+     "currentChapter": 0,
+     "itemKind": "chapter",
+     "hid": "a1"
+    },
+    {
+     "phase": "downloading",
+     "title": "A",
+     "totalChapters": 0,
+     "currentChapter": 1,
+     "itemKind": "chapter",
+     "hid": "a1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 1
+    },
+    {
+     "phase": "downloading",
+     "title": "A",
+     "totalChapters": 0,
+     "currentChapter": 2,
+     "itemKind": "chapter",
+     "hid": "a1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 2
+    },
+    {
+     "phase": "finishing",
+     "title": "A",
+     "totalChapters": 0,
+     "currentChapter": 2,
+     "itemKind": "chapter",
+     "hid": "a1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 2
+    },
+    {
+     "phase": "finishing",
+     "title": "A",
+     "totalChapters": 0,
+     "currentChapter": 2,
+     "itemKind": "chapter",
+     "hid": "a1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 2
+    }
+   ]
+  },
+  {
+   "name": "volume run with epub final",
+   "kind": "volume",
+   "steps": [
+    {
+     "line": "V (hid=v1)",
+     "ev": {
+      "kind": "series",
+      "title": "V",
+      "hid": "v1",
+      "item_kind": "volume"
+     },
+     "t": 0,
+     "stream": "stdout"
+    },
+    {
+     "line": "  Selected 2 volumes.",
+     "ev": {
+      "kind": "chapters_selected",
+      "total": 2
+     },
+     "t": 1,
+     "stream": "stdout"
+    },
+    {
+     "line": "Volume 1 (No Group)",
+     "ev": {
+      "kind": "chapter_start",
+      "chapter": 1,
+      "group": "No Group",
+      "resumed": false
+     },
+     "t": 1000,
+     "stream": "stdout"
+    },
+    {
+     "line": "Volume 2 (No Group)",
+     "ev": {
+      "kind": "chapter_start",
+      "chapter": 2,
+      "group": "No Group",
+      "resumed": false
+     },
+     "t": 5000,
+     "stream": "stdout"
+    },
+    {
+     "line": "EPUB saved → V Vol.02.epub",
+     "ev": {
+      "kind": "file_saved",
+      "format": "epub",
+      "path": "D:/m/V/V Vol.02.epub"
+     },
+     "t": 9000,
+     "stream": "stdout"
+    },
+    {
+     "line": "Done.",
+     "ev": {
+      "kind": "done",
+      "ok": true
+     },
+     "t": 9100,
+     "stream": "stdout"
+    }
+   ],
+   "states": [
+    {
+     "phase": "starting",
+     "title": "V",
+     "totalChapters": 0,
+     "currentChapter": 0,
+     "itemKind": "volume",
+     "hid": "v1"
+    },
+    {
+     "phase": "starting",
+     "title": "V",
+     "totalChapters": 2,
+     "currentChapter": 0,
+     "itemKind": "volume",
+     "hid": "v1"
+    },
+    {
+     "phase": "downloading",
+     "title": "V",
+     "totalChapters": 2,
+     "currentChapter": 1,
+     "itemKind": "volume",
+     "hid": "v1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 1
+    },
+    {
+     "phase": "downloading",
+     "title": "V",
+     "totalChapters": 2,
+     "currentChapter": 2,
+     "itemKind": "volume",
+     "hid": "v1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 2
+    },
+    {
+     "phase": "saving",
+     "title": "V",
+     "totalChapters": 2,
+     "currentChapter": 2,
+     "itemKind": "volume",
+     "hid": "v1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 2,
+     "savedFile": "V Vol.02.epub"
+    },
+    {
+     "phase": "done",
+     "title": "V",
+     "totalChapters": 2,
+     "currentChapter": 2,
+     "itemKind": "volume",
+     "hid": "v1",
+     "chapterCached": false,
+     "chapterTick": true,
+     "processedChapters": 2,
+     "savedFile": "V Vol.02.epub"
+    }
+   ]
+  },
+  {
+   "name": "volumes unavailable on stderr",
+   "kind": "volume",
+   "steps": [
+    {
+     "line": "NV (hid=n1)",
+     "ev": {
+      "kind": "series",
+      "title": "NV",
+      "hid": "n1",
+      "item_kind": "volume"
+     },
+     "t": 0,
+     "stream": "stdout"
+    },
+    {
+     "line": "[!] Volumes unavailable (no_volumes): No volumes in en.",
+     "ev": {
+      "kind": "error",
+      "code": "no_volumes",
+      "message": "No volumes in en."
+     },
+     "t": 10,
+     "stream": "stderr"
+    }
+   ],
+   "states": [
+    {
+     "phase": "starting",
+     "title": "NV",
+     "totalChapters": 0,
+     "currentChapter": 0,
+     "itemKind": "volume",
+     "hid": "n1"
+    },
+    {
+     "phase": "starting",
+     "title": "NV",
+     "totalChapters": 0,
+     "currentChapter": 0,
+     "itemKind": "volume",
+     "hid": "n1",
+     "failureReason": "This series has no volumes in the selected language on this site."
+    }
+   ]
+  },
+  {
+   "name": "batch parent progress",
+   "kind": "chapter",
+   "steps": [
+    {
+     "line": "[*] Completed (1/3): https://a",
+     "ev": {
+      "kind": "batch_progress",
+      "completed": 1,
+      "total": 3,
+      "url": "https://a"
+     },
+     "t": 1000,
+     "stream": "stdout"
+    },
+    {
+     "line": "[*] Completed (2/3): https://b",
+     "ev": {
+      "kind": "batch_progress",
+      "completed": 2,
+      "total": 3,
+      "url": "https://b"
+     },
+     "t": 2000,
+     "stream": "stdout"
+    }
+   ],
+   "states": [
+    {
+     "phase": "starting",
+     "title": "",
+     "totalChapters": 0,
+     "currentChapter": 0,
+     "itemKind": "chapter",
+     "batchCurrent": 1,
+     "batchTotal": 3
+    },
+    {
+     "phase": "starting",
+     "title": "",
+     "totalChapters": 0,
+     "currentChapter": 0,
+     "itemKind": "chapter",
+     "batchCurrent": 2,
+     "batchTotal": 3
+    }
+   ]
+  }
+ ]
+}
