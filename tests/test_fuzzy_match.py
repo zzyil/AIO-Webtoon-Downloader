@@ -207,9 +207,12 @@ def test_the_divergence_is_real_without_normalization():
     )
 
 
-def test_underscore_is_the_documented_default_process_divergence():
+def test_underscore_agrees_after_normalization():
+    """rapidfuzz 3.14.7 made the Python backend drop `_` like C++ does; the
+    Android wheel (android/wheels/) is older and keeps it, so `_` stays mapped."""
     assert utils_cpp.default_process("a_b") == "a b"
-    assert utils_py.default_process("a_b") == "a_b"
+    assert utils_py.default_process("a_b") in ("a_b", "a b")
+    assert utils_py.default_process(fuzzy_match.normalize_for_match("a_b")) == "a b"
 
 
 def test_nbsp_is_the_documented_token_split_divergence():
@@ -295,7 +298,7 @@ def test_backend_reporter_names_the_compiled_backend_on_desktop():
 def test_exhaustive_codepoint_sweep_finds_no_new_separator_divergence():
     """The real guarantee behind _MATCH_SEPARATORS: sweep every one of the
     1,114,112 codepoints and assert the set of SEPARATOR disagreements is
-    exactly the three the normalizer maps.
+    exactly the three the normalizer maps (`_` only before rapidfuzz 3.14.7).
 
     This is the test that makes shipping the pure-Python wheel defensible, and
     at ~5s for the full sweep it runs by default rather than behind a marker.
@@ -316,6 +319,6 @@ def test_exhaustive_codepoint_sweep_finds_no_new_separator_divergence():
         # side's tables know), which normalization must not touch.
         if ch == "_" or ch.isspace() or unicodedata.category(ch) in ("Zs", "Zl", "Zp", "Cc"):
             separators.append(ch)
-    assert tuple(separators) == fuzzy_match._MATCH_SEPARATORS, (
+    assert tuple(dict.fromkeys(["_", *separators])) == fuzzy_match._MATCH_SEPARATORS, (
         f"separator divergence changed: {[hex(ord(c)) for c in separators]}"
     )

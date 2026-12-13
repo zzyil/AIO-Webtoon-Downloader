@@ -223,7 +223,9 @@ def test_delete_refused_while_a_download_writes_the_series(lib):
         write(os.path.join(f, "x.cbz"))
     write(os.path.join(by_url, ".aio_series.json"), json.dumps({"url": "https://www.Site.com/s/1/"}))
     write(os.path.join(other, ".aio_series.json"), json.dumps({"url": "https://site.com/s/2"}))
-    model.enqueue("https://a/1", seriesDir=by_dir.upper())  # anchor run: series dir, other spelling
+    # Anchor run: series dir, in another spelling of the same folder (letter case
+    # only where the file system ignores it).
+    model.enqueue("https://a/1", seriesDir=by_dir.upper() if os.name == "nt" else by_dir + os.sep)
     model.m.enqueue(["https://SITE.com/s/1"], frozen={})  # queued behind the anchor
     model.m.start_now(model.m.items[0]["id"])  # extra run with a URL list
     model.drain()

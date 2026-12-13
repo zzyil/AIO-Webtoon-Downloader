@@ -80,7 +80,7 @@ def test_mid_run_cache_rewrite_lands(tmp_path):
     aio._persist_multi_source_cache(str(p), _CACHE)
     data = json.loads(p.read_text())
     assert data["gating_hash"] == "abc" and data["multi_source_cache"] == _CACHE
-    assert _visible(tmp_path) == os.listdir(tmp_path)
+    assert _visible(tmp_path) == sorted(os.listdir(tmp_path))
 
 
 def test_every_run_params_and_run_meta_write_is_atomic():
@@ -126,7 +126,7 @@ def test_series_cbz_rebuild_replaces_and_leaves_no_temp(tmp_path):
     with zipfile.ZipFile(out) as z:
         names = z.namelist()
     assert names == ["0000.jpg", "0001.jpg", "0002.jpg", "0003.jpg", "ComicInfo.xml"]
-    assert _visible(out.parent) == os.listdir(out.parent)
+    assert _visible(out.parent) == sorted(os.listdir(out.parent))
 
 
 def test_legacy_per_chapter_cbz_survives_a_kill(tmp_path, die_before_swap):
@@ -162,7 +162,7 @@ def test_series_pdf_merge_lands(tmp_path):
     aio.merge_pdf_files([_pdf(tmp_path / "1.pdf", 2), _pdf(tmp_path / "2.pdf", 3)], str(out),
                         {"/Title": "S"})
     assert len(PdfReader(str(out)).pages) == 5
-    assert _visible(tmp_path) == os.listdir(tmp_path)
+    assert _visible(tmp_path) == sorted(os.listdir(tmp_path))
 
 
 def test_per_chapter_copies_are_atomic():
