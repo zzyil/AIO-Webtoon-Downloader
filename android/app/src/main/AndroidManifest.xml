@@ -2,9 +2,8 @@
 <!--
   No `package` attribute — AGP 8 takes it from `namespace` in build.gradle.kts.
 
-  No launcher icon of our own: the platform default stands in. Activities and
-  services, each with its reason, are below; the code they name is under
-  java/com/aio/downloader/.
+  Activities and services, each with its reason, are below; the code they name
+  is under java/com/aio/downloader/.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -58,7 +57,7 @@
         android:name=".AioApplication"
         android:allowBackup="false"
         android:requestLegacyExternalStorage="true"
-        android:icon="@android:drawable/sym_def_app_icon"
+        android:icon="@mipmap/ic_launcher"
         android:label="AIO Downloader"
         android:supportsRtl="true"
         android:theme="@style/Theme.Aio">
