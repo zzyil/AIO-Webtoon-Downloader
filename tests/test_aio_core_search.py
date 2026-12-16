@@ -143,6 +143,12 @@ def _rand_health(r: random.Random) -> dict:
 
 
 @needs_oracle
+def test_a_needed_check_is_no_strike():
+    prev = {"a": {"strikes": 1}}
+    got = S.fold_site_health(prev, {"site_health": [{"site": "a", "status": "needs_check"}], "tested_sites": []}, 5)
+    assert got == prev
+
+
 def test_site_health_fold_matches_old_js(tmp_path):
     r = random.Random(7)
     cases, chains = [], []

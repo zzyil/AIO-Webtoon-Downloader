@@ -274,7 +274,14 @@ class _Check:
             self._on_result({"error": "no_script",
                              "message": "aio-dl.py not found at " + spawn[len("script not found: "):]})
             return
+        blocked = U.listing_needs_check(reply)
+        if blocked is not None and not (plan == "split" and i == 1):
+            self._begin()
+            self._on_result(blocked)
+            return
         err = reply["spawnThrew"] if "spawnThrew" in reply else U.run_error(reply)
+        if blocked is not None:
+            err = blocked["message"]
         parsed = None
         if err is None:
             parsed = U.parse_listing(reply.get("stdout") or "")
@@ -311,6 +318,10 @@ class _Check:
         try:
             r = U.diff(self._prepared, self._listing, self._volume_list, self._volumes_error,
                        file_based=self._file_based)
+            check = jsval.get(self._listing, "check_pending")
+            if jsval.truthy(check) and U.result_row({}, r)["state"] == "uptodate":
+                # Nothing new in a list that may be short: not known to be up to date.
+                r = U.needs_check(check)
         except Exception as e:  # noqa: BLE001 - the old handler's catch → check_failed
             r = {"error": "check_failed", "message": str(e) or type(e).__name__}
         self._begin()

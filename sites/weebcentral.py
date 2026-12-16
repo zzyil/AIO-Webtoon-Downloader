@@ -143,8 +143,8 @@ class WeebCentralSiteHandler(BaseSiteHandler):
         hand so that impit stayed ahead of the window-opening solver on desktop
         while the Android WebView — the only rung that exists there — went
         first. All of that is now expressed once, inside rescue_cf_html, whose
-        tiers are impit → embedder WebView → zendriver with the last two gated
-        on an opt-in permission. A per-file copy of that policy is exactly how
+        tiers are impit → embedder WebView → zendriver, where anything that asks
+        a person is gated on an opt-in permission. A per-file copy of that policy is exactly how
         sites/manhwaread.py and sites/madara.py drifted apart.
 
         Not a zstd problem. The comment here used to blame cloudscraper
@@ -154,6 +154,7 @@ class WeebCentralSiteHandler(BaseSiteHandler):
         installed. What actually fires this path is the 403/429/503 Cloudflare
         branch below.
         """
+        from .cf_state import pending_check
         from .crawlee_utils import (
             is_cf_challenge,
             rescue_cf_html,
@@ -181,8 +182,8 @@ class WeebCentralSiteHandler(BaseSiteHandler):
             errors.append(f"cloudscraper: {exc}")
 
         # ONE rung now, not three. rescue_cf_html owns the tier order itself
-        # (impit -> embedder WebView -> zendriver, with the two human-facing
-        # tiers gated on interactive_solve_allowed()), so the hand-rolled
+        # (impit -> embedder WebView -> zendriver, with whatever asks a
+        # person gated on interactive_solve_allowed()), so the hand-rolled
         # ladder that used to live here — including the embedder_only= dance
         # that existed purely to keep impit ahead of a window-opening solver on
         # desktop — is now a second copy of a policy that has a home. Two copies
@@ -195,7 +196,9 @@ class WeebCentralSiteHandler(BaseSiteHandler):
         except Exception as exc:
             errors.append(f"rescue: {exc}")
 
-        warn_cf_rescue(url, "; ".join(errors))
+        # Only a check is called one: a timeout ends here too, and its own error says so.
+        if pending_check(url):
+            warn_cf_rescue(url, "; ".join(errors))
         raise RuntimeError(
             f"WeebCentral {what} fetch failed: " + "; ".join(errors)
         )

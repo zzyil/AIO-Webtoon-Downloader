@@ -45,3 +45,14 @@ def _no_interactive_solve_leak():
         yield
     finally:
         _INTERACTIVE_SOLVE.reset(token)
+
+
+@pytest.fixture(autouse=True)
+def _no_site_check_leak():
+    """Every test starts with no Cloudflare check on record. sites/cf_state.py is
+    process-wide, which is per job in the app; here a check recorded by one
+    test made a later in-process --list-chapters report it."""
+    from sites import cf_state
+    cf_state.reset()
+    yield
+    cf_state.reset()

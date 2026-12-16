@@ -31,6 +31,7 @@ as a JSON string, and the classes below adapt that to the richer protocols:
       .waitForSelector(selector: String, timeoutMs: Int) -> Boolean
       .userAgent() -> String
       .cookies(url: String) -> String                        // raw "a=b; c=d" header
+      .passQuietly(url: String, rejected: String) -> String   // JSON {outcome, cookies, userAgent}
       .solveChallenge(url: String, timeoutMs: Int) -> String  // JSON {cookies, userAgent}
 
     decodeToPng(data: ByteArray) -> ByteArray
@@ -210,7 +211,15 @@ class _WebViewBackend:
     def solve_challenge(
         self, url: str, *, timeout_s: float = 45.0, interactive: bool = True
     ) -> Dict[str, Any]:
-        raw = self._bridge.solveChallenge(url, int(timeout_s * 1000))
+        return self._pass(self._bridge.solveChallenge(url, int(timeout_s * 1000)), url)
+
+    @_plain_errors
+    def pass_quietly(self, url: str, *, rejected: str = "") -> Dict[str, Any]:
+        return self._pass(self._bridge.passQuietly(url, rejected), url)
+
+    @staticmethod
+    def _pass(raw: Optional[str], url: str) -> Dict[str, Any]:
+        """The bridge's JSON as {outcome, cookies, user_agent}; outcome "" from solveChallenge."""
         try:
             data = json.loads(raw) if raw else {}
         except (TypeError, ValueError):
@@ -221,6 +230,7 @@ class _WebViewBackend:
         elif not isinstance(cookies, list):
             cookies = []
         return {
+            "outcome": str(data.get("outcome") or ""),
             "cookies": cookies,
             "user_agent": str(data.get("userAgent") or data.get("user_agent") or ""),
         }

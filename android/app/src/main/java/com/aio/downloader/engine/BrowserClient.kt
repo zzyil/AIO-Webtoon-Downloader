@@ -59,6 +59,7 @@ class BrowserClient(private val send: (id: Int, profile: String, op: String, arg
 
         override fun userAgent() = call(profile, "userAgent")
         override fun cookies(url: String) = call(profile, "cookies", url)
+        override fun passQuietly(url: String, rejected: String) = call(profile, "passQuietly", url, rejected)
         override fun solveChallenge(url: String, timeoutMs: Int) = call(profile, "solveChallenge", url, timeoutMs)
     }
 }
@@ -73,6 +74,7 @@ fun BrowserProfile.invokeOp(op: String, args: String): String {
         "waitForSelector" -> waitForSelector(a.getString(0), a.getInt(1)).toString()
         "userAgent" -> userAgent()
         "cookies" -> cookies(a.getString(0))
+        "passQuietly" -> passQuietly(a.getString(0), a.getString(1))
         "solveChallenge" -> solveChallenge(a.getString(0), a.getInt(1))
         else -> error("the browser has no operation $op")
     }

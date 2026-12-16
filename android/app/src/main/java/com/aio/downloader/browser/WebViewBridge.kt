@@ -11,6 +11,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import org.json.JSONObject
@@ -87,48 +88,7 @@ import kotlin.concurrent.withLock
  * error path re-bootstraps or fails the chapter, as after any load failure.
  */
 object WebViewBridge {
-
     const val TAG = "AioWeb"
-
-    /**
-     * Hosts whose check the user did not get through (declined, timed out, or
-     * the site kept asking). Searches and update checks leave these alone, or a
-     * sweep over twenty series of one site would ask twenty times. The next
-     * download forgets them ([BrowserSession.jobStarts]).
-     */
-    internal val unsolved: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
-
-    @Volatile
-    private var forcedChallenge = false
-
-    /**
-     * Make the NEXT navigation report a bot check, whether or not there is one.
-     *
-     * Debug seam, modelled on `AIO_COMIX_FORCE_WAF` (grep it in sites/comix.py):
-     * the interactive handoff is the piece hardest to reach on purpose — it
-     * needs a site that happens to be challenging right now — and a path nobody
-     * can exercise is a path that rots. Called from Python in
-     * the debug probe (tools/_s4_browser_device.py).
-     *
-     * CONSUMED, not just read, so one run tests exactly one challenge. What it
-     * proves is the plumbing: the notification, the Activity, the cookie
-     * capture, and the caller's error path when the user declines. What it
-     * canNOT prove is that a real clearance satisfies the origin afterwards —
-     * that needs a genuinely challenged site.
-     */
-    fun forceNextChallenge() {
-        forcedChallenge = true
-        // The per-host verdicts too, or a second forced challenge after a
-        // declined one is skipped and the seam looks broken.
-        unsolved.clear()
-    }
-
-    internal fun consumeForcedChallenge(): Boolean {
-        if (!forcedChallenge) return false
-        forcedChallenge = false
-        Log.i(TAG, "forced challenge consumed (debug seam)")
-        return true
-    }
 }
 
 /**
@@ -137,10 +97,12 @@ object WebViewBridge {
  */
 class BrowserSession(private val app: Context, private val label: String) {
     private val profiles = ConcurrentHashMap<String, ProfileBridge>()
-    private val offered: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
 
-    @Volatile
-    private var isDownload = false
+    /**
+     * Hosts whose check the user did not get through in this job (declined, timed
+     * out): not asked about again, or every further chapter would open the window.
+     */
+    internal val declined: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
 
     /** Checked before a WebView is made, so none appears after [close]'s cleanup ran. */
     @Volatile
@@ -149,20 +111,6 @@ class BrowserSession(private val app: Context, private val label: String) {
 
     fun forProfile(profile: String): ProfileBridge =
         profiles.getOrPut(profile) { ProfileBridge(app, this, profile, "$label/$profile") }
-
-    fun jobStarts(isDownload: Boolean) {
-        this.isDownload = isDownload
-        offered.clear()
-        if (isDownload) WebViewBridge.unsolved.clear()
-    }
-
-    /**
-     * May this job put [host]'s bot check in front of the user? Once per host
-     * and job, so a site that keeps serving its check cannot ask in a loop; and
-     * only a download asks about a host the user already did not get through.
-     */
-    internal fun mayAsk(host: String): Boolean =
-        (isDownload || host !in WebViewBridge.unsolved) && offered.add(host)
 
     /**
      * Destroys the WebViews; returns at once. The caller interrupts whoever still
@@ -216,6 +164,10 @@ class ProfileBridge internal constructor(
     private var pendingNav: ArrayBlockingQueue<Settled>? = null
     private var awaitingStart = false
 
+    /** The last HTTP error a main page was answered with, or 0. Only [pageState] reads it. */
+    @Volatile
+    private var httpStatus = 0
+
     /** True once at least one navigation has COMPLETED — see [ensurePrimed]. */
     @Volatile
     private var primed = false
@@ -228,41 +180,41 @@ class ProfileBridge internal constructor(
     // primitives only, structured data as JSON.
 
     /**
-     * Navigate and wait for the load to finish, then hand an interstitial to the
-     * user if one is in the way.
+     * Navigate and wait for the load to finish. A bot check counts as a loaded
+     * page: waiting for it to clear and asking a person are the caller's decisions
+     * (sites/mangafire_vrf.py `_ensure_cleared`, sites/playwright_utils.py),
+     * because only Python knows whether this call may interrupt anyone.
      *
      * `wait_until` is dropped at the Python adapter: WebView reports
      * `onPageFinished` and has no networkidle equivalent, and every caller in
      * the tree passes "domcontentloaded" anyway.
      */
-    override fun goto(url: String, timeoutMs: Int) = lock.withLock {
-        navigate(url, timeoutMs.toLong())
+    override fun goto(url: String, timeoutMs: Int) {
+        lock.withLock { navigate(url, timeoutMs.toLong()) }
+    }
 
-        if (!isShowingChallenge()) return@withLock
-        val host = hostOf(url)
-        if (!session.mayAsk(host)) {
-            // Already burned one human interaction on this host. Letting the
-            // caller proceed against the interstitial is better than prompting
-            // forever; it will fail with its own domain-specific message.
-            WebViewBridge.unsolved.add(host)
-            Log.w(TAG, "$logName: $host is still challenged and the user was asked before; continuing anyway")
-            return@withLock
-        }
-        Log.i(TAG, "$logName: $host is showing a bot check; handing it to the user")
-        // Throws when the user declines or the wait expires. That propagates as a
-        // Python exception, which is the honest outcome: MangaFire's bootstrap
-        // then reports "could not load https://mangafire.to: …" with the
-        // solver's reason, instead of the misleading "site reader not found:
-        // chunks 0 …" it would print after silently scanning an interstitial.
-        try {
-            ChallengeSolver.solve(appContext, url, CHALLENGE_SOLVE_TIMEOUT_MS)
-        } catch (e: InterruptedException) { // the job was stopped; the user refused nothing
-            throw e
-        } catch (e: Exception) {
-            WebViewBridge.unsolved.add(host)
-            throw e
-        }
-        navigate(url, timeoutMs.toLong())
+    /** [QuietPass], which uses pages of its own: not under `lock`. */
+    override fun passQuietly(url: String, rejected: String): String = QuietPass.get(appContext, url, rejected)
+
+    /**
+     * [QuietPass]'s half: load [url] and watch until the page is past its check,
+     * for at most [timeoutMs] in all. The last state seen; throws when the page
+     * could not be loaded. [earned]: the pass is there. Asked during the load too,
+     * because the page after a check may never come (a site's own server that is
+     * down took over 20 s, kunmanga.com 2026-12-16).
+     */
+    internal fun loadAndWatch(url: String, timeoutMs: Long, earned: () -> Boolean): PageState = lock.withLock {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        if (!navigate(url, timeoutMs, earned)) return@withLock PageState.Passed
+        var state = PageState.Loading
+        do {
+            if (earned()) return@withLock PageState.Passed
+            state = probeState() ?: state
+            val settled = state == PageState.Passed || state == PageState.Down || state == PageState.Blocked
+            if (settled) break
+            Thread.sleep(WATCH_POLL_MS)
+        } while (System.currentTimeMillis() < deadline)
+        state
     }
 
     /**
@@ -280,7 +232,7 @@ class ProfileBridge internal constructor(
     override fun content(): String = lock.withLock {
         // Python's adapter returns this string unchanged, so the JSON the page
         // hands back has to be decoded here.
-        decodeJsonString(evaluateJson(CONTENT_JS, ""))
+        decodeJsonString(evaluateJson(CONTENT_JS, "", CONTENT_TIMEOUT_MS))
     }
 
     /** True if [selector] appeared within the budget. Never throws on timeout. */
@@ -339,13 +291,8 @@ class ProfileBridge internal constructor(
         // Deliberately NOT holding `lock`: this navigates a DIFFERENT WebView
         // (the Activity's), and the wait is minutes long. Blocking this
         // profile's session for the duration would buy nothing.
-        //
-        // A host the user did not get through is not asked about again in this
-        // job: Python remembers only a solved check (crawlee_utils
-        // _cf_cookie_cache), so every further chapter would open the window. One
-        // that WAS solved may be asked again, once its cookies have expired there.
         val host = hostOf(url)
-        if (host in WebViewBridge.unsolved) {
+        if (host in session.declined) {
             throw IllegalStateException("the bot check on $host was not passed earlier in this job; not asking again")
         }
         val solved = try {
@@ -353,9 +300,10 @@ class ProfileBridge internal constructor(
         } catch (e: InterruptedException) { // the job was stopped; the user refused nothing
             throw e
         } catch (e: Exception) {
-            WebViewBridge.unsolved.add(host)
+            session.declined.add(host)
             throw e
         }
+        QuietPass.forget(host)
         return JSONObject()
             .put("cookies", solved.cookies)
             .put("userAgent", solved.userAgent)
@@ -364,7 +312,8 @@ class ProfileBridge internal constructor(
 
     // ── internals (all assume `lock` is held) ─────────────────────────────
 
-    private fun navigate(url: String, timeoutMs: Long) {
+    /** False when [enough] was true before the load finished; the load is then left to itself. */
+    private fun navigate(url: String, timeoutMs: Long, enough: (() -> Boolean)? = null): Boolean {
         val queue = ArrayBlockingQueue<Settled>(1)
         onMain {
             val view = ensureWebView()
@@ -372,13 +321,23 @@ class ProfileBridge internal constructor(
             // Set BEFORE loadUrl so the flag is already true when the first
             // callback lands. See the field's role in [Client.onPageFinished].
             awaitingStart = true
+            httpStatus = 0
             view.loadUrl(url)
         }
-        val settled = queue.poll(timeoutMs, TimeUnit.MILLISECONDS)
+        var settled: Settled?
+        if (enough == null) {
+            settled = queue.poll(timeoutMs, TimeUnit.MILLISECONDS)
+        } else {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            do {
+                settled = queue.poll(WATCH_POLL_MS, TimeUnit.MILLISECONDS)
+            } while (settled == null && !enough() && System.currentTimeMillis() < deadline)
+        }
         if (settled == null) {
             // Drop the registration so a late callback cannot settle the NEXT
             // navigation's queue.
             onMain { if (pendingNav === queue) pendingNav = null }
+            if (enough?.invoke() == true) return false
             throw RuntimeException("WebView[$profile]: $url did not finish loading within ${timeoutMs}ms")
         }
         // Set even on a failed load: the interface is injected at document start,
@@ -387,6 +346,7 @@ class ProfileBridge internal constructor(
         if (!settled.ok) {
             throw RuntimeException("WebView[$profile]: could not load $url — ${settled.payload}")
         }
+        return true
     }
 
     /**
@@ -408,7 +368,7 @@ class ProfileBridge internal constructor(
         navigate(ABOUT_BLANK, PRIME_TIMEOUT_MS)
     }
 
-    private fun evaluateJson(script: String, argJson: String): String {
+    private fun evaluateJson(script: String, argJson: String, timeoutMs: Long = EVAL_TIMEOUT_MS): String {
         ensurePrimed()
         val id = UUID.randomUUID().toString()
         val queue = ArrayBlockingQueue<Settled>(1)
@@ -417,9 +377,9 @@ class ProfileBridge internal constructor(
         try {
             val wrapped = buildEvalScript(id, script, argJson)
             onMain { ensureWebView().evaluateJavascript(wrapped, null) }
-            val settled = queue.poll(EVAL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            val settled = queue.poll(timeoutMs, TimeUnit.MILLISECONDS)
                 ?: throw RuntimeException(
-                    "WebView[$profile]: script did not settle within ${EVAL_TIMEOUT_MS}ms",
+                    "WebView[$profile]: script did not settle within ${timeoutMs}ms",
                 )
             if (!settled.ok) throw RuntimeException("WebView[$profile]: ${settled.payload}")
             return settled.payload
@@ -429,20 +389,21 @@ class ProfileBridge internal constructor(
         }
     }
 
-    /** Cheap "am I looking at an interstitial?" check. Never throws. */
-    private fun isShowingChallenge(): Boolean {
-        if (WebViewBridge.consumeForcedChallenge()) return true
-        return probeShowsChallenge()
-    }
-
-    private fun probeShowsChallenge(): Boolean = runCatching {
-        val probe = JSONObject(evaluateJson(CHALLENGE_PROBE_JS, ""))
-        looksLikeChallenge(
+    /** What the page shows now; null when it could not answer (it is being replaced, as a passed check does). */
+    private fun probeState(): PageState? = try {
+        val probe = JSONObject(evaluateJson(CHALLENGE_PROBE_JS, "", PROBE_TIMEOUT_MS))
+        pageState(
             title = probe.optString("title"),
             text = probe.optString("text"),
             marker = probe.optBoolean("marker"),
+            loading = probe.optBoolean("loading"),
+            httpStatus = httpStatus,
         )
-    }.getOrDefault(false)
+    } catch (e: InterruptedException) { // the job was stopped
+        throw e
+    } catch (e: Exception) {
+        null
+    }
 
     // ── main-thread plumbing ──────────────────────────────────────────────
 
@@ -548,6 +509,14 @@ class ProfileBridge internal constructor(
             pendingNav = null
         }
 
+        override fun onReceivedHttpError(
+            view: WebView?,
+            request: WebResourceRequest?,
+            response: WebResourceResponse?,
+        ) {
+            if (request?.isForMainFrame == true) httpStatus = response?.statusCode ?: 0
+        }
+
         /**
          * The shared renderer died (see the object header). Main thread. Returning
          * true keeps the app alive; this WebView cannot be used again.
@@ -592,8 +561,12 @@ class ProfileBridge internal constructor(
 
         const val SELECTOR_POLL_MS = 200L
 
-        /** How long the user has to tap through a check found mid-navigation. Twin: sites/browser_backend.py CHALLENGE_SOLVE_TIMEOUT_S. */
-        const val CHALLENGE_SOLVE_TIMEOUT_MS = 180_000L
+        /** [loadAndWatch]. A page replaced mid-probe never answers, so the probe needs a short limit of its own. */
+        const val WATCH_POLL_MS = 500L
+        const val PROBE_TIMEOUT_MS = 3_000L
+
+        /** [content] runs while a check may replace the page, and then never answers; its callers read again. */
+        const val CONTENT_TIMEOUT_MS = 15_000L
     }
 }
 

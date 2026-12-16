@@ -10,7 +10,6 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
-import org.json.JSONObject
 
 /**
  * [EnginePool]'s engines as Android processes: binds one [EngineService] per
@@ -94,7 +93,6 @@ class ServiceLauncher(private val app: Context) : EnginePool.Launcher {
 
         override fun run(job: String, outFd: Int, errFd: Int, statusFd: Int) {
             val e = checkNotNull(synchronized(this) { engine }) { "not connected" }
-            browser.jobStarts(isDownload = JSONObject(job).optString("kind") == "run")
             // Duplicates: the binder call sends its own copies, and the caller
             // (android_spawner.py) closes the originals.
             ParcelFileDescriptor.fromFd(outFd).use { out ->

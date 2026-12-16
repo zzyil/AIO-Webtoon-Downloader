@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from unittest.mock import patch, MagicMock
 
+import pytest
+
 from sites.search_orchestrator import search_all
 
 
@@ -329,6 +331,43 @@ def test_busy_site_is_a_notice_not_a_failure(tmp_path):
     assert "busysite" not in diagnostics["tested_sites"]
     assert "oksite" in diagnostics["tested_sites"]
     assert cache.is_blocked("busy.example") is False, "contention struck the host"
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_a_site_behind_a_check_is_a_notice_not_a_failure(tmp_path, raises):
+    """Whether the handler raises or swallows the refusal into no hits."""
+    from sites import cf_state
+    from sites.base import BaseSiteHandler
+
+    class _Checked(BaseSiteHandler):
+        name = "checkedsite"
+        domains = ("checked.example",)
+
+        def search(self, *a, **kw):
+            cf_state.note_check("https://checked.example/")
+            if raises:
+                raise RuntimeError("403")
+            return []
+
+    class _Empty(BaseSiteHandler):
+        name = "emptysite"
+        domains = ("empty.example",)
+
+        def search(self, *a, **kw):
+            return []
+
+    cache = _isolated_probe_cache(tmp_path, threshold=1, ttl_s=3600)
+    diagnostics = {}
+    try:
+        with patch("sites.iter_search_capable_handlers", lambda: iter([_Checked(), _Empty()])):
+            with patch("sites.get_handler_by_name", lambda _: None):
+                search_all("Some Series", MagicMock(return_value=MagicMock()), MagicMock(),
+                           probe_failure_cache=cache, diagnostics=diagnostics)
+    finally:
+        cf_state.reset()
+    assert [(h["site"], h["status"]) for h in diagnostics["site_health"]] == [("checkedsite", "needs_check")]
+    assert diagnostics["tested_sites"] == ["emptysite"]
+    assert cache.is_blocked("checked.example") is False
 
 
 # ────────────────────────────────────────────────────────────────────────

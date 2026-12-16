@@ -86,10 +86,14 @@ const val CHALLENGE_PROBE_JS: String = """
 () => {
   const d = document;
   const body = d.body ? (d.body.innerText || '') : '';
-  const marker = !!d.querySelector(
-    '#challenge-form, #challenge-running, #cf-chl-widget, [id^="cf-chl"], script[src*="challenge-platform"]'
+  // _cf_chl_opt: the check's own settings. Not any challenge-platform script: pages
+  // behind Cloudflare without a check load one too (.../scripts/jsd/main.js).
+  const marker = !!window._cf_chl_opt || !!d.querySelector(
+    '#challenge-form, #challenge-running, #cf-chl-widget, [id^="cf-chl"], ' +
+    'script[src*="challenge-platform"]:not([src*="/jsd/"])'
   );
-  return { title: d.title || '', text: body.slice(0, 4000), marker: marker, url: location.href };
+  return { title: d.title || '', text: body.slice(0, 4000), marker: marker, url: location.href,
+           loading: d.readyState === 'loading' };
 }
 """
 
@@ -140,6 +144,27 @@ fun looksLikeChallenge(title: String, text: String, marker: Boolean): Boolean {
     val haystack = (title + "\n" + text).lowercase()
     return CHALLENGE_PHRASES.any { it in haystack }
 }
+
+/** What a page that may be behind a check shows. Down: past the check, but the site's own server failed. */
+enum class PageState { Loading, Check, Blocked, Down, Passed }
+
+/**
+ * [CHALLENGE_PROBE_JS]'s answer as one verdict. Order matters: Cloudflare's page
+ * for a server that is down, and its block page, both name a "Ray ID", which
+ * [looksLikeChallenge] takes for a check. [httpStatus]: 0 when the page came without an error.
+ */
+fun pageState(title: String, text: String, marker: Boolean, loading: Boolean, httpStatus: Int): PageState = when {
+    marker -> PageState.Check
+    isServerDown(httpStatus) -> PageState.Down
+    looksLikeBlock(text) -> PageState.Blocked
+    looksLikeChallenge(title, text, marker = false) -> PageState.Check
+    loading || (title.isBlank() && text.isBlank()) -> PageState.Loading
+    else -> PageState.Passed
+}
+
+/** The cf_clearance in a raw `a=b; c=d` cookie header, or "". */
+fun clearanceIn(cookies: String): String =
+    cookies.split(';').map { it.trim() }.firstOrNull { it.startsWith("cf_clearance=") }?.substringAfter('=').orEmpty()
 
 private const val CHALLENGE_MAX_BODY_CHARS = 2_000
 

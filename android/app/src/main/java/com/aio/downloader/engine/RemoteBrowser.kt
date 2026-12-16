@@ -29,9 +29,6 @@ class BrowserServer(app: Context, label: String) : IBrowser.Stub() {
     // A thread per call in flight: a call blocks for as long as its page takes.
     private val calls = Executors.newCachedThreadPool { Thread(it, "browser-$label").apply { isDaemon = true } }
 
-    /** The engine is about to get its job. A download may ask the user more ([BrowserSession.mayAsk]). */
-    fun jobStarts(isDownload: Boolean) = session.jobStarts(isDownload)
-
     override fun call(
         id: Int, profile: String, op: String, args: String?, argsFile: ParcelFileDescriptor?, reply: IBrowserReply,
     ) {

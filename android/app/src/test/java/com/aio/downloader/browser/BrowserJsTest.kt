@@ -42,6 +42,28 @@ class BrowserJsTest {
         assertFalse(looksLikeBlock("Chapter 12: You have been blocked"))
     }
 
+    private fun state(title: String = "", text: String = "", marker: Boolean = false, loading: Boolean = false, http: Int = 0) =
+        pageState(title, text, marker, loading, http)
+
+    @Test
+    fun `a page is past its check only when it shows something else`() {
+        assertEquals(PageState.Check, state("Just a moment...", "x.org", http = 403))
+        assertEquals(PageState.Check, state("x.org", "", marker = true))
+        assertEquals(PageState.Loading, state())
+        assertEquals(PageState.Loading, state("Series", "half a page", loading = true))
+        assertEquals(PageState.Passed, state("Series", "Chapter 1"))
+        // Both name a Ray ID, as a check does.
+        assertEquals(PageState.Blocked, state("x", "Sorry, you have been blocked\nCloudflare Ray ID: a69", http = 403))
+        assertEquals(PageState.Down, state("x | 525", "SSL handshake failed\nCloudflare Ray ID: a69", http = 525))
+    }
+
+    @Test
+    fun `the clearance is read out of the cookie header`() {
+        assertEquals("a=b.c", clearanceIn("x=1; cf_clearance=a=b.c; y=2"))
+        assertEquals("", clearanceIn("not_cf_clearance=1"))
+        assertEquals("", clearanceIn(""))
+    }
+
     @Test
     fun `awaits a returned promise`() {
         // THE reason this wrapper exists. evaluateJavascript hands back the

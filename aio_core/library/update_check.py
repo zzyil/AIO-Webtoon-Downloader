@@ -243,6 +243,28 @@ def parse_listing(stdout: str) -> Any:
     return None
 
 
+def needs_check(host: Any) -> dict:
+    """The check result for a site that showed a Cloudflare check instead of its chapters."""
+    return {"error": "needs_check",
+            "message": f"{jsval.string(host)} is showing a Cloudflare check that did not clear by "
+                       "itself, so its chapters could not be read. A download can ask you to pass it."}
+
+
+def listing_needs_check(reply: dict) -> Optional[dict]:
+    """The check result when the run ended because the site could not be read: its
+    last JSON line is {"error": "needs_check", "host"} or {"error": "unreadable",
+    "host", "reason"}, and it exits 1 (aio-dl.py _exit_if_check_pending)."""
+    if reply.get("cancelled"):
+        return None
+    parsed = parse_listing(reply.get("stdout") or "")
+    if isinstance(parsed, dict) and parsed.get("error") == "needs_check":
+        return needs_check(parsed.get("host"))
+    if isinstance(parsed, dict) and parsed.get("error") == "unreadable":
+        return {"error": "check_failed",
+                "message": f"{jsval.string(parsed.get('host'))} could not be read: {jsval.string(parsed.get('reason'))}"}
+    return None
+
+
 def run_error(reply: dict) -> Optional[str]:
     """The message main.js's runList rejected with, or None for a clean exit
     (the caller then parses stdout). "aborted" for a cancelled run."""

@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 from sites import browser_backend as bb
+from sites import cf_state
 from sites import crawlee_utils
 from sites.madara import MadaraSiteHandler
 from sites.mangathemesia import MangaThemesiaSiteHandler
@@ -110,11 +111,25 @@ class FakeChallengeBackend:
         self.solved: List[str] = []
         self.timeouts: List[float] = []
         self.solve_error: Optional[Exception] = None
+        # What each hidden page finds, last one repeated: an outcome, or
+        # ("passed", "<clearance>").
+        self.quiet: List[Any] = ["check"]
+        self.rejected: List[str] = []
 
     # -- the parts get_cf_session uses ------------------------------------
     @property
     def supports_challenge_solving(self) -> bool:
         return True
+
+    def pass_quietly(self, url: str, *, rejected: str = "") -> Dict[str, Any]:
+        self.rejected.append(rejected)
+        got = self.quiet.pop(0) if len(self.quiet) > 1 else self.quiet[0]
+        if isinstance(got, Exception):
+            raise got
+        if isinstance(got, str):
+            return {"outcome": got, "cookies": [], "user_agent": ""}
+        return {"outcome": "passed", "user_agent": "WebView-UA",
+                "cookies": [{"name": "cf_clearance", "value": got[1]}]}
 
     def solve_challenge(
         self, url: str, *, timeout_s: float = 45.0, interactive: bool = True
@@ -189,6 +204,41 @@ def clean_registry():
     with crawlee_utils._cf_cookie_lock:
         crawlee_utils._cf_cookie_cache.clear()
     crawlee_utils._cf_warn_seen.clear()
+    cf_state.reset()
+
+
+class FakeSite:
+    """example.org over plain HTTP: `check` until a request carries a clearance in
+    `accepts`. Replaces requests for both clients the rescue uses."""
+
+    def __init__(self) -> None:
+        self.accepts: set = set()
+        self.refusal = (403, CHALLENGE_HTML)
+        self.error: Optional[Exception] = None
+        self.seen: List[tuple] = []  # (clearance, user agent)
+
+    def send(self, session, request, **kw):
+        import requests
+
+        if self.error is not None:
+            raise self.error
+        cookie = request.headers.get("Cookie") or ""
+        pass_ = cookie.partition("cf_clearance=")[2].split(";")[0]
+        self.seen.append((pass_, request.headers.get("User-Agent")))
+        r = requests.Response()
+        r.status_code, body = (200, SOLVED_HTML) if pass_ in self.accepts else self.refusal
+        r._content, r.encoding, r.url, r.request = body.encode(), "utf-8", request.url, request
+        return r
+
+
+@pytest.fixture
+def site(monkeypatch):
+    import requests
+
+    fake = FakeSite()
+    monkeypatch.setattr(requests.Session, "send", lambda self, request, **kw: fake.send(self, request, **kw))
+    monkeypatch.setattr(crawlee_utils, "IMPIT_AVAILABLE", False)
+    return fake
 
 
 @pytest.fixture
@@ -656,7 +706,7 @@ def test_impit_tier_is_never_gated(monkeypatch):
     )
 
 
-def test_impit_returning_a_challenge_is_not_mistaken_for_a_rescue(android, monkeypatch):
+def test_impit_returning_a_challenge_is_not_mistaken_for_a_rescue(android, site, monkeypatch):
     """A challenged body from impit must fall through to the next tier, not be
     returned as the page — that IS the defect this whole seam exists to stop."""
     monkeypatch.setattr(crawlee_utils, "IMPIT_AVAILABLE", True)
@@ -934,3 +984,217 @@ def test_make_request_warns_but_still_returns_the_challenged_response(monkeypatc
     assert out is not None, "make_request must still return the response"
     assert out.text == CHALLENGE_HTML, "the body a rescue would inspect must survive"
     assert warned == ["detected"], "the challenge must be reported once"
+
+
+# --------------------------------------------------------------------------
+# The quiet pass (Android): any job, no person. Cross-file: QuietPass.kt,
+# crawlee_utils._embedder_pass.
+# --------------------------------------------------------------------------
+
+URL = "https://example.org/series/x"
+
+
+def test_a_background_job_gets_past_a_check_quietly(android, site):
+    android.quiet = [("passed", "good")]
+    site.accepts = {"good"}
+
+    assert crawlee_utils.rescue_cf_html(URL) == SOLVED_HTML
+    assert android.solved == [], "a background job showed the window"
+    # A pass works only with the user agent that earned it.
+    assert site.seen[-1] == ("good", "WebView-UA")
+    assert cf_state.pending_check(URL) is None
+
+
+def test_a_moved_site_leaves_no_check_on_record(android, site):
+    """ravenscans.com answers from ravenscans.org: the hook recorded the new host,
+    and passing the check under the old one left it there."""
+    cf_state.note_check("https://moved.example/")
+    android.quiet = [("passed", "good")]
+    site.accepts = {"good"}
+    real = site.send
+
+    def send(session, request, **kw):
+        r = real(session, request, **kw)
+        r.url = "https://moved.example/series/x"
+        return r
+
+    site.send = send
+    crawlee_utils.rescue_cf_html(URL)
+    assert cf_state.pending_check("moved.example") is None
+
+
+def test_a_refused_saved_pass_is_replaced(android, site):
+    android.quiet = [("passed", "old"), ("passed", "new")]
+    site.accepts = {"new"}
+
+    assert crawlee_utils.rescue_cf_html(URL) == SOLVED_HTML
+    assert android.rejected == ["", "old"]
+    assert android.solved == []
+
+
+def test_only_a_download_asks_and_only_after_the_quiet_pass(android, site):
+    site.accepts = {"solved"}
+    with pytest.raises(crawlee_utils.InteractiveSolveBlocked):
+        crawlee_utils.rescue_cf_html(URL)
+    assert android.solved == []
+    assert cf_state.pending_check(URL) == "example.org"
+
+    with crawlee_utils.interactive_solving(True):
+        assert crawlee_utils.rescue_cf_html(URL) == SOLVED_HTML
+    assert len(android.solved) == 1 and len(android.rejected) == 2
+    assert cf_state.pending_check(URL) is None
+
+
+def test_a_pass_only_the_browser_can_use_does_not_open_the_window(android, site):
+    """The site takes the browser but not the HTTP client: the window would earn
+    the same pass again, once per chapter."""
+    android.quiet = [("passed", "same")]
+    with crawlee_utils.interactive_solving(True):
+        with pytest.raises(RuntimeError, match="but not the downloader"):
+            crawlee_utils.rescue_cf_html(URL)
+    assert android.solved == []
+
+
+def test_a_blocked_connection_is_not_called_a_check(android, site):
+    android.quiet = ["blocked"]
+    site.refusal = (403, "<title>Attention Required!</title>Sorry, you have been blocked. Cloudflare Ray ID: 1")
+    with crawlee_utils.interactive_solving(True):
+        with pytest.raises(RuntimeError, match="has blocked this connection"):
+            crawlee_utils.rescue_cf_html(URL)
+    assert android.solved == []
+    assert cf_state.pending_check(URL) is None
+
+
+def test_a_bare_403_whose_page_shows_a_check_is_recorded(android, site):
+    site.refusal = (403, "Forbidden")
+    with pytest.raises(RuntimeError):
+        crawlee_utils.rescue_cf_html(URL)
+    assert cf_state.pending_check(URL) == "example.org"
+
+
+def test_a_dead_server_behind_the_check_is_recorded_with_its_own_reason(android, site):
+    """Madara keeps the check's page when the rescue fails, so an update check
+    read a dead site's empty list as "up to date" (kunmanga.com, 2026-12-16)."""
+    import requests
+
+    real = site.send
+
+    def send(session, request, **kw):
+        if "good" in (request.headers.get("Cookie") or ""):
+            site.refusal = (522, "")
+        return real(session, request, **kw)
+
+    site.send = send
+    android.quiet = [("passed", "good")]
+    with pytest.raises(requests.HTTPError):
+        crawlee_utils.rescue_cf_html(URL)
+    assert cf_state.pending_check(URL) is None, "a dead server is not a check"
+    host, why = cf_state.unread(object(), URL)
+    assert host == "example.org" and "522" in why
+
+
+@pytest.mark.parametrize("failure", ["timeout", 429, 503])
+def test_a_failure_without_a_check_is_reported_as_what_it_is(android, site, capsys, failure):
+    """Every one of these used to be logged as a Cloudflare check needing a human."""
+    import requests
+
+    if failure == "timeout":
+        site.error = requests.exceptions.ReadTimeout("read timed out")
+    else:
+        site.refusal = (failure, "try later")
+
+    def make_request(url, scraper):
+        return requests.get(url)
+
+    with pytest.raises(RuntimeError) as e:
+        WeebCentralSiteHandler()._fetch_html(URL, FakeScraper(), make_request, "search")
+    assert ("timed out" if failure == "timeout" else str(failure)) in str(e.value)
+    assert android.rejected == [] and android.solved == []
+    assert "Cloudflare" not in capsys.readouterr().err
+    assert cf_state.pending_check(URL) is None
+
+
+# --------------------------------------------------------------------------
+# sites/cf_state.py
+# --------------------------------------------------------------------------
+
+
+def test_the_shared_session_records_checks_and_forgets_passed_ones(site):
+    """Handlers swallow a refusal in many places; the session sees every answer."""
+    import requests
+    from sites.http_session import create_http_session
+
+    def answer(status, headers):
+        def send(request, **kw):
+            r = requests.Response()
+            r.status_code, r.url, r.request = status, request.url, request
+            r._content = b""
+            r.headers.update(headers)
+            return requests.sessions.dispatch_hook("response", request.hooks, r, **kw)
+        return send
+
+    s = create_http_session()
+    for status, headers, pending in [
+        (403, {"cf-mitigated": "challenge"}, "example.org"),
+        (403, {}, "example.org"),  # says nothing either way
+        (200, {}, None),
+        (403, {}, None),
+        (503, {"CF-Mitigated": "Challenge"}, "example.org"),
+        (522, {}, "example.org"),
+        (404, {}, None),
+    ]:
+        s.send = answer(status, headers)
+        s.get("https://www.example.org/x")
+        assert cf_state.pending_check("example.org") == pending, (status, headers)
+
+
+def test_pending_for_matches_domains_and_their_subdomains_only():
+    from types import SimpleNamespace
+
+    cf_state.note_check("https://api.example.org/x")
+    assert cf_state.pending_for(SimpleNamespace(domains=("www.example.org",))) == "api.example.org"
+    assert cf_state.pending_for(SimpleNamespace(domains=("ample.org",), base_url=None)) is None
+    cf_state.note_check("other.net")
+    assert cf_state.pending_for(SimpleNamespace(base_url="https://other.net")) == "other.net"
+
+
+# --------------------------------------------------------------------------
+# playwright_utils on an embedder: a check is never returned as the page
+# --------------------------------------------------------------------------
+
+
+def _fetch_page(monkeypatch, backend, bodies):
+    from sites import playwright_utils
+
+    left = list(bodies)
+    backend.content = lambda: left.pop(0) if len(left) > 1 else left[0]
+    monkeypatch.setattr(playwright_utils, "_CHECK_CLEAR_S", 0.0)
+    monkeypatch.setattr(playwright_utils.time, "sleep", lambda s: None)
+    return playwright_utils.fetch_html_playwright(URL, wait_time=0)
+
+
+def test_a_page_whose_check_stays_raises_in_the_background(android, monkeypatch):
+    with pytest.raises(crawlee_utils.InteractiveSolveBlocked):
+        _fetch_page(monkeypatch, android, [CHALLENGE_HTML])
+    assert cf_state.pending_check(URL) == "example.org"
+
+
+def test_a_page_goes_on_after_the_person_passed_the_check(android, monkeypatch):
+    with crawlee_utils.interactive_solving(True):
+        html = _fetch_page(monkeypatch, android, [CHALLENGE_HTML, CHALLENGE_HTML, SOLVED_HTML])
+    assert html == SOLVED_HTML and android.solved == [URL]
+    assert cf_state.pending_check(URL) is None
+
+
+def test_manhuaus_goes_through_the_rescue(android, site):
+    """It had none (a real check, 2026-12-16), so the hidden page was never tried."""
+    import requests
+    from sites.manhuaus import ManhuaUSSiteHandler
+
+    android.quiet = [("passed", "good")]
+    site.accepts = {"good"}
+    scraper = requests.Session()
+    ctx = ManhuaUSSiteHandler().fetch_comic_context(
+        "https://manhuaus.com/manga/x/", scraper, lambda url, s: s.get(url))
+    assert ctx.title == "Solved Series"
+    assert scraper.cookies.get("cf_clearance") == "good"

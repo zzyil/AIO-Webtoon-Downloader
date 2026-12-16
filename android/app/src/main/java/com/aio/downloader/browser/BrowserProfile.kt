@@ -12,7 +12,7 @@ package com.aio.downloader.browser
  * method added here also needs its line in that file's `invokeOp`.
  */
 interface BrowserProfile {
-    /** Navigates and waits for the load. */
+    /** Navigates and waits for the load. A bot check is a loaded page. */
     fun goto(url: String, timeoutMs: Int)
 
     /** A JS function expression; argJson "" = no argument. Returns the resolved value as JSON. */
@@ -24,6 +24,12 @@ interface BrowserProfile {
     /** Raw `a=b; c=d` header text. */
     fun cookies(url: String): String
 
-    /** JSON `{cookies, userAgent}`. */
+    /**
+     * Past [url]'s check without asking anybody (QuietPass.kt). [rejected]: the
+     * cf_clearance just refused, or "". JSON `{outcome, cookies, userAgent}`.
+     */
+    fun passQuietly(url: String, rejected: String): String
+
+    /** Asks the person. JSON `{cookies, userAgent}`. */
     fun solveChallenge(url: String, timeoutMs: Int): String
 }

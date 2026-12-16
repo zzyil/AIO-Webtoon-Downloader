@@ -81,6 +81,10 @@ class FakeProfileBridge:
         self._maybe_raise("solveChallenge")
         return self.solve_result
 
+    def passQuietly(self, url, rejected):  # noqa: N802 — Kotlin name
+        self.calls.append(("passQuietly", url, rejected))
+        return '{"outcome": "passed", "cookies": "cf_clearance=abc", "userAgent": "UA/1.0"}'
+
 
 @pytest.fixture
 def bridge():
@@ -280,7 +284,14 @@ def test_solve_challenge_accepts_a_prebuilt_cookie_list(backend, bridge):
 def test_solve_challenge_survives_a_malformed_payload(backend, bridge):
     bridge.solve_result = "<html>not json</html>"
     got = backend.solve_challenge("https://x.org/")
-    assert got == {"cookies": [], "user_agent": ""}
+    assert got == {"outcome": "", "cookies": [], "user_agent": ""}
+
+
+def test_pass_quietly_crosses_with_the_refused_clearance(backend, bridge):
+    got = backend.pass_quietly("https://x.org/", rejected="old")
+    assert bridge.calls[-1] == ("passQuietly", "https://x.org/", "old")
+    assert got["outcome"] == "passed" and got["user_agent"] == "UA/1.0"
+    assert got["cookies"][0]["value"] == "abc"
 
 
 # --------------------------------------------------------------------------

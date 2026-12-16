@@ -781,3 +781,44 @@ def test_cancel_between_a_series_two_listings_starts_no_second_one(tmp_path):
     assert not eng.running and not eng.queued
     assert ev.progress()[-1]["aborted"] is True
     upd.stop()
+
+
+# A site showing a Cloudflare check must never read as "up to date"
+# (aio-dl.py _exit_if_check_pending prints the JSON; sites/cf_state.py keeps the record).
+
+BLOCKED = '{"error": "needs_check", "host": "x.org"}'
+
+
+def one_row(sweep_lib, stdout, code):
+    """A's row after its listing ended with this output (A has chapter 1)."""
+    data, entries = sweep_lib
+    upd, eng, ev = make_updates(data, entries[:1])
+    call(upd, "core.updates.startSweep", {"opts": {}})
+    ev.wait(lambda e: len(eng.running) == 1)
+    op = eng.running.popitem()[1]
+    op.on_done({"exitCode": code, "signal": None, "timedOut": False, "cancelled": False,
+                "spawnError": None, "stdout": stdout, "stderrTail": "x"})
+    ev.wait(lambda e: "done" in kinds(e))
+    upd.stop()
+    return next(p["row"] for p in ev.progress() if p["kind"] == "completed")
+
+
+def test_a_listing_stopped_by_a_check_is_an_error_row(sweep_lib):
+    row = one_row(sweep_lib, "T (hid=x)\n" + BLOCKED, 1)
+    assert (row["state"], row["error"]) == ("error", "needs_check")
+    assert "x.org" in row["errorMessage"] and "Cloudflare" in row["errorMessage"]
+
+
+def test_a_site_that_fails_past_its_check_gives_its_own_reason(sweep_lib):
+    row = one_row(sweep_lib, '{"error": "unreadable", "host": "x.org", "reason": "522 Server Error"}', 1)
+    assert (row["state"], row["error"]) == ("error", "check_failed")
+    assert row["errorMessage"] == "x.org could not be read: 522 Server Error"
+
+
+def test_a_list_cut_by_a_check_is_not_up_to_date_but_still_shows_what_is_new(sweep_lib):
+    def cut(chapters):
+        return json.dumps({**json.loads(listing(chapters).strip().split("\n")[-1]), "check_pending": "x.org"})
+
+    assert one_row(sweep_lib, cut([1, 2]), 0)["state"] == "found"
+    assert one_row(sweep_lib, cut([1]), 0)["error"] == "needs_check"
+    assert one_row(sweep_lib, listing([1]), 0)["state"] == "uptodate"

@@ -6,17 +6,21 @@ Three strategies are provided:
 2. zendriver (CDP-based Chrome with built-in CF challenge solver) — for Cloudflare-protected
    sites. Uses zendriver's cloudflare module to interact with and solve CF challenges.
 3. an embedder-supplied browser (sites/browser_backend.py) — Android installs its in-app
-   WebView here, which shows the challenge to the person holding the phone. get_cf_session
-   prefers it over zendriver when one is installed.
+   WebView here. A hidden page usually clears the check by itself (pass_quietly, any job);
+   failing that, a download shows it to the person holding the phone (solve_challenge).
+   get_cf_session prefers it over zendriver when one is installed.
 
 Because of (3), **zendriver is no longer the only CF solver**. Handlers must ask
 `cf_solver_available()` before deciding they cannot rescue a challenge; gating on
 `ZENDRIVER_AVAILABLE` makes the whole rescue vanish on any platform without it (grep
 cf_solver_available for the four handlers this bit).
 
-Strategies 2 and 3 put a challenge in front of a PERSON, so they are additionally
-gated on `interactive_solve_allowed()` — an opt-in, dynamically-scoped permission
-that only a foreground download grants. Strategy 1 is headless and always available.
+Strategy 2 and the second half of 3 put a challenge in front of a PERSON, so they are
+additionally gated on `interactive_solve_allowed()` — an opt-in, dynamically-scoped
+permission that only a foreground download grants. The rest is always available.
+
+Hosts whose check was not passed are recorded in sites/cf_state.py, so that a
+search or an update check can tell "blocked" from "nothing there".
 Read the "TWO SEPARATE QUESTIONS" block further down before touching either gate.
 
 All functions are synchronous and safe to call from multiprocessing subprocesses.
@@ -29,6 +33,8 @@ from contextlib import contextmanager as _contextmanager
 from contextvars import ContextVar as _ContextVar
 from typing import TYPE_CHECKING, List, Optional
 from urllib.parse import urljoin
+
+from . import cf_state as _cf_state
 
 if TYPE_CHECKING:  # `ContextVar[bool]` in an annotation, without the runtime import
     from contextvars import ContextVar
@@ -305,26 +311,105 @@ async def _solve_cf_async(
             pass
 
 
-def get_cf_session(base_url: str) -> "requests.Session":
+# One solve per host at a time, so workers of different sites do not wait for each
+# other's check. Desktop windows still open one at a time (_zendriver_lock).
+_cf_solve_locks: dict = {}
+_zendriver_lock = _threading.Lock()
+
+
+def _clearance(cookies) -> str:
+    """The cf_clearance value in a [{name, value}] list, or ""."""
+    return next((c.get("value") or "" for c in cookies or [] if c.get("name") == "cf_clearance"), "")
+
+
+def _block_background_solve(base_url: str, domain: str, why: str = "") -> None:
+    """Raises InteractiveSolveBlocked, after saying once per host what would help."""
+    warn_cf_rescue(
+        base_url,
+        "needs a human to solve it, and this is a background "
+        "operation (search / probe / update-check). Not opening a "
+        "browser; re-run this series as a download to solve it once.",
+        kind="background",
+    )
+    raise InteractiveSolveBlocked(
+        f"Cloudflare solve for {domain} needs an interactive browser, "
+        f"which is not permitted in this context" + (f" ({why})" if why else "")
+    )
+
+
+def ask_person_to_pass(base_url: str) -> dict:
+    """Show the check at *base_url* to the person, through the embedder's browser
+    (Android's window), and return {cookies, user_agent}. Needs the permission
+    (interactive_solve_allowed); raises InteractiveSolveBlocked without it.
+
+    For callers that already watched the check fail to clear by itself:
+    _embedder_pass here, mangafire_vrf._ensure_cleared, playwright_utils.
+    """
+    from . import browser_backend as _bb
+
+    domain = _urlparse(base_url).netloc
+    if not interactive_solve_allowed():
+        _block_background_solve(base_url, domain)
+    backend = _bb.custom_backend("cf")
+    if backend is None or not backend.supports_challenge_solving:
+        raise RuntimeError("no in-app browser to show the check in")
+    result = backend.solve_challenge(base_url, timeout_s=_bb.CHALLENGE_SOLVE_TIMEOUT_S)
+    with _cf_cookie_lock:
+        _cf_cookie_cache[domain] = {"cookies": result["cookies"], "user_agent": result["user_agent"],
+                                    "ts": _time.time()}
+    return result
+
+
+def _embedder_pass(backend, base_url: str, domain: str, rejected: Optional[str], check_seen: bool) -> dict:
+    """The embedder's two steps: quietly (any job), then a person (downloads only).
+
+    `rejected` is the clearance the site just refused, "" when it refused a
+    session without one, None when nothing was tried yet. A quiet pass that brings
+    the same one back cannot help: the site takes the browser but not this
+    process's HTTP client, and a window would only earn that pass again.
+    """
+    try:
+        got = backend.pass_quietly(base_url, rejected=rejected or "")
+    except Exception:
+        # Not loaded, or too many checks at once. A download can still show the window.
+        if not (check_seen and interactive_solve_allowed()):
+            raise
+        return ask_person_to_pass(base_url)
+    outcome = got.get("outcome")
+    if outcome == "passed":
+        if rejected is not None and _clearance(got["cookies"]) == rejected:
+            raise RuntimeError(f"{domain} lets the in-app browser through, but not the downloader")
+        return got
+    if outcome == "blocked":
+        raise RuntimeError(f"{domain} has blocked this connection; wait, or use another source")
+    _cf_state.note_check(base_url)  # the hidden page saw it, even if the HTTP client did not
+    return ask_person_to_pass(base_url)
+
+
+def get_cf_session(
+    base_url: str, *, rejected: Optional[str] = None, check_seen: bool = True
+) -> "requests.Session":
     """Return a requests.Session pre-loaded with valid CF cookies for *base_url*.
 
-    If cached cookies are still fresh they are reused; otherwise a visible
-    Chrome window opens, solves the CF challenge, captures cookies, then closes.
-    All subsequent requests through the returned session pass CF checks.
+    Cached cookies are reused while fresh. Otherwise:
+      * with an embedder browser (Android): the pass its cookie store holds, or
+        one a hidden page earns by itself; for a download, then the window. The
+        session takes that browser's User-Agent: a pass works with no other
+        (measured 2026-12-16).
+      * on desktop: a visible Chrome window, for a download only.
 
     Args:
         base_url: Any URL on the target domain (used to identify / solve CF).
-
-    Returns:
-        requests.Session with CF cookies and matching User-Agent set.
+        rejected: The cf_clearance the site just refused ("" = refused without
+            one). Embedder only: skips a cached or saved pass equal to it.
+        check_seen: False when the site refused this client without showing a
+            check. A background call then reports no check; an embedder's hidden
+            page may still find one.
 
     Raises:
-        RuntimeError: If zendriver is not available or the solve fails.
+        InteractiveSolveBlocked: a person is needed and this call may not ask.
+        RuntimeError: no solver, or the solve failed.
     """
-    # An embedder-supplied browser that can solve challenges takes precedence
-    # over zendriver. On Android that's the WebView, where the "interactive"
-    # solve is genuinely better than on desktop: there's a real Chromium with a
-    # real UA, and the user just taps the checkbox.
     # Cross-file: sites/browser_backend.py:custom_backend.
     from . import browser_backend as _bb
 
@@ -339,61 +424,47 @@ def get_cf_session(base_url: str) -> "requests.Session":
     import asyncio as _asyncio
 
     domain = _urlparse(base_url).netloc
-
     with _cf_cookie_lock:
-        cached = _cf_cookie_cache.get(domain)
-        now = _time.time()
-        if cached and now - cached["ts"] < _CF_COOKIE_TTL:
-            cookies = cached["cookies"]
-            user_agent = cached["user_agent"]
-        else:
-            # THE interactive gate, and it lives here rather than at the four
-            # handler call sites for one reason: this is the only line in the
-            # process that actually costs a human anything. Everything above it
-            # — the cookie cache, and therefore every request a background
-            # search makes against a host some earlier download already solved —
-            # stays free and ungated, so the gate cannot cost a rescue that was
-            # never going to interrupt anyone.
-            #
-            # Raised, not returned-empty: callers already treat a raising solve
-            # as "keep the challenged body and warn" (madara / mangathemesia /
-            # manhwaread) or "try the next rung" (weebcentral), so the blocked
-            # path reuses proven handling instead of adding a second one.
-            if not interactive_solve_allowed():
-                warn_cf_rescue(
-                    base_url,
-                    "needs a human to solve it, and this is a background "
-                    "operation (search / probe / update-check). Not opening a "
-                    "browser; re-run this series as a download to solve it once.",
-                    kind="background",
-                )
-                raise InteractiveSolveBlocked(
-                    f"Cloudflare solve for {domain} needs an interactive browser, "
-                    f"which is not permitted in this context"
-                )
-            # Probe for a Patchright/Playwright Chromium up-front so
-            # zendriver doesn't blow up with "could not find a valid
-            # browser binary" on sandboxed boxes (Windows Sandbox /
-            # WDAG, the Electron bundle's slim Python env). When the
-            # probe returns None, the call still goes through with
-            # browser_executable_path=None and zendriver's default
-            # lookup runs unchanged — so installs with system Chrome
-            # behave exactly as before.
+        solve_lock = _cf_solve_locks.setdefault(domain, _threading.Lock())
+
+    with solve_lock:
+        with _cf_cookie_lock:
+            got = _cf_cookie_cache.get(domain)
+        if got and _time.time() - got["ts"] >= _CF_COOKIE_TTL:
+            got = None
+        if got and _use_backend and rejected is not None and _clearance(got["cookies"]) == rejected:
+            got = None
+        if not got:
             if _use_backend:
-                result = _backend.solve_challenge(
-                    base_url, timeout_s=_bb.CHALLENGE_SOLVE_TIMEOUT_S)
+                got = _embedder_pass(_backend, base_url, domain, rejected, check_seen)
             else:
-                browser_path = _find_patchright_chromium()
-                result = _asyncio.run(
-                    _solve_cf_async(base_url, browser_executable_path=browser_path)
-                )
-            cookies = result["cookies"]
-            user_agent = result["user_agent"]
-            _cf_cookie_cache[domain] = {"cookies": cookies, "user_agent": user_agent, "ts": now}
+                # THE interactive gate for desktop, at the one line that costs a
+                # human anything: everything above it, the cache included, stays
+                # free for background work. Raised, not returned empty: callers
+                # already treat a raising solve as "keep the challenged body and
+                # warn" or "try the next rung".
+                if not interactive_solve_allowed():
+                    if not check_seen:
+                        raise InteractiveSolveBlocked(f"{domain} refused the request")
+                    _block_background_solve(base_url, domain)
+                # Probe for a Patchright/Playwright Chromium up-front so
+                # zendriver doesn't blow up with "could not find a valid
+                # browser binary" on sandboxed boxes (Windows Sandbox /
+                # WDAG, the Electron bundle's slim Python env). None means
+                # zendriver's default lookup runs unchanged, so installs with
+                # system Chrome behave exactly as before.
+                with _zendriver_lock:
+                    browser_path = _find_patchright_chromium()
+                    got = _asyncio.run(
+                        _solve_cf_async(base_url, browser_executable_path=browser_path)
+                    )
+            got = {"cookies": got["cookies"], "user_agent": got["user_agent"], "ts": _time.time()}
+            with _cf_cookie_lock:
+                _cf_cookie_cache[domain] = got
 
     session = _requests.Session()
-    session.headers["User-Agent"] = user_agent
-    for c in cookies:
+    session.headers["User-Agent"] = got["user_agent"]
+    for c in got["cookies"]:
         session.cookies.set(c["name"], c["value"], domain=c.get("domain", domain))
     return session
 
@@ -477,20 +548,30 @@ def is_cf_challenge(status_code: int, text: str) -> bool:
     return False
 
 
+def is_cf_block(text: str) -> bool:
+    """Cloudflare's "Sorry, you have been blocked" page: a refusal, with nothing to
+    pass. is_cf_challenge is true for it too (its "Ray ID"). Twin: looksLikeBlock
+    in android/.../browser/BrowserJs.kt."""
+    return "you have been blocked" in (text or "")[:200_000].lower()
+
+
 def fetch_html_with_cf_cookies(
     url: str,
     base_url: Optional[str] = None,
     extra_headers: Optional[dict] = None,
     timeout: float = 20.0,
 ) -> str:
-    """Fetch *url*, automatically solving Cloudflare challenges only when needed.
+    """Fetch *url*, getting past a Cloudflare check only when there is one.
 
-    Strategy:
-    1. Attempt a plain requests.get() with a realistic User-Agent.
-    2. If the response looks like a CF challenge (or connection error), invoke
-       get_cf_session() to solve it via a visible Chrome and retry with the
-       resulting cookies.
-    3. Subsequent calls for the same domain reuse cached CF cookies (TTL 25 min).
+    1. A plain requests.get() with a realistic User-Agent.
+    2. A check, or a bare 403: get_cf_session() and the same request with its
+       pass. A pass the site refuses is replaced (embedder browser only), so a
+       saved one that expired does not end the rescue.
+
+    Anything else that fails (no network, 404, a server error) is raised as what
+    it is. It used to go to the solver, which then reported a Cloudflare check
+    for a Wi-Fi dropout; and no solve can help, since step 2 sends the same
+    request from the same client.
 
     Args:
         url: Page URL to fetch.
@@ -498,34 +579,47 @@ def fetch_html_with_cf_cookies(
         extra_headers: Additional headers to send.
         timeout: requests timeout in seconds.
 
-    Returns:
-        Full page HTML as a string.
-
     Raises:
-        RuntimeError: If the fetch fails even after CF solve.
+        requests.RequestException: the request failed for a reason of its own.
+        RuntimeError: the check was not passed.
     """
     import requests as _req
+    from . import browser_backend as _bb
 
     headers = {"User-Agent": _CF_PLAIN_UA}
     if extra_headers:
         headers.update(extra_headers)
 
-    # Step 1 — plain request (fast path, no browser)
-    try:
-        resp = _req.get(url, headers=headers, timeout=timeout)
+    resp = _req.get(url, headers=headers, timeout=timeout)
+    check_seen = is_cf_challenge(resp.status_code, resp.text) and not is_cf_block(resp.text)
+    if check_seen:
+        _cf_state.note_check(url)
+    elif resp.status_code != 403:
+        resp.raise_for_status()
+        _cf_state.note_passed(url, resp.url)
+        return resp.text
+
+    rejected: Optional[str] = None
+    attempts = 3 if _bb.custom_backend("cf") is not None else 1  # saved pass, quiet page, person
+    for _ in range(attempts):
+        try:
+            session = get_cf_session(base_url or url, rejected=rejected, check_seen=check_seen)
+        except Exception as exc:
+            if check_seen or _cf_state.pending_check(url):
+                raise
+            raise RuntimeError(f"HTTP 403 without a Cloudflare check; {exc}") from exc
+        if extra_headers:
+            session.headers.update(extra_headers)
+        resp = session.get(url, timeout=timeout)
         if not is_cf_challenge(resp.status_code, resp.text):
             resp.raise_for_status()
+            _cf_state.note_passed(url, resp.url)
             return resp.text
-    except _req.RequestException:
-        pass  # fall through to CF solve
-
-    # Step 2 — CF challenge detected, solve and retry
-    session = get_cf_session(base_url or url)
-    if extra_headers:
-        session.headers.update(extra_headers)
-    resp = session.get(url, timeout=timeout)
-    resp.raise_for_status()
-    return resp.text
+        rejected = session.cookies.get("cf_clearance") or ""
+        if not is_cf_block(resp.text):
+            check_seen = True
+            _cf_state.note_check(url)
+    raise RuntimeError(f"{_urlparse(url).netloc} refused the request again after its check was passed")
 
 
 def sync_cf_cookies(scraper, url: str) -> None:
@@ -579,8 +673,8 @@ def sync_cf_cookies(scraper, url: str) -> None:
 # the first attempt at this shipped protecting 1 of ~6 call sites: with opt-OUT,
 # a path nobody remembered to mark pops a Chrome window mid-search or launches a
 # ChallengeActivity on someone's phone, and the only way to find out is to see it
-# happen. With opt-IN, a path nobody remembered to mark merely loses the browser
-# tier — it still gets impit, still gets cached clearance, and says so on stderr.
+# happen. With opt-IN, a path nobody remembered to mark merely loses the window —
+# it still gets impit, a cached or quiet pass, and says so on stderr.
 # Degraded and visible beats surprising and interactive, so the default is the
 # one that stays safe the next time a call site is missed.
 #
@@ -705,17 +799,18 @@ def rescue_cf_html(
     means — for madara/manhwaread/mangathemesia it means "keep the body we
     already had and warn", for weebcentral it means "try the next rung".
 
-    THREE RESCUE TIERS, and only the last two can cost a human anything:
+    THREE RESCUE TIERS:
 
       1. impit — headless TLS impersonation, no window, no wait. Always tried
          first and NEVER gated, which is what keeps the interactive gate from
          being a capability regression: a background search on desktop still
          rescues itself here, silently, exactly as it did before the gate.
-      2. an embedder browser (Android) — shows a ChallengeActivity.
-      3. zendriver (desktop) — opens a visible Chrome window.
+      2. an embedder browser (Android) — a hidden page, for any job; for a
+         download, then a ChallengeActivity.
+      3. zendriver (desktop) — opens a visible Chrome window, downloads only.
 
-    Tiers 2 and 3 both run through get_cf_session, which is where the gate sits,
-    so this function does not re-check permission — one check, one place.
+    Tiers 2 and 3 both run through get_cf_session, which holds the permission
+    check, so this function does not repeat it.
     """
     # Tier 1. A challenged body coming back from impit is not a rescue, so it
     # falls through rather than being returned as the page (the exact mistake
@@ -725,14 +820,48 @@ def rescue_cf_html(
         try:
             html = fetch_html_impit(url, browser="chrome", timeout=timeout)
             if html and not is_cf_challenge(200, html):
+                _cf_state.note_passed(url, base_url)
                 return html
         except Exception:
             pass
 
     # Tiers 2-3.
-    html = fetch_html_with_cf_cookies(url, base_url=base_url, timeout=timeout)
+    try:
+        html = fetch_html_with_cf_cookies(url, base_url=base_url, timeout=timeout)
+    except InteractiveSolveBlocked:
+        raise  # a check, and on record as one
+    except Exception as exc:
+        # Recorded because most callers go on with the body they had, which is
+        # the check's page: without this its empty parse would count as an answer.
+        _cf_state.note_failed(url, str(exc) or type(exc).__name__)
+        raise
     if scraper is not None:
         sync_cf_cookies(scraper, url)
+    return html
+
+
+def fetch_html_guarded(url: str, scraper, make_request, *, base_url: Optional[str] = None) -> str:
+    """`make_request(url, scraper).text`, rescued when it is a Cloudflare check.
+
+    For handlers on plain HTTP: make_request hands a check's page back like any
+    other 403 (aio-dl.py), and parsed, it is a series without chapters. Never
+    raises for a failed rescue: it warns and returns the body it had.
+    Used by: sites/mangathemesia.py, sites/manhuaus.py. sites/madara.py and
+    sites/manhwaread.py have their own variants.
+    """
+    response = make_request(url, scraper)
+    html = response.text
+    try:
+        if is_cf_challenge(response.status_code, html):
+            if cf_solver_available():
+                try:
+                    html = rescue_cf_html(url, base_url=base_url, scraper=scraper)
+                except Exception as exc:
+                    warn_cf_rescue(url, f"rescue failed: {exc}")
+            else:
+                warn_cf_no_solver(url)
+    except Exception:
+        pass  # a broken rescue must not kill an otherwise fine fetch
     return html
 
 

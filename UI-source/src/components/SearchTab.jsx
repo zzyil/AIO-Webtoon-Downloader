@@ -809,8 +809,8 @@ export default function SearchTab({
           />
         )}
 
-        {/* ── Sites skipped because of THIS machine, not the site ── */}
-        {hasResults && <BusySitesNotice health={searchState.results.site_health} />}
+        {/* ── Sites left out for a reason that is not the site's health ── */}
+        {hasResults && <SkippedSitesNotice health={searchState.results.site_health} />}
 
         {/* ── Results ── */}
         {hasResults && (
@@ -835,26 +835,52 @@ export default function SearchTab({
 }
 
 // ────────────────────────────────────────────────────────────
-// BUSY-SITES NOTICE
+// SKIPPED-SITES NOTICE
 //
-// One info line naming the sites this search skipped because another AIO
-// process had their browser (site_health entries with status "busy" — today
-// only mangafire; grep SiteBusyError in sites/base.py). Deliberately NOT part of
-// SlowSitesCallout: busy is our contention, not the site's health, so it gets no
-// strike, no checkbox and no "disable" offer (the core skips it in the strike
-// fold, aio_core/search.py fold_site_health). Renders nothing when no site was busy.
+// One info line per reason a site was left out of this search: another AIO
+// process had its browser (site_health status "busy" — today only mangafire;
+// grep SiteBusyError in sites/base.py), or it showed a Cloudflare check
+// ("needs_check", sites/cf_state.py). Deliberately NOT part of SlowSitesCallout:
+// neither is the site's health, so no strike, no checkbox and no "disable" offer
+// (aio_core/search.py NOTICE_STATUSES). Renders nothing when no site was left out.
 // ────────────────────────────────────────────────────────────
-function BusySitesNotice({ health }) {
-  const busy = (Array.isArray(health) ? health : []).filter((h) => h?.status === "busy");
-  if (busy.length === 0) return null;
-  const names = busy.map((h) => h.display_name || h.site).join(", ");
+function SkippedSitesNotice({ health }) {
+  const named = (status) =>
+    (Array.isArray(health) ? health : [])
+      .filter((h) => h?.status === status)
+      .map((h) => h.display_name || h.site);
+  const busy = named("busy");
+  const checks = named("needs_check");
   return (
-    <div className="flex items-start gap-2 rounded-lg border border-info/25 bg-info/10 px-3 py-2 text-xs text-info-fg animate-slide-up">
+    <>
+      {busy.length > 0 && (
+        <SkippedLine>
+          Skipped {busy.join(", ")}: its browser was in use by another download or update check.
+          Search again once that finishes to include it.
+        </SkippedLine>
+      )}
+      {checks.length > 0 && (
+        <SkippedLine title={checks.join(", ")}>
+          Left out {shortList(checks)}: showing a Cloudflare check that this search did not get
+          past. You can still try a download with a link from there.
+        </SkippedLine>
+      )}
+    </>
+  );
+}
+
+// One search can meet dozens of checks; the full list is in the line's tooltip and the log.
+function shortList(names, max = 4) {
+  return names.length <= max + 1
+    ? names.join(", ")
+    : `${names.slice(0, max).join(", ")} and ${names.length - max} more sites`;
+}
+
+function SkippedLine({ children, title }) {
+  return (
+    <div title={title} className="flex items-start gap-2 rounded-lg border border-info/25 bg-info/10 px-3 py-2 text-xs text-info-fg animate-slide-up">
       <Info className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-      <span>
-        Skipped {names}: its browser was in use by another download or update check. Search
-        again once that finishes to include it.
-      </span>
+      <span>{children}</span>
     </div>
   );
 }

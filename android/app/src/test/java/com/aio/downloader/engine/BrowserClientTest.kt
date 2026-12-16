@@ -30,6 +30,7 @@ class BrowserClientTest {
         override fun waitForSelector(selector: String, timeoutMs: Int) = selector == "#there" && timeoutMs == 1234
         override fun userAgent() = "UA $profile"
         override fun cookies(url: String) = "a=b; from=$url"
+        override fun passQuietly(url: String, rejected: String) = """{"outcome":"$url|$rejected"}"""
         override fun solveChallenge(url: String, timeoutMs: Int) = """{"cookies":"$url","userAgent":"$timeoutMs"}"""
     }
 
@@ -60,6 +61,7 @@ class BrowserClientTest {
         assertFalse(p.waitForSelector("#gone", 1234))
         assertEquals("UA mangafire", p.userAgent())
         assertEquals("a=b; from=https://x/?q=1", p.cookies("https://x/?q=1"))
+        assertEquals("""{"outcome":"https://x|old"}""", p.passQuietly("https://x", "old"))
         assertEquals("""{"cookies":"https://x","userAgent":"9"}""", p.solveChallenge("https://x", 9))
     }
 

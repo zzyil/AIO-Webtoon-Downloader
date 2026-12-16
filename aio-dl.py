@@ -1375,13 +1375,15 @@ def make_request(url: str, scraper):
                 # call make_request and THEN inspect the body to decide whether to
                 # rescue — raising here would silently disable every one of those
                 # rescues. This only makes the failure legible for handlers that
-                # have no rescue of their own (kagane, manhuaus).
+                # have no rescue of their own (kagane).
                 # Cross-file: sites/crawlee_utils.py:warn_cf_rescue dedups to one
                 # line per host per process.
                 try:
-                    from sites.crawlee_utils import is_cf_challenge, warn_cf_rescue
+                    from sites.cf_state import note_check
+                    from sites.crawlee_utils import is_cf_block, is_cf_challenge, warn_cf_rescue
 
-                    if is_cf_challenge(r.status_code, r.text or ""):
+                    if is_cf_challenge(r.status_code, r.text or "") and not is_cf_block(r.text):
+                        note_check(url)
                         warn_cf_rescue(
                             url,
                             "the site served a Cloudflare verification page "
@@ -10865,6 +10867,28 @@ def main():
 
         allow_interactive_solving_for_this_run()
 
+    def _exit_if_check_pending() -> None:
+        """--list-chapters is about to report nothing (a failure, or an empty
+        list): if the site could not be read, behind a Cloudflare check or past
+        one, say that instead, as JSON with exit code 1. An empty list would
+        read as "up to date". `reason` is there for anything but a check.
+        Cross-file: sites/cf_state.py; aio_core/library/update_check.py
+        listing_needs_check."""
+        if not getattr(args, "list_chapters", False):
+            return
+        from sites import cf_state
+
+        unread = cf_state.unread(handler, args.comic_url)
+        if unread:
+            host, why = unread
+            result = {"error": "unreadable", "host": host, "reason": why} if why else {
+                "error": cf_state.NEEDS_CHECK, "host": host}
+            print(json.dumps(result))
+            print(f"[!] {host} could not be read: {why}" if why else
+                  f"[!] {host} is behind a Cloudflare check that did not clear by itself.",
+                  file=sys.stderr)
+            sys.exit(1)
+
     try:
         context: SiteComicContext = handler.fetch_comic_context(
             args.comic_url, scraper, make_request
@@ -10872,6 +10896,7 @@ def main():
     except Exception as e:
         if isinstance(e, SystemExit):
             raise
+        _exit_if_check_pending()
         sys.exit(f"Failed to fetch comic data: {e}")
 
     comic_data = context.comic
@@ -11160,7 +11185,13 @@ def main():
                 "volumes_unsupported",
                 f"{handler.name} does not publish volume releases. Download chapters instead.",
             )
-        pool = handler.list_volumes(context, scraper, args.language, make_request)
+        try:
+            pool = handler.list_volumes(context, scraper, args.language, make_request)
+        except Exception:
+            _exit_if_check_pending()
+            raise
+        if not pool:
+            _exit_if_check_pending()
         if not pool and not getattr(args, "list_chapters", False):
             _volumes_unavailable(
                 "no_volumes",
@@ -11182,7 +11213,13 @@ def main():
         except Exception:
             # Handlers are plain objects, but never let a hint break the run.
             chapter_floor = None
-        pool = handler.get_chapters(context, scraper, args.language, make_request)
+        try:
+            pool = handler.get_chapters(context, scraper, args.language, make_request)
+        except Exception:
+            _exit_if_check_pending()
+            raise
+        if not pool:
+            _exit_if_check_pending()
 
     # A floored listing is a PARTIAL view of the series by design, so the
     # "how many chapters existed at download time" stat below must not report
@@ -11583,6 +11620,15 @@ def main():
             "collapse_applied": collapse_splits_enabled,
             "groups": group_rows,
         }
+        # The list came, but the site's last answer was a check: it may be short,
+        # so the update check will not call the series up to date on it.
+        # Only the host the list came from: another mirror's check cost it nothing.
+        from sites import cf_state as _cf_state
+
+        _base = getattr(handler, "base_url", None)
+        _check_host = _cf_state.pending_check(_base if isinstance(_base, str) and _base else args.comic_url)
+        if _check_host:
+            result["check_pending"] = _check_host
         # --with-volumes: the update check of a series that tracks BOTH kinds
         # lists both in one spawn (one context fetch, one signer boot on
         # MangaFire). A volume-listing failure must not cost the chapter

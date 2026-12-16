@@ -23,8 +23,8 @@ import java.util.concurrent.locks.ReentrantLock
  * through it.
  *
  * Who calls this: [ProfileBridge.solveChallenge] (from `get_cf_session`, via
- * `sites/crawlee_utils.py`) and [ProfileBridge.goto] when a navigation lands on
- * an interstitial. Who answers it: [ChallengeActivity].
+ * `sites/crawlee_utils.py`), only for a download and only after the check did not
+ * clear by itself ([QuietPass]). Who answers it: [ChallengeActivity].
  *
  * ── WHY A NOTIFICATION AND NOT JUST startActivity ─────────────────────────
  * Downloads go on with the app out of sight (web/RunService.kt), so it is

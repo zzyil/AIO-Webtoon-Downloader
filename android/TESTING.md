@@ -124,9 +124,9 @@ folder in `PROBE_OUT`. The last log line is `PROBE py done <name> ok` or `ERR`; 
 is in `<name>.err`. The modes `web`, `collate` and `crash` are described in
 `app/src/debug/java/com/aio/downloader/probe/ProbeActivity.kt`.
 
-`WebViewBridge.forceNextChallenge()` makes the next page count as bot-checked, so the window
-can be tested without a site that shows one. It proves the window, not that Cloudflare
-accepts the result.
+The variable `AIO_MANGAFIRE_FORCE_CF=hold` in a job's environment makes MangaFire count as
+bot-checked until a person is asked, so a download opens the window after 20 seconds. It
+proves the window, not that Cloudflare accepts the result.
 
 ## What to check after a change
 
@@ -135,7 +135,7 @@ accepts the result.
 | Anything | A one-chapter download to a cache folder, and that the file opens |
 | Engine processes | Stop during start-up and mid-download, then resume. A search beside a download. `adb shell ps -A \| grep engine` afterwards: one spare at most |
 | The service | The notification's progress and Stop; press Home during a download |
-| The browser | A MangaFire series. A forced bot check: pass it, decline it, stop the job while it is open |
+| The browser | A MangaFire series. A forced bot check: pass it, decline it, stop the job while it is open. An update check of a site with a real check, with the screen off |
 | Storage | Pick a folder, remove the permission, start the app again. Removing it kills the app; that is Android |
 | The main process | `kill -9` it during a download (as the app's user, `run-as`). The engines must end too, and the queue must be back on the next start. `am force-stop` does not test this: it kills everything |
 

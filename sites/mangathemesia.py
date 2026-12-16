@@ -91,30 +91,9 @@ class MangaThemesiaSiteHandler(BaseSiteHandler):
 
         Grep _fetch_html_guarded for the call sites.
         """
-        response = make_request(url, scraper)
-        html = response.text
-        try:
-            from .crawlee_utils import (
-                cf_solver_available,
-                is_cf_challenge,
-                rescue_cf_html,
-                warn_cf_no_solver,
-                warn_cf_rescue,
-            )
+        from .crawlee_utils import fetch_html_guarded
 
-            if is_cf_challenge(response.status_code, html):
-                if cf_solver_available():
-                    try:
-                        html = rescue_cf_html(
-                            url, base_url=self.base_url, scraper=scraper
-                        )
-                    except Exception as exc:
-                        warn_cf_rescue(url, f"rescue failed: {exc}")
-                else:
-                    warn_cf_no_solver(url)
-        except Exception:
-            pass
-        return html
+        return fetch_html_guarded(url, scraper, make_request, base_url=self.base_url)
 
     def _normalize_url(self, url: str) -> str:
         """Normalize URL if custom normalizer is provided."""

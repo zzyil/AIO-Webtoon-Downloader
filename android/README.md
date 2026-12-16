@@ -40,6 +40,7 @@ Kotlin, under `app/src/main/java/com/aio/downloader/`:
 | `web/Contract.kt` | Generated. See "The contract" |
 | `engine/` | The pool of engine processes and the service that runs inside each |
 | `browser/WebViewBridge.kt` | Off-screen WebViews for sites that need a real browser, one per job and profile |
+| `browser/QuietPass.kt` | Bot checks that clear by themselves |
 | `browser/ChallengeSolver.kt`, `ChallengeActivity.kt` | Bot checks the user has to pass |
 | `core/AppUpdater.kt`, `ImageCodecBridge.kt` | Self-update; the platform's image codec for Pillow |
 
@@ -85,9 +86,13 @@ Android cannot run Patchright or Playwright. `aio_android.py` installs the WebVi
 as the backend behind `sites/browser_backend.py` instead. Engine processes have no
 WebView; their browser calls go to the main process.
 
-When a page shows a bot check, the user gets a window (or a notification, when the
-app is in the background) and 180 seconds to pass it. A host the user did not
-get through is not asked about again in the same job. Three rules keep this working:
+A Cloudflare check usually clears without anybody (`browser/QuietPass.kt`): the app uses
+the pass its WebView already has, or loads the site in a hidden page and waits. Searches
+and update checks stop there and report the site as needing a check. A download goes one
+step further: the user gets a window (or a notification, when the app is in the
+background) and 180 seconds to pass it. A host the user did not get through is not asked
+about again in the same job. Python decides all of this (`sites/crawlee_utils.py`
+`get_cf_session`); the WebView side only carries it out. Three rules keep it working:
 
 - `evaluateJavascript` returns before a promise settles. Every script goes through
   `BrowserJs.buildEvalScript`, which waits for it.
@@ -210,7 +215,7 @@ Not installed:
 | Package | Without it |
 |---|---|
 | curl_cffi | Images for MangaFire and LINE Webtoon use the slower path |
-| impit | No headless way past Cloudflare: a download asks the user, a search or update check skips the site |
+| impit | Cloudflare checks go to the hidden page instead |
 | pyvips | WebP pages are encoded by Pillow, slower |
 | patchright, zendriver | The WebView replaces them, except for comix, which does not work |
 | pywidevine | kagane does not work |

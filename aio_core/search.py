@@ -196,14 +196,20 @@ def read_result(reply: dict) -> tuple[str, Any, Optional[str]]:
 
 # ── per-site health (was useSearch.js foldSiteHealth) ──
 
+# Notices, not verdicts on the site: this machine had no browser for it ("busy"),
+# or it showed a Cloudflare check (sites/cf_state.py NEEDS_CHECK).
+NOTICE_STATUSES = ("busy", "needs_check")
+
+
 def fold_site_health(prev: dict, result: Any, now: int) -> dict:
     """Fold one finished search's per-site health into the rolling map. Pure.
       result.site_health  → STRIKES (down +2, slow +1, capped 4)
       result.tested_sites → the DECAY roster (tested-and-healthy this run → −1)
     A site in neither list was not measured this run and is left alone. status
     "busy" is THIS machine keeping the site from answering (mangafire's browser
-    held by another AIO process, sites/base.py SiteBusyError): never a strike,
-    and Python leaves busy sites out of tested_sites so they do not decay.
+    held by another AIO process, sites/base.py SiteBusyError), "needs_check" a
+    Cloudflare check in the way: never a strike, and Python leaves both out of
+    tested_sites so they do not decay.
     Returns prev itself when the result carries neither list."""
     health = jsval.get(result, "site_health")
     health = health if isinstance(health, list) else []
@@ -215,7 +221,7 @@ def fold_site_health(prev: dict, result: Any, now: int) -> dict:
     flagged: set = set()
     for h in health:
         key = jsval.get(h, "site")
-        if jsval.falsy(key) or jsval.get(h, "status") == "busy":
+        if jsval.falsy(key) or jsval.get(h, "status") in NOTICE_STATUSES:
             continue
         k = jsval.string(key)  # an object key in JS
         flagged.add(k)

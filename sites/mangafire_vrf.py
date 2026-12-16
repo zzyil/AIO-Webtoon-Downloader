@@ -11,6 +11,7 @@ import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import browser_identity as _bid
+from . import cf_state as _cf_state
 from . import profile_lock as _profile_lock
 
 # ---------------------------------------------------------------------------
@@ -119,7 +120,8 @@ _CF_DEFAULT_SOLVE_TIMEOUT_S = 180.0
 # sites/comix.py's AIO_COMIX_NO_INTERACTIVE_WAF.
 _NO_INTERACTIVE_CF_ENV = "AIO_MANGAFIRE_NO_INTERACTIVE_CF"
 # Debug seam: forces the detector to fire ONCE (popped, not read, so one run
-# tests one challenge). Mirrors AIO_COMIX_FORCE_WAF.
+# tests one challenge). Mirrors AIO_COMIX_FORCE_WAF. "hold" keeps it firing until
+# a person is asked: the way to see the window without a site that shows a check.
 _FORCE_CF_ENV = "AIO_MANGAFIRE_FORCE_CF"
 
 # Handoff budget, same shape and reasoning as comix's: a SUCCESS must not count
@@ -1223,7 +1225,7 @@ class _SignerSession:
         DOM-shaped detector (no status code, no length gate), as opposed to
         is_cf_challenge which judges an HTTP response.
         """
-        if os.environ.pop(_FORCE_CF_ENV, None):
+        if os.environ.get(_FORCE_CF_ENV) == "hold" or os.environ.pop(_FORCE_CF_ENV, None):
             return True
         try:
             from .crawlee_utils import looks_like_cf_interstitial
@@ -1255,6 +1257,7 @@ class _SignerSession:
         self._cf_blocked = flat
         self._cf_blocked_background = bool(background)
         _LAST_UNAVAILABLE_REASON = flat
+        _cf_state.note_check(_BASE_URL)
 
     def _await_auto_clear(self, timeout_s: float = _CF_AUTO_CLEAR_TIMEOUT_S) -> bool:
         """Poll for Cloudflare's JS challenge to pass on its own.
@@ -1362,9 +1365,8 @@ class _SignerSession:
         client hints (see sites/browser_identity.py), which is what makes a
         headed solve survive the relaunch. Without the channel it would not.
         """
-        # An embedder owns its own UI — Android shows the challenge in its
-        # WebView via the backend's solve_challenge, which tier 1 already
-        # reached through get_cf_session. Tearing down and "relaunching headed"
+        # An embedder owns its own UI and was asked already
+        # (_solve_cf_in_embedder). Tearing down and "relaunching headed"
         # means nothing there, and self._page is None, so the poll below would
         # fall out on an AttributeError and merely LOOK like a decline.
         if self._backend is not None:
@@ -1449,6 +1451,20 @@ class _SignerSession:
             return False
         return not self._challenged()
 
+    def _solve_cf_in_embedder(self) -> bool:
+        """Android: the person passes the check in the app's own window, whose
+        cookies this page shares. Only a reload is left to do here. Straight to
+        the person: this page already waited for the check to clear by itself."""
+        try:
+            from .crawlee_utils import ask_person_to_pass
+
+            ask_person_to_pass(_BASE_URL + "/")
+            self._goto(_BASE_URL + "/")
+        except Exception as e:
+            print(f"[!] MangaFire: Cloudflare solve failed: {e}")
+            return False
+        return not self._challenged() or self._await_auto_clear(_CF_SAVED_SESSION_SETTLE_S)
+
     def _ensure_cleared(self) -> bool:
         """Leave the live page on real mangafire content, or explain why not.
 
@@ -1476,10 +1492,12 @@ class _SignerSession:
             self._cf_blocked = None
             self._cf_blocked_background = False
         if not self._challenged():
+            _cf_state.note_passed(_BASE_URL)
             return True
 
         print("[!] MangaFire: mangafire.to is behind a Cloudflare check.")
         if self._await_auto_clear():
+            _cf_state.note_passed(_BASE_URL)
             return True
 
         # On a temporary profile, the shared one's saved clearance may pass
@@ -1491,6 +1509,7 @@ class _SignerSession:
         # killed at 60s (see _PROFILE_WAIT_DEFAULT_S).
         if self._ephemeral and self._move_to_shared_profile():
             if not self._challenged() or self._await_auto_clear(_CF_SAVED_SESSION_SETTLE_S):
+                _cf_state.note_passed(_BASE_URL)
                 print("[*] MangaFire: the shared profile's saved session passed the check.")
                 return True
 
@@ -1533,8 +1552,11 @@ class _SignerSession:
             )
             return False
 
+        os.environ.pop(_FORCE_CF_ENV, None)  # "hold" ends here
         solved = False
-        if cf_solver_available():
+        if self._backend is not None:
+            solved = self._solve_cf_in_embedder()
+        elif cf_solver_available():
             solved = self._solve_cf_via_zendriver()
         if not solved:
             solved = self._solve_cf_headed()
@@ -1544,6 +1566,7 @@ class _SignerSession:
                 "the Cloudflare check on mangafire.to was not completed"
             )
             return False
+        _cf_state.note_passed(_BASE_URL)
         print("[*] MangaFire: Cloudflare check passed - thanks. Resuming.")
         return True
 

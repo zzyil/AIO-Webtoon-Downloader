@@ -136,8 +136,10 @@ MANGATHEMESIA_SITES = [
     {
         "name": "ravenscans",
         "display_name": "RavenScans",
-        "base_url": "https://ravenscans.com",
-        "domains": ("ravenscans.com", "www.ravenscans.com"),
+        # Moved from ravenscans.com, which redirects (2026-12-16) but whose Cloudflare
+        # pass does not count here; kept in domains for saved links.
+        "base_url": "https://ravenscans.org",
+        "domains": ("ravenscans.org", "www.ravenscans.org", "ravenscans.com", "www.ravenscans.com"),
     },
     {
         "name": "razure",

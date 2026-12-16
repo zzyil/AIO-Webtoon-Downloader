@@ -7,7 +7,7 @@ instances lazily.
 Who reads from it:
   * sites/mangafire_vrf.py  — MangaFire's in-page API reader (goto + evaluate only)
   * sites/playwright_utils.py — fetch_html_playwright (goto + content)
-  * sites/crawlee_utils.py  — get_cf_session (solve_challenge + cookies)
+  * sites/crawlee_utils.py  — get_cf_session (pass_quietly, solve_challenge)
 
 Depends on: nothing at import time. Patchright/Playwright are imported lazily
 inside PatchrightBackend._start, so a process that never touches a
@@ -69,7 +69,6 @@ NOARG = object()
 
 # How long a person has to pass a check shown to them (crawlee_utils.get_cf_session).
 # Minutes, not seconds: in the background they come through a notification.
-# Twin: WebViewBridge.kt CHALLENGE_SOLVE_TIMEOUT_MS.
 CHALLENGE_SOLVE_TIMEOUT_S = 180.0
 
 
@@ -124,10 +123,18 @@ class BrowserBackend(Protocol):
         WebView backend returns True (it can just show the page to the user)."""
         ...
 
+    def pass_quietly(self, url: str, *, rejected: str = "") -> Dict[str, Any]:
+        """Past `url`'s check without asking anybody, from any job: the pass the
+        browser holds (unless it is `rejected`, the cf_clearance just refused), or
+        one earned in a page nobody sees. {"outcome": "passed" | "check" |
+        "blocked", "cookies": [...], "user_agent": str}; "check" = a person is
+        needed. Raises when the site could not be loaded, or when unsupported."""
+        ...
+
     def solve_challenge(
         self, url: str, *, timeout_s: float = 45.0, interactive: bool = True
     ) -> Dict[str, Any]:
-        """Land on `url` past whatever interstitial guards it, then return
+        """Show `url` to the person. Land on `url` past whatever interstitial guards it, then return
         {"cookies": [...], "user_agent": str}. Raises BrowserUnavailable when
         unsupported."""
         ...
@@ -462,6 +469,9 @@ class PatchrightBackend:
         # (sites/crawlee_utils.py:_solve_cf_async). Claiming True here would
         # route CF solving away from the code that can actually finish it.
         return False
+
+    def pass_quietly(self, url: str, *, rejected: str = "") -> Dict[str, Any]:
+        raise BrowserUnavailable("PatchrightBackend has no quiet pass; desktop uses impit for that")
 
     def solve_challenge(
         self, url: str, *, timeout_s: float = 45.0, interactive: bool = True
