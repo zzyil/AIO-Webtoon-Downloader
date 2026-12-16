@@ -34,6 +34,11 @@ jobs:
       # ships with Node 24 silences the deprecation annotation now and
       # avoids a flag-day break later.
       - uses: actions/checkout@v6
+        with:
+          # Full history: the oracle tests read the pre-aio_core JavaScript out
+          # of an old commit (grep REV in tests/old_electron.py) and skip when
+          # the clone does not have it, as the default depth of 1 does not.
+          fetch-depth: 0
 
       - uses: actions/setup-python@v6
         with:
