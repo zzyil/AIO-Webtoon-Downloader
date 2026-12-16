@@ -491,8 +491,8 @@ def test_a_failed_chapter_is_still_subtracted():
 
 def test_a_run_that_reached_no_chapter_claims_nothing():
     """A PDF/EPUB run that aborts on chapter 1 never seeds current_book_content
-    (only CBZ appends the cover), so it skips the final-file gate and
-    `final_build_stranded` stays False: the claim has to be right at the source."""
+    (only CBZ appends the cover), and with --keep-chapters it is not stranded
+    either (grep final_build_stranded): the claim has to be right at the source."""
     assert aio._run_claimed_chapter_labels(set(), []) == []
     assert aio._run_claimed_chapter_labels(None, None) == []
 

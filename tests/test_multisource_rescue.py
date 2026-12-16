@@ -276,6 +276,11 @@ def _combined_cbz(out_dir):
     return os.path.join(out_dir, hits[0]) if len(hits) == 1 else None
 
 
+def _claimed(out_dir):
+    with open(os.path.join(out_dir, ".aio_series.json"), encoding="utf-8") as f:
+        return json.load(f)["chapters_downloaded"]
+
+
 def _pairs_file(env):
     return json.load(open(os.path.join(env["out"], ".aio_fp", "primaryfake", "pairings.json"),
                           encoding="utf-8"))["lists"]
@@ -338,10 +343,8 @@ def test_a_locked_newest_tail_is_chained_from_the_last_readable_chapter(aio, env
 def test_a_chain_stops_where_the_numbers_do_not_step_by_one(aio, env, monkeypatch, capsys):
     # The alt lacks the copy of our 7: after its copy of 6 ("4") comes "6",
     # which holds our 8. Counting on would fill 7 with 8's content; the guard
-    # sees the alt's numbers jump and the run stops. Not asserted:
-    # .aio_series.json still claims chapters 1-6, which live only in the temp
-    # folder; every aborted combined run does that (memory
-    # downloader-shipped-defects.md #5, ledgered by the user 2026-10-23).
+    # sees the alt's numbers jump and the run stops. Chapters 1-6 then live
+    # only in the temp folder, so .aio_series.json must not claim them.
     _sites(env, primary_locked=["7", "8"])
     env["sites"][ALT_URL] = _Site("altfake", "alt.test", ["1", "2", "3", "4", "6", "7", "8"],
                                   lambda c: int(c) + ALT_LAG, A_SLICE, "JPEG")
@@ -350,6 +353,15 @@ def test_a_chain_stops_where_the_numbers_do_not_step_by_one(aio, env, monkeypatc
     assert _combined_cbz(env["out"]) is None
     assert "the chain from Ch 6 stops, not one-for-one" in out
     assert "(chained)" not in out                  # nothing downloaded in full
+    assert _claimed(env["out"]) == []
+
+
+def test_an_aborted_run_with_kept_chapters_claims_them(aio, env, monkeypatch):
+    # Same abort, but each chapter's own CBZ is already in the series folder.
+    _sites(env, primary_missing=[("8", i) for i in range(1, 11)])
+    _run(aio, monkeypatch)
+    assert _cbz_for(env["out"], 7) and _cbz_for(env["out"], 8) is None
+    assert _claimed(env["out"]) == [str(c) for c in range(1, 8)]
 
 
 def test_a_newest_chapter_the_primary_fails_to_serve_is_not_chained(aio, env, monkeypatch, capsys):

@@ -1,3 +1,4 @@
+import io
 import os
 import zipfile
 import xml.etree.ElementTree as ET
@@ -12,6 +13,7 @@ import atomic_io
 # Make sure we use pypdf if available
 try:
     from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import BooleanObject, NameObject
     HAS_PYPDF = True
 except ImportError:
     HAS_PYPDF = False
@@ -287,7 +289,20 @@ def read_pdf_metadata(path: str) -> dict:
         pass
     return meta
 
+# Set on the page dictionary of a cover this editor inserted. On the page, not in
+# the document info, so it follows the page through aio-dl.py merge_pdf_files.
+_PDF_COVER_KEY = "/AIOCover"
+
+
 def update_pdf_metadata(path: str, data: dict, cover_path: str = None):
+    """Rewrite a PDF's title/author/subject and, with cover_path, its cover.
+
+    A cover replaces page 1 only when page 1 carries _PDF_COVER_KEY; otherwise it
+    is inserted before it. The downloader never puts a cover in a PDF, so an
+    unmarked page 1 is a story page. The exception is a cover set by a version
+    older than the mark: it stays as page 2, because a spare cover can be
+    deleted and a lost page cannot.
+    """
     if not HAS_PYPDF:
         return
         
@@ -314,25 +329,17 @@ def update_pdf_metadata(path: str, data: dict, cover_path: str = None):
         
         # Inject cover as first page
         if cover_path and os.path.exists(cover_path) and HAS_PIL:
-            # We skip the original first page assuming it was a cover
-            if len(reader.pages) > 0:
+            # In memory: a temp beside the picked image could overwrite, then
+            # delete, a file of the user's.
+            cover_pdf = io.BytesIO()
+            with Image.open(cover_path) as img:
+                if img.mode != "RGB":
+                    img = img.convert("RGB")
+                img.save(cover_pdf, "PDF", resolution=100.0)
+            cover_page = writer.add_page(PdfReader(cover_pdf).pages[0])
+            cover_page[NameObject(_PDF_COVER_KEY)] = BooleanObject(True)
+            if len(reader.pages) > 0 and _PDF_COVER_KEY in reader.pages[0]:
                 start_idx = 1
-                
-            cover_pdf_path = cover_path + ".pdf"
-            try:
-                with Image.open(cover_path) as img:
-                    if img.mode != "RGB":
-                        img = img.convert("RGB")
-                    img.save(cover_pdf_path, "PDF", resolution=100.0)
-                
-                try:
-                    cover_reader = PdfReader(cover_pdf_path)
-                    writer.add_page(cover_reader.pages[0])
-                except Exception:
-                    start_idx = 0  # Revert skip if cover failed to add
-            finally:
-                if os.path.exists(cover_pdf_path):
-                    os.remove(cover_pdf_path)
 
         for i in range(start_idx, len(reader.pages)):
             writer.add_page(reader.pages[i])

@@ -22,7 +22,10 @@ import zipfile
 
 import pytest
 
+from PIL import Image
+
 from metadata_editor import _as_text, read_metadata, update_metadata
+from tests.test_cli_flag_parsing import _load_aio_dl_module
 
 PAGE = b"page bytes"
 COVER = b"cover bytes"
@@ -159,3 +162,49 @@ def test_the_cli_reads_the_edit_as_utf8_on_any_code_page(book):
     assert r.returncode == 0, r.stderr
     with zipfile.ZipFile(book) as z:
         assert ET.fromstring(z.read("ComicInfo.xml")).findtext("Title") == title
+
+
+@pytest.fixture
+def pdf(tmp_path):
+    """Three story pages told apart by width, and no cover."""
+    pytest.importorskip("pypdf")
+    path = tmp_path / "Ch 1.pdf"
+    pages = [Image.new("RGB", (w, 50), "white") for w in (100, 200, 300)]
+    pages[0].save(path, "PDF", save_all=True, append_images=pages[1:], resolution=72.0)
+    return str(path)
+
+
+def _widths(path):
+    from pypdf import PdfReader
+    return [round(float(p.mediabox.width)) for p in PdfReader(path).pages]
+
+
+def _picked(tmp_path, name, width):
+    path = tmp_path / name
+    Image.new("RGB", (width, 100), "red").save(path)  # saved at 100 dpi: width * 0.72 pt
+    return str(path)
+
+
+def test_a_pdf_cover_keeps_the_first_story_page_and_is_replaced_by_the_next_cover(pdf, tmp_path):
+    update_metadata(pdf, {}, _picked(tmp_path, "one.png", 500))
+    assert _widths(pdf) == [360, 100, 200, 300]
+    update_metadata(pdf, {"title": "T"})  # a text edit keeps the cover and its mark
+    update_metadata(pdf, {}, _picked(tmp_path, "two.png", 600))
+    assert _widths(pdf) == [432, 100, 200, 300]
+    assert read_metadata(pdf)["title"] == "T"
+
+
+def test_a_pdf_cover_is_still_known_after_the_chapters_are_merged(pdf, tmp_path):
+    update_metadata(pdf, {}, _picked(tmp_path, "one.png", 500))
+    merged = str(tmp_path / "merged.pdf")
+    _load_aio_dl_module().merge_pdf_files([pdf, pdf], merged, {"/Title": "M"})
+    update_metadata(merged, {}, _picked(tmp_path, "two.png", 600))
+    assert _widths(merged) == [432, 100, 200, 300, 360, 100, 200, 300]
+
+
+def test_a_pdf_cover_edit_leaves_the_users_files_beside_the_picked_image_alone(pdf, tmp_path):
+    cover = _picked(tmp_path, "one.png", 500)
+    mine = tmp_path / "one.png.pdf"
+    mine.write_bytes(b"mine")
+    update_metadata(pdf, {}, cover)
+    assert mine.read_bytes() == b"mine"

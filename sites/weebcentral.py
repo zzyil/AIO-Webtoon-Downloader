@@ -203,6 +203,30 @@ class WeebCentralSiteHandler(BaseSiteHandler):
             f"WeebCentral {what} fetch failed: " + "; ".join(errors)
         )
 
+    def _raise_if_error_page(self, soup: BeautifulSoup, url: str) -> None:
+        """Raise when `soup` is WeebCentral's own error page, not a series.
+
+        A removed series redirects to /404 and a malformed id to /400, both with
+        HTTP 200, so neither the status nor cf_state sees a failure and the
+        library update check would read the empty chapter list as "up to date".
+        Read off the page rather than the response URL, which the CF rescue path
+        (rescue_cf_html) does not return.
+        """
+        link = soup.select_one('link[rel="canonical"]')
+        match = None
+        if link:
+            match = re.fullmatch(r"/([45]\d\d)/?", urlparse(str(link.get("href") or "")).path)
+        elif soup.title:  # only without the link: a series may be named "404"
+            match = re.match(r"\s*([45]\d\d)\s*\|\s*Weeb Central", soup.title.get_text())
+        if match is None:
+            return
+        code = match.group(1)
+        if code == "404":
+            raise RuntimeError(
+                f"WeebCentral has no series at {url} (404): it was removed, or the link is wrong"
+            )
+        raise RuntimeError(f"WeebCentral answered {url} with its {code} error page")
+
     # ----------------------------------------------------------- Base overrides
     def configure_session(self, scraper, args) -> None:
         scraper.headers.setdefault("Referer", self._BASE_URL + "/")
@@ -215,6 +239,7 @@ class WeebCentralSiteHandler(BaseSiteHandler):
         # here with the ladder's own message beats shipping junk metadata.
         html = self._fetch_html(url, scraper, make_request, "series page")
         soup = self._make_soup(html)
+        self._raise_if_error_page(soup, url)
 
         sections = soup.select("section[x-data] > section")
         hero = sections[0] if sections else None

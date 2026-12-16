@@ -4686,6 +4686,23 @@ _warnings.filterwarnings(
 )
 
 
+def _jxl_quality_for_distance(distance: float) -> float:
+    """The pillow_jxl `quality` that encodes at Butteraugli `distance` (> 0).
+
+    pillow_jxl's save reads only `quality` and ignores a `distance=` keyword
+    without a warning, so every lossy JXL save has to go through here. Inverse of
+    libjxl's JxlEncoderDistanceFromQuality: linear down to quality 30 (distance
+    6.4), quadratic below, 25 at quality 0. Capped under 100 because the plugin
+    treats 100 as a separate, much larger mode; distance 0 is lossless=True, not
+    this function. Twin: tools/modernize_library.py (local-only).
+    """
+    if distance <= 6.4:
+        return min(99.9, 100.0 - (distance - 0.1) / 0.09)
+    # distance = 53/3000 q^2 - 23/20 q + 25, the smaller root.
+    a, b, c = 53.0 / 3000.0, -23.0 / 20.0, 25.0 - min(distance, 25.0)
+    return max(0.0, (-b - (b * b - 4.0 * a * c) ** 0.5) / (2.0 * a))
+
+
 def _page_is_grayscale(im, chroma_thresh: int = 16, area_frac: float = 0.005) -> bool:
     """True if a page should route to JXL (grayscale) vs AVIF (color).
 
@@ -4930,7 +4947,8 @@ def recompress_chapter_images_modern(
                         effort=effort,
                         num_threads=nthreads,
                         **({"lossless": True} if gray_quality == 0.0
-                           else {"distance": gray_quality, "lossless_jpeg": False}),
+                           else {"quality": _jxl_quality_for_distance(gray_quality),
+                                 "lossless_jpeg": False}),
                     )
                     # A CMYK JPEG went through convert("RGB") above, severing
                     # pillow_jxl's access to the original bitstream — that save
@@ -15822,9 +15840,18 @@ def main():
     # metadata concealment): the tmp dir is KEPT rather than wiped, and this run's
     # labels are withheld from the chapters_downloaded union — claiming chapters
     # we are about to delete is exactly how the library update-check stopped
-    # noticing the damage. Only reachable from the guard branch, so komikku /
-    # --no-final-file / --format none / split can never set it.
-    final_build_stranded = False
+    # noticing the damage.
+    #
+    # An ABORTED run is stranded the same way: the gate below is skipped, so no
+    # combined file holds its chapters. Not stranded: --keep-chapters (komikku and
+    # --no-final-file imply it) and --format none, which both write each chapter
+    # into the series folder as it finishes. An aborted --split run withholds the
+    # parts it already wrote too: the cost is a re-download, never a hidden gap.
+    final_build_stranded = bool(
+        aborted_remaining
+        and args.format != "none"
+        and not getattr(args, "keep_chapters", False)
+    )
 
     if current_book_content and not aborted_remaining:
         if args.no_final_file:
@@ -16016,10 +16043,11 @@ def main():
                 _chap_label_str(x) for x in existing_meta.get("chapters_downloaded", [])
             )
             # Withhold this run's labels when its chapters never reached a durable
-            # file (grep final_build_stranded): the combined build was declined and
-            # --keep-chapters is off, so the only copies live in tmp_<hid>/. Recording
-            # them would make the library update-check report the series complete
-            # while the bytes sit in a temp folder — the concealment half of D1.
+            # file (grep final_build_stranded): the combined build was declined, or
+            # skipped by an abort, and --keep-chapters is off, so the only copies
+            # live in tmp_<hid>/. Recording them would make the library
+            # update-check report the series complete while the bytes sit in a
+            # temp folder — the concealment half of D1.
             # Prior labels are still preserved, so this only ever withholds, never
             # forgets.
             merged_downloaded = sorted(
