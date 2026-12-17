@@ -263,6 +263,19 @@ def test_failed_chapter_is_filled_with_the_proven_alt_chapter_under_its_own_numb
     assert cf.load_pages(os.path.join(fpdir, "4.npz")).meta.get("rescue") is None
 
 
+def test_a_resumed_run_keeps_one_file_per_rescued_chapter(aio, env, monkeypatch):
+    # A resume re-copies each finished chapter from the kept temp folder, named
+    # from the primary's entry. When a rescue was named from the alt's title
+    # instead, the resume added a byte-identical second file beside it.
+    _sites(env, primary_missing=[("5", 8)])
+    _run(aio, monkeypatch, extra=["--no-cleanup"])
+    first = _cbz_for(env["out"], 5)
+    assert first and "primaryfake title 5" in os.path.basename(first)
+    _run(aio, monkeypatch, extra=["--no-cleanup"])
+    assert _cbz_for(env["out"], 5) == first   # _cbz_for fails on a second file
+    assert env["sites"][PRIMARY_URL].image_calls.count("4") == 1, "the second run did not resume"
+
+
 def _story_pages_in_order(cbz):
     """Every page image of a combined CBZ, in archive order."""
     with zipfile.ZipFile(cbz) as z:

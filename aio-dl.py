@@ -69,8 +69,10 @@ from sites import get_handler_by_name, get_handler_for_url
 from sites.chapter_merger import group_chapters_for_download, _extract_chapter_num
 from sites.base import (
     SiteComicContext,
+    ChapterPageUnavailableError,
     IncompleteChapterError,
     GroupSelectionPolicy,
+    _FAST_DL_CEILING_MULTIPLIER,
     build_group_census,
     is_placeholder_chapter,
     readable_chapters,
@@ -317,6 +319,13 @@ _NEAR_MISS_RETRY_BACKOFF = float(os.getenv("AIO_NEAR_MISS_RETRY_BACKOFF", "5"))
 # Env-only for the same reason as the near-miss wait above.
 _LIST_RETRY_BACKOFF = float(os.getenv("AIO_LIST_RETRY_BACKOFF", "5"))
 
+# Waits before each retry when the handler says the site served something other
+# than the chapter page (sites/base.py ChapterPageUnavailableError). The exception
+# to the one-retry rule above (user decision 2026-12-16): on MangaKatana these
+# spells cleared within a minute, while one 5s retry per chapter let a spell trip
+# _OUTAGE_BREAKER or fill chapters from other sites.
+_PAGE_UNAVAILABLE_BACKOFFS = (5.0, 15.0, 30.0, 30.0)
+
 # Chapters in a row the primary could not serve after every retry (page list
 # loaded but pages kept failing, or the list itself failed twice) before the
 # run stops as a host outage instead of filling chapter after chapter from
@@ -381,24 +390,45 @@ def _load_chapter_content(tdir: str, fmt: str, base: str) -> List[Dict[str, Any]
         return []
 
 
-def _resumable_pages(manifest: Any, site: str, count: int,
-                     tasks: Sequence[Tuple[int, str, str, str]],
-                     files: Iterable[str], n: Any) -> Dict[int, str]:
-    """Which pages a retry may reuse from the previous attempt -> {page index:
-    file name in the chapter dir}.
+def _read_pages_manifest(folder: str) -> Optional[Dict[str, Any]]:
+    try:
+        with open(os.path.join(folder, _PAGES_MANIFEST), encoding="utf-8") as fh:
+            manifest = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return manifest if isinstance(manifest, dict) else None
 
-    A kept page is reused only when the previous attempt was the SAME site (an
-    alt rescue writes into the same `ch_{n}` dir under the primary's number)
-    with the SAME page count, its recorded URL at that index equals the new
-    one, and the file is a finished `{n}_{idx:04d}.<ext>` (dl_image writes
-    `.pending_*` first, which never matches). URLs compare in full, or by path
-    alone when every path in the new list is distinct and non-trivial: signed
-    CDN query tokens rotate between attempts, while a proxy list (`/?url=...`)
-    has one path for every page and must not match by path. Data URIs keep
-    nothing (they cost no download anyway)."""
+
+def _write_pages_manifest(folder: str, site: str, count: int,
+                          tasks: Sequence[Tuple[int, str, str, str]]) -> None:
+    """Record which page list the files in `folder` belong to: `count` pages in
+    all, `tasks` = the URL pages whose file is, or will be, that list's. A file of
+    any other index is not reused. Raises OSError: without the record the files
+    can't be reused, so the caller decides."""
+    with open(os.path.join(folder, _PAGES_MANIFEST), "w", encoding="utf-8") as fh:
+        json.dump({
+            "site": site,
+            "count": count,
+            "urls": {str(idx): url for idx, url, _f, _fn in tasks
+                     if not url.startswith("data:")},
+        }, fh)
+
+
+def _same_pages(manifest: Any, site: str, count: int,
+                tasks: Sequence[Tuple[int, str, str, str]]) -> Set[int]:
+    """Page indexes of the new list `tasks` that are the same page as in the list
+    `manifest` recorded: the one rule for reusing finished files
+    (_resumable_pages) and unfinished bytes (_PagePartials).
+
+    Same SITE (an alt rescue writes into the same `ch_{n}` dir under the
+    primary's number), same page count, and the same URL at that index. URLs
+    compare in full, or by path alone when every path in the new list is
+    distinct and non-trivial: signed CDN query tokens rotate between attempts,
+    while a proxy list (`/?url=...`) has one path for every page and must not
+    match by path. Data URIs never match (they cost no download anyway)."""
     if not isinstance(manifest, dict) or manifest.get("site") != site \
             or manifest.get("count") != count:
-        return {}
+        return set()
     rec = manifest.get("urls") or {}
 
     def path_of(u: str) -> str:
@@ -409,19 +439,84 @@ def _resumable_pages(manifest: Any, site: str, count: int,
 
     paths = [path_of(u) for _, u, _, _ in tasks]
     by_path = all(p not in ("", "/") for p in paths) and len(set(paths)) == len(paths)
-    names = sorted(files)
-    out: Dict[int, str] = {}
+    out: Set[int] = set()
     for idx, url, _folder, _fn in tasks:
         old = rec.get(str(idx))
         if not old or url.startswith("data:") or old.startswith("data:"):
             continue
-        if old != url and not (by_path and path_of(old) == path_of(url)):
-            continue
-        prefix = f"{n}_{idx:04d}."
-        hit = next((f for f in names if f.startswith(prefix)), None)
-        if hit:
-            out[idx] = hit
+        if old == url or (by_path and path_of(old) == path_of(url)):
+            out.add(idx)
     return out
+
+
+def _resumable_pages(manifest: Any, site: str, count: int,
+                     tasks: Sequence[Tuple[int, str, str, str]],
+                     files: Iterable[str], n: Any) -> Dict[int, str]:
+    """Which finished pages in the chapter dir the new page list may reuse ->
+    {page index: file name}. A finished page is the only `{n}_{idx:04d}.<ext>`
+    there (dl_image writes `.pending_*` first, which never matches).
+
+    Pages match by URL (_same_pages), with one exception: when the folder holds
+    EVERY page, the whole set is reused by position. A site may mint new image
+    paths on every page list request, and comparing those would download a
+    complete prefetch twice. All or nothing, because a site may also reorder its
+    list: filling a gap from the new order beside pages kept in the old one
+    repeats one page and loses another, with the right count. Hence also not for
+    a list with in-process bytes (fewer tasks than `count`): those are always the
+    new list's.
+
+    A full set is one list's set: only a prefetch records all its pages, and it
+    fetches them from one list. A failed attempt, whose folder may mix pages of
+    several attempts, records the pages it finished, never all of them."""
+    names = sorted(files)
+    finished: Dict[int, str] = {}
+    for idx, _url, _folder, _fn in tasks:
+        hits = [f for f in names if f.startswith(f"{n}_{idx:04d}.")]
+        # Two: a rejected page that could not be deleted, beside its replacement.
+        if len(hits) == 1:
+            finished[idx] = hits[0]
+    if isinstance(manifest, dict) and manifest.get("site") == site \
+            and manifest.get("count") == count == len(tasks):
+        recorded = manifest.get("urls") or {}
+        if all(t[0] in finished and str(t[0]) in recorded for t in tasks):
+            return finished
+    same = _same_pages(manifest, site, count, tasks)
+    return {idx: name for idx, name in finished.items() if idx in same}
+
+
+class _PagePartials:
+    """Bytes received for one chapter's unfinished pages, carried from one
+    fast_download_images call to the next: prefetch to foreground, foreground to
+    inline retry (sites/base.py _PartialImage holds one page and proves the
+    splice).
+
+    Never handed to an alternative source, and cleared when the chapter ends or
+    is redone from scratch (grep _page_partials in main). One user at a time: a
+    prefetch job's instance is its worker's until the job is done. Size is
+    bounded per chapter by _FAST_DL_PARTIALS_MAX_BYTES (sites/base.py)."""
+
+    def __init__(self) -> None:
+        self.clear()
+
+    def clear(self) -> None:
+        self._list: Optional[Dict[str, Any]] = None
+        self._pages: Dict[int, Any] = {}
+
+    def take(self, other: "_PagePartials") -> None:
+        """Become `other`, which is left empty."""
+        self._list, self._pages = other._list, other._pages
+        other.clear()
+
+    def for_list(self, site: str, count: int,
+                 tasks: Sequence[Tuple[int, str, str, str]]) -> Dict[int, Any]:
+        """The dict to pass as fast_download_images(partials=) for this page list
+        (`tasks` = all of it, not only what is left to fetch). Bytes of an index
+        that is not the same page in the new list are dropped."""
+        same = _same_pages(self._list, site, count, tasks)
+        self._pages = {i: p for i, p in self._pages.items() if i in same}
+        self._list = {"site": site, "count": count,
+                      "urls": {str(idx): url for idx, url, _f, _fn in tasks}}
+        return self._pages
 
 
 def _rescue_provenance(rescue: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -2130,20 +2225,21 @@ def _install_jsonl_sink(item_kind: str = "chapter") -> None:
 # _try_download_url poll the FOREGROUND chapter's watchdog (_chapter_cancelled)
 # and per-host poison tally (_host_fail_count) — so a foreground chapter's
 # deadline/poison would abort the unrelated background prefetch of chapter N+k,
-# which then wipes its tdir and the foreground re-downloads it (the exact waste
-# the prefetch exists to avoid). And the prefetch's own failures fed the
+# which then leaves pages for the foreground to fetch (the exact waste the
+# prefetch exists to avoid). And the prefetch's own failures fed the
 # foreground poison/ghost accumulators via _record_failure. This thread-local
-# marks a thread as a background-prefetch worker; _chapter_cancelled returns
-# False, _host_fail_count returns 0, and _record_failure routes to backoff-ONLY
-# for such threads — matching the fast path's already-decoupled behavior (grep
-# _prefetch_backoff_feedback). dl_image propagates the flag into its parallel
-# variant sub-threads (grep _bg_prefetch). The fast path never set this (it
-# doesn't call these foreground helpers at all).
+# marks a thread as a background-prefetch worker by holding its job's stop event:
+# _chapter_cancelled answers from that event instead of the watchdog,
+# _host_fail_count returns 0, and _record_failure routes to backoff-ONLY for such
+# threads — matching the fast path's already-decoupled behavior (grep
+# _prefetch_backoff_feedback). dl_image propagates it into its parallel variant
+# sub-threads (grep _bg_prefetch). The fast path never sets this (it doesn't call
+# these foreground helpers at all; it gets the stop event as is_cancelled).
 _PREFETCH_TLS = threading.local()
 
 
 def _in_background_prefetch() -> bool:
-    return getattr(_PREFETCH_TLS, "active", False)
+    return getattr(_PREFETCH_TLS, "stop", None) is not None
 
 
 def _record_rate_limit(host: str, delay: float) -> None:
@@ -2683,11 +2779,14 @@ def _reset_host_concurrency_caps() -> None:
 
 def _chapter_cancelled() -> bool:
     """True if the current chapter's watchdog has fired or _CHAPTER_CANCEL was
-    set explicitly. Returns False outside a chapter (cover download etc.)."""
-    # RACE-2: background prefetch workers download the NEXT chapters and must not
-    # honor the FOREGROUND chapter's watchdog/cancel.
-    if _in_background_prefetch():
-        return False
+    set explicitly. Returns False outside a chapter (cover download etc.).
+
+    In a background prefetch thread: True once the foreground asked that job to
+    stop (_consume_image_prefetch), never because of the foreground chapter's
+    watchdog, which belongs to another chapter (RACE-2)."""
+    stop = getattr(_PREFETCH_TLS, "stop", None)
+    if stop is not None:
+        return stop.is_set()
     # Capture the global once: the main loop flips _CHAPTER_CANCEL to None between
     # chapters, so reading it twice ("is not None" then ".is_set()") could hit a
     # None on the second read and AttributeError in a worker thread. S5-6.
@@ -2728,8 +2827,14 @@ def _try_download_url(
 
     `stop_event` is also polled inside the chunk read loop so a worker mid-
     download can stop within ~one chunk (~131 KB) of another variant winning,
-    instead of finishing its full body and getting cleaned up afterward.
+    instead of finishing its full body and getting cleaned up afterward. So is a
+    background prefetch's stop (_PREFETCH_TLS), in smaller chunks: the read blocks
+    until a chunk is full, which at a trickle takes 131 KB a minute or more. The
+    chapter watchdog is not: a foreground page in transfer may finish, and a
+    chapter whose pages all landed is accepted past its deadline.
     """
+    prefetch_stop = getattr(_PREFETCH_TLS, "stop", None)
+    chunk_size = 131072 if prefetch_stop is None else 8192
     host = urlparse(url).netloc
     last_error: Optional[requests.exceptions.RequestException] = None
     last_class = "retryable"
@@ -2780,13 +2885,14 @@ def _try_download_url(
                 # is available immediately after raise_for_status returns.
                 content_type = r.headers.get("Content-Type")
                 with open(pth, "wb") as fh:
-                    for chunk in r.iter_content(131072):
+                    for chunk in r.iter_content(chunk_size):
                         # Mid-download abort path. requests honors r.close()
                         # by terminating the underlying socket — the iter_content
                         # generator raises StopIteration on next pull, but we
                         # break out first so callers see a clean (False, ...)
                         # result instead of an exception.
-                        if stop_event is not None and stop_event.is_set():
+                        if any(e is not None and e.is_set()
+                               for e in (stop_event, prefetch_stop)):
                             try:
                                 r.close()
                             except Exception:
@@ -2934,7 +3040,7 @@ def dl_image(url: str, folder: str, name: str, scraper, cleanup: bool = True) ->
     # RACE-2: capture prefetch mode once so the parallel variant sub-threads
     # spawned below inherit it (thread-locals don't cross threads); grep
     # _in_background_prefetch / _bg_prefetch.
-    _bg = _in_background_prefetch()
+    _bg_stop = getattr(_PREFETCH_TLS, "stop", None)
 
     # Phase A (2026-05-07): callers pass `name` like "5_0001.jpg" by historic
     # convention, but the actual bytes may be webp/png/avif. Strip the
@@ -2945,17 +3051,7 @@ def dl_image(url: str, folder: str, name: str, scraper, cleanup: bool = True) ->
     base, _orig_ext = os.path.splitext(name)
     if not base:
         base = name
-    # S5-2 (write race): a background-prefetch download uses a DISTINCT pending
-    # name so it can't collide with the foreground writing the SAME page into
-    # the same tdir after it adopts this chapter (grep _image_prefetch_is_abandoned
-    # / _bg above). finalize_pending_image renames by the explicit `base`, NOT
-    # the pending basename, so the final page name is identical either way; the
-    # two writers' atomic os.replace to that shared final name is last-writer-
-    # wins (both fetched the same URL -> same bytes). Leftover .pending_* dotfiles
-    # are excluded from the CBZ build (grep "not fn.startswith").
-    pending_pth = os.path.join(
-        folder, f".pending_{base}" + (".bgprefetch" if _bg else "")
-    )
+    pending_pth = os.path.join(folder, f".pending_{base}")
 
     if url.startswith("data:"):
         try:
@@ -3186,7 +3282,7 @@ def dl_image(url: str, folder: str, name: str, scraper, cleanup: bool = True) ->
         # RACE-2: this runs in a fresh variant sub-thread; carry the prefetch
         # flag over so _chapter_cancelled()/_host_fail_count() below (and inside
         # _try_download_url) stay decoupled from the foreground chapter.
-        _PREFETCH_TLS.active = _bg
+        _PREFETCH_TLS.stop = _bg_stop
         # Fast-fail: skip this variant if the chapter is already being aborted
         # or the target host is poisoned. _try_download_url itself also checks
         # this, but bailing out before tempfile creation saves needless I/O.
@@ -4536,8 +4632,7 @@ def recompress_chapter_images_to_webp(
     Atomicity: <base>.webp is encoded into a dot-prefixed temp and renamed
     (atomic_io), and only then is the original removed. A Stop (process kill)
     can leave a complete .webp beside the original, never a torn one; the
-    chapter dir has no completion marker then, so the next attempt wipes it
-    (an adopted prefetch dir loses its marker on adoption, grep prefetch_hit).
+    chapter dir has no completion marker then, so the next run wipes it.
 
     Cross-file: read by _process_chapter_impl ~line 6800 (between the
     --keep-images copytree and the processed_tdir setup); the result
@@ -4564,9 +4659,8 @@ def recompress_chapter_images_to_webp(
 
         base, _ = os.path.splitext(src)
         dst = base + ".webp"
-        # Encoded into a dot-prefixed temp and renamed (atomic_io): a Stop
-        # mid-encode must not leave a torn `<base>.webp` in a prefetched chapter
-        # dir, which a resume ADOPTS rather than wipes (grep prefetch_hit).
+        # Encoded into a dot-prefixed temp and renamed (atomic_io), so a torn
+        # `<base>.webp` never exists under a page name.
         try:
             with Image.open(src) as im:
                 # Animated source (animated GIF / APNG): a static WebP re-encode
@@ -4874,11 +4968,9 @@ def recompress_chapter_images_modern(
         idx, src = entry
         base, _ = os.path.splitext(src)
         # Candidates are encoded into dot-prefixed temps (atomic_io), and only
-        # the winner is renamed to `<base>.jxl|.avif`. A Stop mid-encode used to
-        # leave a truncated `<base>.avif` beside the original; a prefetched
-        # chapter's dir is ADOPTED on resume, not wiped, and its matcher takes
-        # the first `<base>.*` it lists, so the torn page shipped (grep
-        # prefetch_hit). Temps never match `<base>.`.
+        # the winner is renamed to `<base>.jxl|.avif`: readers of a chapter dir
+        # take the first `<base>.*` they list, so a torn or losing encode must
+        # never carry a page name. Temps never match `<base>.`.
         temps: List[str] = []
         try:
             orig_size = os.path.getsize(src)
@@ -6760,9 +6852,54 @@ def _load_series_meta(out_dir: str) -> Dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+# Output file names, shared by main() (per-chapter and combined files) and
+# build_book_part (split parts). Readers that parse these names back:
+# aio_core/library/chapters.py and library_state.py (grep "~"); item_kinds.py
+# tilde_decimal / _join_name apply the same rules and must stay in step.
+_DECIMAL_DOT_LAST_RE = re.compile(r'(\d)\.(\d)(?!.*\d\.\d)')  # last digit.dot.digit
+_KNOWN_EXTS = {".pdf", ".cbz", ".epub", ".zip", ".png", ".jpg", ".jpeg", ".webp"}
+
+
+def join_name(*parts: str) -> str:
+    s = " ".join([p for p in parts if p])
+    s = re.sub(r"\s+", " ", s).strip()
+    s = s.rstrip(" .")
+    return s
+
+
+def format_chap_for_filename(chap) -> str:
+    """Format chapter label for filenames so lexical sort matches chapter order.
+
+    - Keeps the original chapter number for logic/selection.
+    - Replaces a decimal dot with '~' so '1' sorts before '1~1'.
+    - If a full filename is passed in, only touches the chapter-number portion after the chapter marker.
+    - Avoids treating decimal chapters like '8.5' as having an extension ('.5').
+    """
+    s = str(chap).strip()
+
+    # Only treat trailing '.ext' as a real extension for known file types (e.g. '.pdf').
+    stem, ext = os.path.splitext(s)
+    if ext.lower() not in _KNOWN_EXTS:
+        stem, ext = s, ""
+
+    # The output naming uses " Ch " (no underscores).
+    marker = " Ch "
+    i = stem.rfind(marker)
+    if i != -1:
+        prefix = stem[: i + len(marker)]
+        chap_part = stem[i + len(marker) :]
+        chap_part = _DECIMAL_DOT_LAST_RE.sub(r"\1~\2", chap_part, count=1)
+        return prefix + chap_part + ext
+
+    # Otherwise, treat input as just the chapter label.
+    stem = _DECIMAL_DOT_LAST_RE.sub(r"\1~\2", stem, count=1)
+    return stem + ext
+
+
 def build_book_part(
     args,
     base_filename,
+    title,
     comic_data,
     book_content,
     book_chapters,
@@ -6770,8 +6907,21 @@ def build_book_part(
     original_cover_path,
     epub_markers=None,
 ):
-    """Builds and saves a single part of a split book."""
-    if not book_content or args.format == "none":  # "none" has no book
+    """Builds and saves a single part of a split book (a sites/book_buffer.py Part).
+
+    Writes nothing for --format none or --no-final-file: main() cuts parts during
+    the chapter loop, before its final-file gate reads that flag.
+    `title` is main()'s cleaned title, as the unsplit build uses; comic_data may
+    have no "title" key (sites/omegascans.py).
+    """
+    if not book_content or args.format == "none" or args.no_final_file:
+        return
+    if not book_chapters:
+        # Every chapter was missed, so the CBZ cover is the only content
+        # (BookBuffer.finish). A part is named after its chapters, and the bare
+        # series name could replace a combined archive, so no file is written.
+        # With any chapter present the cover opens the first part instead.
+        print("\n[!] No chapters were assembled this run, so no split part was written.")
         return
 
     start_chap = book_chapters[0]["chap"]
@@ -6781,7 +6931,6 @@ def build_book_part(
     # Write parts into the same output directory as the main run.
     out_dir = getattr(args, "output_dir", DEFAULT_OUTPUT_DIR)
     os.makedirs(out_dir, exist_ok=True)
-    title = comic_data["title"]
     part_title = f"{title} ({part_suffix})"
 
     if args.format == "pdf":
@@ -6802,11 +6951,10 @@ def build_book_part(
                 },
             )
             print(f"PDF part saved → {os.path.basename(final_path)}")
-        for path in pdf_inputs:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+            _emit("file_saved", format="pdf", path=final_path)
+        # The inputs are the per-chapter caches a resume collects; the end-of-run
+        # rm_tree(main_tmp_dir) removes them. Deleting them here made a run
+        # stopped after this part download its chapters again.
 
     elif args.format == "epub":
         active_out_dir = getattr(args, "epub_dir", None) or out_dir
@@ -6846,7 +6994,7 @@ def build_book_part(
 # -----------------------------------------------------------
 # Files whose presence tells a later run "this folder holds finished work":
 # run_params.json (a tmp_<hid>/ the next run may resume) and the per-chapter
-# completion / prefetch markers (grep marker_name, prefetch_marker_path).
+# completion markers (grep marker_name).
 # rm_tree deletes them FIRST. rmtree's order is arbitrary on ext4/f2fs
 # (Android), so a Stop (process kill) mid-delete could leave a marker beside
 # half of what it vouches for, and the next run would collect a short chapter
@@ -6854,7 +7002,6 @@ def build_book_part(
 # unfinished and is wiped ("No parameters file found" / "Found incomplete").
 _RESUME_MARKERS = (
     "run_params.json", ".processed_complete", ".download_complete",
-    ".download_prefetched",
 )
 
 
@@ -7877,21 +8024,24 @@ import queue as _stdlib_queue
 # -----------------------------------------------------------
 # While the main thread is encoding/processing chapter N (CPU-bound), a
 # background thread downloads chapter N+1's images (network I/O-bound).
-# Once N's processing is done, the main thread picks up N+1 and finds the
-# files already on disk — Phase 2 short-circuits and we go straight to
-# processing.
+# Once N's processing is done, the main thread picks up N+1 and takes over the
+# pages already on disk.
 #
-# Coordination (no shared in-memory queue, no IPC):
-#   - Prefetch worker writes a `.download_prefetched` marker into N+1's
-#     tdir on full success. On partial failure it wipes tdir so main does
-#     a clean re-download.
-#   - Main's _process_chapter_impl sees the marker → skips the rm_tree at
-#     start, then in Phase 2 resolves each download_task to its on-disk
-#     prefetched file instead of re-fetching.
+# Ownership: a job writes only into its own folder, <tmp>/.prefetch/ch_N, and the
+# main thread only into <tmp>/ch_N. So a worker that outlives the hand-over (a
+# hung request, a trickling page) can't touch the pages a chapter is being built
+# from, which after a failure may be another site's.
+#   - The worker records its page list (_PAGES_MANIFEST) before downloading. A
+#     page it can't get stays missing; the finished ones are kept.
+#   - _consume_image_prefetch waits for the job, and past a limit asks it to stop
+#     and joins it. Main then MOVES the finished pages into ch_N
+#     (_adopt_prefetched_pages) and fetches what _resumable_pages rejects.
+#   - Bytes of unfinished pages are handed over in memory (_PagePartials).
+#   - Adoption starts from a job object, never from a folder found on disk: what a
+#     killed run left in .prefetch/ goes with the next job that uses the folder, or
+#     with the tmp dir.
 #   - Phase 1 (handler.get_chapter_images) still runs in main on every
-#     chapter — needed for media_entries (text_blocks etc.). For mangafire
-#     this is a single cheap JSON GET now; cheap enough that we don't try
-#     to share metadata via sidecar JSON between threads.
+#     chapter — needed for media_entries (text_blocks etc.).
 #
 # Gated by --prefetch-image-workers (default -1 → match --image-workers).
 # Set to 0 for full opt-out when the CDN is rate-limiting and the extra
@@ -7902,23 +8052,41 @@ import queue as _stdlib_queue
 # queue+worker-pool pattern. Multiple chapters
 # can now download in parallel (controlled by --image-prefetch-parallel),
 # and the queue depth (--image-prefetch-depth) lets us push ahead
-# multiple chapters at the chain-fire site. Preserves the filesystem-
-# mediated coordination contract: .download_prefetched marker on full
-# success, rm_tree(target_tdir) on partial failure.
+# multiple chapters at the chain-fire site.
+
+# Under main_tmp_dir. Not named ch_*: aio_core/resumable.py cached_chapters counts
+# those.
+_PREFETCH_DIR = ".prefetch"
+
+# How long a chapter waits for its prefetch before asking it to stop.
+_PREFETCH_WAIT_S = 300.0
 
 
 @dataclass
 class _ImgPrefetchJob:
-    """One queued image-prefetch task. Carries everything the worker needs
-    to download a chapter's images independently — no shared in-memory
-    state with main beyond the per-chapter Event used for consume-wait."""
+    """One chapter's image prefetch: what the worker needs, and the hand-over
+    state. `started` and `orphaned` are written under _image_prefetch_lock."""
+    # The worker's own copy (grep own_chapter).
     next_chapter: Dict[str, Any]
+    # The worker's folder, <tmp>/.prefetch/ch_N.
     target_tdir: str
     scraper: Any
     handler: Any
     image_workers: int
     fast_concurrency: int
     chap_label: str
+    # Set by the foreground: start no further request. Those in flight finish.
+    stop: threading.Event = field(default_factory=threading.Event)
+    # Set when the worker is through with the job, successful or not.
+    done: threading.Event = field(default_factory=threading.Event)
+    started: bool = False
+    # target_tdir is this run's and its manifest is written: pages can be adopted.
+    downloading: bool = False
+    # The foreground let go while the worker was still running: the worker deletes
+    # its folder when it ends.
+    orphaned: bool = False
+    # The worker's until `done`.
+    partials: _PagePartials = field(default_factory=_PagePartials)
 
 
 # Bounded so a runaway depth value can't OOM the process. depth check at
@@ -7929,38 +8097,14 @@ _image_prefetch_queue: "_stdlib_queue.Queue[Optional[_ImgPrefetchJob]]" = (
 )
 _image_prefetch_workers: List[threading.Thread] = []
 _image_prefetch_seen: set = set()                       # dedupe: chap_label
-_image_prefetch_done: Dict[str, threading.Event] = {}   # chap_label -> Event
-# S5-2: chap_labels whose consume-wait TIMED OUT while the worker was still
-# running. The foreground then downloads into the same ch_{chap} tdir, so the
-# still-running worker must NOT wipe it (partial-fail rm_tree) or write its late
-# success marker. Set under _image_prefetch_lock by _consume_image_prefetch on
-# timeout; the worker checks + discards it right before its finalize.
-_image_prefetch_abandoned: set = set()                  # chap_label
-_image_prefetch_lock = threading.Lock()                 # guards _seen/_done/_workers
+_image_prefetch_jobs: Dict[str, _ImgPrefetchJob] = {}   # chap_label -> job not consumed yet
+_image_prefetch_lock = threading.Lock()                 # guards _seen/_jobs/_workers + job state
 # Set by _apply_runtime_tunables from --image-prefetch-parallel (default 2).
 _image_prefetch_parallel: int = 2
 
 
-def _image_prefetch_is_abandoned(chap_label: str) -> bool:
-    """True once _consume_image_prefetch handed this chapter's tdir to the
-    foreground (300s consume timeout). The prefetch worker polls this DURING
-    Phase 2 so it stops writing into the tdir the foreground now downloads
-    into — otherwise both write the same per-page .pending_<base> tempfile
-    (base.py's fast path AND dl_image's legacy path share that name, keyed on
-    (folder, base), NOT per-thread), tearing the tempfile and racing the
-    atomic rename. Distinct from _chapter_cancelled: that's the FOREGROUND
-    chapter's watchdog, which RACE-2 keeps prefetch decoupled from; THIS is a
-    per-chapter hand-off signal prefetch DOES honor. Peek only — the finalize
-    block still does the discard under the lock. S5-2 write-race follow-up."""
-    with _image_prefetch_lock:
-        return chap_label in _image_prefetch_abandoned
-
-
 def _image_prefetch_worker_loop() -> None:
-    """Dequeue prefetch jobs forever. Daemon thread; exits with the
-    process. Each iteration runs the same body the old _worker closure
-    did, with one diff at the end: setting _image_prefetch_done[chap].set()
-    so _consume_image_prefetch can unblock.
+    """Dequeue prefetch jobs forever. Daemon thread; exits with the process.
 
     Multiple workers may run this loop concurrently (one Python thread
     each). The queue handles synchronization; each chapter is processed
@@ -7969,14 +8113,20 @@ def _image_prefetch_worker_loop() -> None:
         job = _image_prefetch_queue.get()
         if job is None:  # Shutdown sentinel
             return
+        with _image_prefetch_lock:
+            # Already stopped = the foreground reached the chapter first.
+            job.started = not job.stop.is_set()
         try:
-            _run_image_prefetch_job(job)
+            if job.started:
+                _run_image_prefetch_job(job)
         finally:
-            # Always signal completion (success or failure) so the main
-            # thread's _consume_image_prefetch doesn't deadlock.
-            evt = _image_prefetch_done.get(job.chap_label)
-            if evt is not None:
-                evt.set()
+            with _image_prefetch_lock:
+                job.done.set()
+                orphaned = job.orphaned
+            if orphaned:
+                shutil.rmtree(job.target_tdir, ignore_errors=True)
+            # Or an idle worker would keep its last job alive, partials and all.
+            del job
             _image_prefetch_queue.task_done()
 
 
@@ -8009,13 +8159,9 @@ def _binary_image_page_name(entry: Dict[str, Any], blob, chap_label, page_counte
 
 
 def _run_image_prefetch_job(job: _ImgPrefetchJob) -> None:
-    """The body of one prefetch job. Lifted verbatim from the old
-    inline _worker closure in _start_image_prefetch (pre-2026-05-13)
-    so the success/failure marker contract is unchanged.
-
-    On full success: writes .download_prefetched marker into target_tdir.
-    On partial failure: wipes target_tdir entirely so main's foreground
-    download starts from a clean slate (no half-populated state)."""
+    """The body of one prefetch job: fill job.target_tdir with the chapter's
+    pages. Missing ones leave the rest in place for the foreground. Writes
+    nothing outside job.target_tdir."""
     next_chapter = job.next_chapter
     target_tdir = job.target_tdir
     scraper = job.scraper
@@ -8053,32 +8199,14 @@ def _run_image_prefetch_job(job: _ImgPrefetchJob) -> None:
         if not media_entries:
             return
 
-        # S5-2 (write race): if get_chapter_images (Phase 1, network-bound) ran
-        # long enough that the foreground's consume timed out and ADOPTED this
-        # tdir, write NOTHING into it — the foreground owns it now and is
-        # downloading the same pages. Discard the flag and bail before any
-        # classification / binary-blob write. (Phase-2 downloads are gated
-        # per-page below too: is_cancelled on the fast path, _bg_prefetch on the
-        # legacy path — this covers a slow Phase-1 that finished after adoption.)
-        if _image_prefetch_is_abandoned(chap_label):
-            with _image_prefetch_lock:
-                _image_prefetch_abandoned.discard(chap_label)
-            log_verbose(
-                f"  [Img Prefetch] Ch {chap_label} abandoned during fetch — "
-                f"foreground owns the tdir; not writing"
-            )
+        if job.stop.is_set():
             return
 
-        # Start from an empty folder. What is here was left by a killed run and
-        # may be another site's pages (a rescue writes into the primary's
-        # folder); main adopts by name prefix and would pick them up.
-        # Under the lock, so the foreground can't take the folder over in between.
-        with _image_prefetch_lock:
-            if chap_label in _image_prefetch_abandoned:
-                _image_prefetch_abandoned.discard(chap_label)
-                return
-            rm_tree(target_tdir)
-        os.makedirs(target_tdir, exist_ok=True)
+        # Start from an empty folder: a killed run may have left pages here.
+        # No exist_ok, so a leftover that can't be deleted ends the job instead of
+        # passing for one of its pages.
+        shutil.rmtree(target_tdir, ignore_errors=True)
+        os.makedirs(target_tdir)
 
         # ── Classify entries (mirrors main's Phase 1 logic) ──
         download_tasks: List[Tuple[int, str, str, str]] = []
@@ -8116,10 +8244,11 @@ def _run_image_prefetch_job(job: _ImgPrefetchJob) -> None:
             download_tasks.append((page_counter, full_url, target_tdir, filename))
             page_counter += 1
 
+        _write_pages_manifest(target_tdir, handler.name, page_counter - 1, download_tasks)
+        job.downloading = True
         if not download_tasks:
-            # Pure binary_image chapter — write marker so main skips
-            # Phase 2 anyway (there'd be nothing to download).
-            _write_prefetched_marker(target_tdir)
+            # Pure binary_image chapter: main gets those bytes with its own page
+            # list.
             return
 
         # Blame-host for the Phase-D per-host concurrency cap. download_tasks is
@@ -8160,9 +8289,8 @@ def _run_image_prefetch_job(job: _ImgPrefetchJob) -> None:
             # throttle the whole run's CDN trust. Timeouts/5xx (status None
             # or >= 500) are the congestion signal we want.
             #
-            # Still NO poison feedback: if prefetch fails, the partial-failure
-            # branch below wipes tdir and main's foreground download retries
-            # with full instrumentation.
+            # Still NO poison feedback: main's foreground download fetches what
+            # is missing with full instrumentation.
             def _prefetch_backoff_feedback(
                 h: str, u: str, *, status=None, body_size=None
             ) -> None:
@@ -8174,25 +8302,14 @@ def _run_image_prefetch_job(job: _ImgPrefetchJob) -> None:
                 download_tasks,
                 concurrency=fast_conc,
                 timeout=fast_timeout,
-                # Same budget as the foreground (see its call site). A page the
-                # prefetch drops costs the whole prefetched chapter — the
-                # partial-failure branch below wipes tdir and the foreground
-                # re-downloads it from scratch.
+                # Same budget as the foreground (see its call site).
                 attempts=int(globals().get("_HTTP_MAX_RETRIES", 6)),
                 record_host_failure=_prefetch_backoff_feedback,
-                # S5-2 (write race): bail per-page once the foreground adopts
-                # this tdir (consume timeout) so we stop writing the shared
-                # .pending_<base> tempfiles it is now writing too. This is the
-                # PREFETCH's own hand-off signal, NOT the foreground chapter's
-                # watchdog — RACE-2 keeps us decoupled from _chapter_cancelled,
-                # but we DO honor being adopted. fast_download_images re-checks
-                # is_cancelled before each attempt and after the semaphore.
-                is_cancelled=lambda: _image_prefetch_is_abandoned(chap_label),
-                # S5-2 (write race): distinct pending-file name so an in-flight
-                # prefetch page write (one that started before is_cancelled
-                # fired) can't collide with the foreground's write of the same
-                # page into the adopted tdir (grep .bgprefetch / pending_suffix).
-                pending_suffix=".bgprefetch",
+                # Not _chapter_cancelled: that is the watchdog of the chapter the
+                # foreground is on (RACE-2).
+                is_cancelled=job.stop.is_set,
+                partials=job.partials.for_list(
+                    handler.name, page_counter - 1, download_tasks),
                 # Forward cookies (e.g. age-gate cookies for LineWebtoon)
                 # so prefetch can fetch the same content the foreground
                 # path would. Base impl filters to host-relevant cookies.
@@ -8204,28 +8321,19 @@ def _run_image_prefetch_job(job: _ImgPrefetchJob) -> None:
             # Phase D: cap prefetch ThreadPool concurrency too.
             workers = max(1, _effective_concurrency(prefetch_host, workers))
             # RACE-2: mark each pool thread as a background prefetch worker so
-            # dl_image / _try_download_url don't honor the FOREGROUND chapter's
-            # watchdog + poison tally (which would abort this prefetch of a LATER
-            # chapter and wipe its tdir). The flag rides a thread-local (grep
+            # dl_image / _try_download_url honor this job's stop event instead of
+            # the FOREGROUND chapter's watchdog + poison tally (which would abort
+            # this prefetch of a LATER chapter). It rides a thread-local (grep
             # _in_background_prefetch); dl_image propagates it into its variant
             # sub-threads. Reset per task; the pool's threads die with the block.
             def _bg_prefetch(url, folder, name):
-                # S5-2 (write race): once the foreground adopts this tdir
-                # (consume timeout), stop scheduling new page writes into it —
-                # it downloads the same pages now and shares dl_image's
-                # per-(folder,base) .pending_ tempfile, so concurrent writes
-                # tear the tempfile / race the rename. Not-yet-started tasks
-                # short-circuit here; the ≤workers already inside dl_image
-                # finish their current page (bounded). Counts as failed, but the
-                # finalize block checks _abandoned FIRST and leaves the dir to
-                # the foreground (no rm_tree, no marker).
-                if _image_prefetch_is_abandoned(chap_label):
-                    return False
-                _PREFETCH_TLS.active = True
+                if job.stop.is_set():
+                    return None
+                _PREFETCH_TLS.stop = job.stop
                 try:
                     return dl_image(url, folder, name, scraper, True)
                 finally:
-                    _PREFETCH_TLS.active = False
+                    _PREFETCH_TLS.stop = None
             with ThreadPoolExecutor(
                 max_workers=workers, thread_name_prefix=f"img-prefetch-{chap_label}"
             ) as pool:
@@ -8240,35 +8348,16 @@ def _run_image_prefetch_job(job: _ImgPrefetchJob) -> None:
                     except Exception:
                         failed += 1
 
-        # S5-2: if the foreground gave up waiting (consume timed out) it has
-        # ADOPTED this tdir and is downloading into it now. Neither write our
-        # marker nor wipe the dir — a late rm_tree here deletes the foreground's
-        # in-progress pages mid-build (the unordinaryLogs.md 90-300s consume
-        # waits made this reachable). Leave ch_{chap} entirely to the foreground.
-        with _image_prefetch_lock:
-            _abandoned = chap_label in _image_prefetch_abandoned
-            _image_prefetch_abandoned.discard(chap_label)
-        if _abandoned:
-            log_verbose(
-                f"  [Img Prefetch] Ch {chap_label} abandoned (foreground took "
-                f"over its tdir after consume timeout) — leaving it untouched"
-            )
-        elif failed == 0:
-            _write_prefetched_marker(target_tdir)
+        if not failed:
             log_verbose(
                 f"  [Img Prefetch] Ch {chap_label} ready ({len(download_tasks)} imgs)"
             )
         else:
-            # Partial failure → wipe so main starts fresh. Don't leave a
-            # half-populated tdir that main's marker check would skip into.
             log_verbose(
-                f"  [Img Prefetch] Ch {chap_label} partial fail "
-                f"({failed}/{len(download_tasks)}) — discarding"
+                f"  [Img Prefetch] Ch {chap_label} "
+                f"{'stopped' if job.stop.is_set() else 'ended'} with "
+                f"{failed}/{len(download_tasks)} page(s) missing; keeping the rest"
             )
-            try:
-                rm_tree(target_tdir)
-            except Exception:
-                pass
     except Exception as exc:
         log_verbose(f"  [Img Prefetch] Ch {chap_label} unexpected error: {exc}")
 
@@ -8314,7 +8403,7 @@ def _start_image_prefetch(
     --no-fast-download) use image_workers via ThreadPoolExecutor.
 
     Dedupe: if a job for chap_label is already in flight or queued, skip
-    re-enqueue. _consume_image_prefetch joins the existing job's done event.
+    re-enqueue. _consume_image_prefetch joins the existing job.
     """
     if next_chapter is None:
         return
@@ -8325,14 +8414,18 @@ def _start_image_prefetch(
     with _image_prefetch_lock:
         if chap_label in _image_prefetch_seen:
             # Already queued or in-flight for this chapter — second enqueue
-            # is a no-op. The existing job's Event will fire normally on
-            # completion; _consume_image_prefetch joins that Event.
+            # is a no-op. _consume_image_prefetch joins the existing job.
             return
         _image_prefetch_seen.add(chap_label)
-        _image_prefetch_done[chap_label] = threading.Event()
 
+    # A copy: handlers stash results on the chapter dict they are given
+    # (_aux_assets), and a job that outlives the hand-over must not write into the
+    # dict the foreground is using.
+    own_chapter = dict(next_chapter)
+    if own_chapter.get("_merged_parts"):
+        own_chapter["_merged_parts"] = [dict(p) for p in own_chapter["_merged_parts"]]
     job = _ImgPrefetchJob(
-        next_chapter=next_chapter,
+        next_chapter=own_chapter,
         target_tdir=target_tdir,
         scraper=scraper,
         handler=handler,
@@ -8340,12 +8433,14 @@ def _start_image_prefetch(
         fast_concurrency=fast_concurrency,
         chap_label=chap_label,
     )
+    with _image_prefetch_lock:
+        _image_prefetch_jobs[chap_label] = job
     try:
         _image_prefetch_queue.put(job, block=False)
     except _stdlib_queue.Full:
         # Queue is at maxsize (defensive cap, depth check usually keeps
         # us well below). Drop the job — main's foreground download
-        # handles the chapter normally. Clear the seen/done state so a
+        # handles the chapter normally. Clear the seen/jobs state so a
         # future enqueue attempt isn't blocked.
         log_verbose(
             f"  [Img Prefetch] Queue full, dropping Ch {chap_label} "
@@ -8353,7 +8448,7 @@ def _start_image_prefetch(
         )
         with _image_prefetch_lock:
             _image_prefetch_seen.discard(chap_label)
-            _image_prefetch_done.pop(chap_label, None)
+            _image_prefetch_jobs.pop(chap_label, None)
         return
     _ensure_image_prefetch_workers()
 
@@ -8371,7 +8466,7 @@ def _start_image_prefetch_chain(
     """Push the next `depth` chapters' image-prefetch jobs onto the queue.
     No-op when depth <= 0 (user opted out).
 
-    Skips chapters whose tdir already has a success marker (processed-
+    Skips chapters whose ch_N already has a completion marker (processed-
     complete or download-complete depending on --no-processing) — same
     cache check the single-shot fire site used to do at line ~6253.
 
@@ -8385,14 +8480,14 @@ def _start_image_prefetch_chain(
         chap = ch.get("chap")
         if chap is None:
             continue
-        target_tdir = os.path.join(main_tmp_dir, f"ch_{chap}")
         marker_name = ".download_complete" if no_processing else ".processed_complete"
-        if os.path.exists(os.path.join(target_tdir, marker_name)):
+        if os.path.exists(os.path.join(main_tmp_dir, f"ch_{chap}", marker_name)):
             # Already fully processed (resume case); no point prefetching
             # bytes whose ch_dir is already marker-complete.
             continue
         _start_image_prefetch(
-            ch, target_tdir, scraper, handler, image_workers, fast_concurrency
+            ch, os.path.join(main_tmp_dir, _PREFETCH_DIR, f"ch_{chap}"),
+            scraper, handler, image_workers, fast_concurrency,
         )
         pushed += 1
     if pushed > 0:
@@ -8401,57 +8496,95 @@ def _start_image_prefetch_chain(
         )
 
 
-def _write_prefetched_marker(tdir: str) -> None:
-    """Write the success-marker that main's _process_chapter_impl checks for
-    before deciding whether to wipe tdir + re-fetch. Safe to call on already-
-    prefetched tdirs (write is idempotent)."""
-    try:
-        with open(os.path.join(tdir, ".download_prefetched"), "w") as fh:
-            pass
-    except OSError:
-        pass
+def _wait_image_prefetch(job: _ImgPrefetchJob, seconds: float) -> bool:
+    """job.done.wait(seconds), in slices: one long wait on Windows doesn't let
+    Ctrl+C through until it ends, and the batch supervisor kills a worker whose
+    heartbeat is older than --job-stall-timeout. Beating here can't hide a hang:
+    the wait is bounded and happens once per job (_consume_image_prefetch)."""
+    deadline = time.monotonic() + seconds
+    while not job.done.is_set():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return False
+        _hb("prefetch_wait", job.chap_label)
+        job.done.wait(min(1.0, left))
+    return True
 
 
-def _consume_image_prefetch(chap_label: str) -> None:
-    """Block until the prefetch for chap_label finishes (or no prefetch was
-    queued for this chapter). Idempotent — call at the start of each
-    chapter's processing. The prefetch's outputs are picked up via the
-    .download_prefetched marker (filesystem-mediated, not in-memory).
+def _consume_image_prefetch(chap_label: Any) -> Optional[_ImgPrefetchJob]:
+    """End this chapter's prefetch and return its job when there are pages to
+    take over (_adopt_prefetched_pages), else None. The caller passes a returned
+    job to _release_image_prefetch when it is through with it.
 
-    With the queue+pool refactor, the chapter may be IN-FLIGHT (a worker
-    is processing it) or QUEUED (waiting for a worker). The per-chap Event
-    handles both cases: it gets set when the worker finishes processing,
-    regardless of which worker took the job."""
-    chap_label = str(chap_label)
+    Blocks at most _PREFETCH_WAIT_S for the job and as long again for the join.
+    Call it before arming the chapter's watchdog.
+    The job may still be running on return (done not set): its folder stays its
+    own, finished pages may be moved out of it, its partials may not be read."""
     with _image_prefetch_lock:
-        evt = _image_prefetch_done.get(chap_label)
-    if evt is None:
-        # No prefetch was queued for this chapter — nothing to consume.
-        return
-    if not evt.is_set():
-        log_verbose(f"  Waiting for image prefetch of Ch {chap_label}...")
-        # 300s timeout matches pre-Phase-B behavior. If a queue backlog
-        # pushes us beyond this, foreground download falls through and
-        # main re-does the work — same recovery semantics as a single-
-        # thread prefetch hanging.
-        finished = evt.wait(timeout=300.0)
-        if not finished:
-            # S5-2: we're giving up the wait but the worker is STILL running.
-            # The foreground is about to download into the SAME ch_{chap} tdir,
-            # so flag the chapter abandoned — the worker's late finalize then
-            # skips both its rm_tree (which would delete our in-progress pages)
-            # and its success marker. Grep _image_prefetch_abandoned.
-            with _image_prefetch_lock:
-                _image_prefetch_abandoned.add(chap_label)
+        job = _image_prefetch_jobs.pop(str(chap_label), None)
+        if job is None:
+            return None
+        if not job.started:
+            # Still queued: downloading here beats waiting for a free worker.
+            job.stop.set()
+            return None
+    if not job.done.is_set():
+        log_verbose(f"  Waiting for image prefetch of Ch {job.chap_label}...")
+        if not _wait_image_prefetch(job, _PREFETCH_WAIT_S):
+            job.stop.set()
             log_verbose(
-                f"  Image prefetch of Ch {chap_label} exceeded 300s; foreground "
-                f"taking over its tdir."
+                f"  Image prefetch of Ch {job.chap_label} exceeded "
+                f"{_PREFETCH_WAIT_S:.0f}s; stopping it and taking over its pages."
             )
+            # What is still on the wire is worth a wait: a fast-path attempt ends
+            # within its ceiling and hands over its bytes, cut short or not. Not
+            # while the job still waits for its page list: nothing is coming.
+            ceiling = float(globals().get("_HTTP_TIMEOUT", 30.0)) * _FAST_DL_CEILING_MULTIPLIER
+            if job.downloading and not _wait_image_prefetch(
+                    job, min(_PREFETCH_WAIT_S, ceiling + 10.0)):
+                log_verbose(
+                    f"  Image prefetch of Ch {job.chap_label} did not stop in time; "
+                    f"going on without its unfinished pages."
+                )
+    if not job.downloading:
+        _release_image_prefetch(job)
+        return None
+    return job
+
+
+def _adopt_prefetched_pages(job: _ImgPrefetchJob, tdir: str, n: Any) -> Optional[Dict[str, Any]]:
+    """Move the prefetch's finished pages into `tdir` (which must not exist) and
+    return their manifest for _resumable_pages, or None when nothing was taken.
+
+    File by file: renaming the folder fails on Windows while a scanner holds any
+    file in it open, and the worker may still be writing there. A page that can't
+    be moved is downloaded again. The manifest moves along, so a failed page list
+    keeps the pages for the retry (grep _drop_tdir_unless_kept). A kill in between
+    leaves a ch_N without a completion marker, which the next run wipes."""
+    manifest = _read_pages_manifest(job.target_tdir)
+    if manifest is None:
+        return None
+    try:
+        names = os.listdir(job.target_tdir)
+        os.makedirs(tdir)
+    except OSError:
+        return None
+    for name in names:
+        if name == _PAGES_MANIFEST or name.startswith(f"{n}_"):
+            try:
+                os.replace(os.path.join(job.target_tdir, name), os.path.join(tdir, name))
+            except OSError:
+                pass
+    return manifest
+
+
+def _release_image_prefetch(job: _ImgPrefetchJob) -> None:
+    """Delete the job's folder, or leave that to its worker if it still runs."""
     with _image_prefetch_lock:
-        # Clean up per-chap state. Keep _image_prefetch_seen entry so a
-        # second enqueue for the same chapter (e.g. inline retry) is
-        # a no-op — main's foreground download path handles retries.
-        _image_prefetch_done.pop(chap_label, None)
+        if not job.done.is_set():
+            job.orphaned = True
+            return
+    shutil.rmtree(job.target_tdir, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------
@@ -9397,9 +9530,10 @@ def main():
              "(.1/.2/.3/.4) with no peer source confirming it → "
              "the decimal is dropped as a duplicate upload of X. "
              "Decimals at .5 or higher, peer-confirmed decimals of any "
-             "shape, chapter 0 / prologues, and source-only integer "
-             "chapters are ALWAYS kept. The cross-source duplicate "
-             "signal only fires under --multi-source / "
+             "shape, and source-only integer chapters are ALWAYS kept. "
+             "Chapters numbered below 1 (0, 0.1, 0.16) are never merged "
+             "or dropped: they are a series' opening chapters. "
+             "The cross-source duplicate signal only fires under --multi-source / "
              "--multi-source-prefetched; direct-URL runs fall back to "
              "the in-source heuristics (current Rule 3a / 3b / 6 "
              "behavior with no consensus refinement).",
@@ -11130,43 +11264,6 @@ def main():
         s = s.rstrip(" .")
         return s
 
-    def join_name(*parts: str) -> str:
-        s = " ".join([p for p in parts if p])
-        s = re.sub(r"\s+", " ", s).strip()
-        s = s.rstrip(" .")
-        return s
-
-    _DECIMAL_DOT_LAST_RE = re.compile(r'(\d)\.(\d)(?!.*\d\.\d)')  # last digit.dot.digit
-    _KNOWN_EXTS = {".pdf", ".cbz", ".epub", ".zip", ".png", ".jpg", ".jpeg", ".webp"}
-
-    def format_chap_for_filename(chap) -> str:
-        """Format chapter label for filenames so lexical sort matches chapter order.
-
-        - Keeps the original chapter number for logic/selection.
-        - Replaces a decimal dot with '~' so '1' sorts before '1~1'.
-        - If a full filename is passed in, only touches the chapter-number portion after the chapter marker.
-        - Avoids treating decimal chapters like '8.5' as having an extension ('.5').
-        """
-        s = str(chap).strip()
-
-        # Only treat trailing '.ext' as a real extension for known file types (e.g. '.pdf').
-        stem, ext = os.path.splitext(s)
-        if ext.lower() not in _KNOWN_EXTS:
-            stem, ext = s, ""
-
-        # The output naming uses " Ch " (no underscores).
-        marker = " Ch "
-        i = stem.rfind(marker)
-        if i != -1:
-            prefix = stem[: i + len(marker)]
-            chap_part = stem[i + len(marker) :]
-            chap_part = _DECIMAL_DOT_LAST_RE.sub(r"\1~\2", chap_part, count=1)
-            return prefix + chap_part + ext
-
-        # Otherwise, treat input as just the chapter label.
-        stem = _DECIMAL_DOT_LAST_RE.sub(r"\1~\2", stem, count=1)
-        return stem + ext
-
     safe_title = sanitize_filename(title) or "comic"
     # Provider/site label intentionally omitted from filenames for cleaner names.
     base_filename = safe_title
@@ -11971,7 +12068,8 @@ def main():
     # empty BEFORE the cluster could collapse into a "Ch 1" group.
     #
     # See sites/chapter_merger.py:group_chapters_for_download for the full
-    # 6-rule cluster table:
+    # cluster table:
+    #   - Rule 0: anything numbered below 1 → kept as is
     #   - Rule 5: sequential X.1/X.2/.../X.n cluster → combined Ch X
     #   - Rule 3: integer X + splits → keep only X
     #   - Rule 6: scattered decimals → keep one labeled X
@@ -12508,6 +12606,10 @@ def main():
     from sites import chapter_fingerprint as _cfp
     _fp_writer = _cfp.FingerprintWriter()
 
+    # The current chapter's unfinished pages, primary only. Cleared by
+    # _process_chapter and, after the last inline retry, _process_chapter_strict.
+    _page_partials = _PagePartials()
+
     def _partial_path(n: Any) -> str:
         return os.path.join(main_tmp_dir, ".rescue_partial", _cfp.chap_key(n) + ".npz")
 
@@ -12578,7 +12680,7 @@ def main():
             log_verbose(f"  [fingerprint] Ch {n} skipped: {type(exc).__name__}: {exc}")
         return True
 
-    def _process_chapter_impl(ch: Dict[str, Any], *, force_redownload: bool = False, next_chapter: Optional[Dict[str, Any]] = None, is_alt_source: bool = False, upcoming_chapters: Optional[List[Dict[str, Any]]] = None, store_as: Optional[Dict[str, Any]] = None, rescue: Optional[Dict[str, Any]] = None, resume_pages: bool = False):
+    def _process_chapter_impl(ch: Dict[str, Any], *, force_redownload: bool = False, next_chapter: Optional[Dict[str, Any]] = None, is_alt_source: bool = False, upcoming_chapters: Optional[List[Dict[str, Any]]] = None, store_as: Optional[Dict[str, Any]] = None, rescue: Optional[Dict[str, Any]] = None, resume_pages: bool = False, prefetched: Optional[_ImgPrefetchJob] = None):
         # Implementation body. _process_chapter() (defined below) wraps this with
         # the per-chapter watchdog timer + host-failure reset so we can fast-fail
         # a chapter if the source CDN goes flaky. ChapterSkippedError raised in
@@ -12610,6 +12712,9 @@ def main():
         # attempt left its finished pages in tdir with a _PAGES_MANIFEST; reuse
         # the ones _resumable_pages accepts and fetch only the rest. Any other
         # caller starts clean as before.
+        #
+        # prefetched: this chapter's prefetch job (grep _consume_image_prefetch);
+        # its finished pages are reused the same way.
         ident = store_as if store_as is not None else ch
         n = ident["chap"]
         grp_name = handler.get_group_name(ch)
@@ -12766,57 +12871,30 @@ def main():
                     )
 
         if process_this_chapter:
-            # Phase G7 (2026-05-08): consume any in-flight prefetch for this
-            # chapter before deciding whether to wipe tdir. The prefetch may
-            # have already downloaded everything into tdir + written
-            # `.download_prefetched`. Without the join we'd race the wipe
-            # against the prefetch worker writing files.
-            # 2026-07-03: the REAL (blocking) join now happens in
-            # _process_chapter BEFORE the watchdog timer is armed, so queue
-            # wait no longer burns the chapter's deadline; this call is a
-            # no-op backstop for any future direct-impl caller.
-            _consume_image_prefetch(n)
-            prefetch_marker_path = os.path.join(tdir, ".download_prefetched")
             kept_manifest: Optional[Dict[str, Any]] = None
+            prefetch_hit = False
             if force_redownload:
-                # Explicit redo: discard whatever was there, including any
-                # prefetched bytes (the same sources may have been the failure
-                # root cause).
-                prefetch_hit = False
+                # Explicit redo: discard whatever was there (the same sources may
+                # have been the failure root cause).
                 if os.path.isdir(tdir):
                     rm_tree(tdir)
             elif resume_pages and os.path.isfile(os.path.join(tdir, _PAGES_MANIFEST)):
                 # Inline retry after a failed primary attempt: keep its pages;
                 # which ones are reused is decided once the new page list is in
                 # (grep _resumable_pages below).
-                prefetch_hit = False
-                try:
-                    with open(os.path.join(tdir, _PAGES_MANIFEST), encoding="utf-8") as fh:
-                        kept_manifest = json.load(fh)
-                except (OSError, ValueError):
-                    kept_manifest = None
-                if not isinstance(kept_manifest, dict):
-                    kept_manifest = None
+                kept_manifest = _read_pages_manifest(tdir)
+                if kept_manifest is None:
                     rm_tree(tdir)
             else:
-                prefetch_hit = os.path.exists(prefetch_marker_path)
-                if prefetch_hit:
-                    log_verbose(f"  [Img Prefetch] Using prefetched downloads for Ch {n}")
-                    # Adopted = about to be modified (transcodes replace pages,
-                    # processed/ fills up), so the marker goes NOW. A dir that
-                    # still carried it after a Stop (process kill) mid-processing
-                    # was adopted again by the next run as a pristine prefetch,
-                    # half-transcoded pages and all. Without it, that dir takes
-                    # the wipe branch below: one chapter re-downloaded.
-                    try:
-                        os.remove(prefetch_marker_path)
-                    except OSError:
-                        pass
-                elif os.path.isdir(tdir):
+                if os.path.isdir(tdir):
                     log_verbose(
                         f"  Found incomplete temporary directory for Ch {n}. Cleaning before re-download."
                     )
                     rm_tree(tdir)
+                if prefetched is not None:
+                    log_verbose(f"  [Img Prefetch] Using prefetched downloads for Ch {n}")
+                    kept_manifest = _adopt_prefetched_pages(prefetched, tdir, n)
+                    prefetch_hit = kept_manifest is not None
 
             # Group credit + (when more than one version existed) the tier that
             # actually decided the pick. `_group_selection` is written by
@@ -12866,6 +12944,9 @@ def main():
                 """A handler gave up mid-chapter: keep the bytes it did get as
                 rescue evidence (primary attempts only — an alt's pages are not
                 this chapter's evidence), then tidy tdir."""
+                if isinstance(ice, ChapterPageUnavailableError):
+                    # ChapterSkippedError carries only the reason tag.
+                    print(f"  [!] Ch {n}: {ice}")
                 if not is_alt_source and ice.pages:
                     _capture_partial_pages(
                         n, lambda: _cfp.pages_from_blobs(ice.pages, ice.pages_total)
@@ -13032,11 +13113,11 @@ def main():
             downloaded_images: List[Tuple[int, Optional[str]]] = []
             image_workers = max(1, getattr(args, "image_workers", 3))
 
-            # Page-keeping resume (resume_pages): the pages the previous failed
-            # attempt finished, still valid for THIS page list, count as
+            # Page-keeping resume: the pages the previous failed attempt or the
+            # prefetch finished, still valid for THIS page list, count as
             # downloaded; only the rest are fetched. Every other file in tdir
-            # (a rejected page, a stale `.pending_*`) is removed first so the
-            # re-download can't pick up an old extension variant.
+            # (a rejected page, a stale `.pending_*`, the manifest) is removed
+            # first so the re-download can't pick up an old extension variant.
             # `fetch_tasks` is what Phase 2 downloads; `download_tasks` stays the
             # whole list (pages_total, the manifest, host blame read it).
             fetch_tasks = download_tasks
@@ -13066,41 +13147,19 @@ def main():
                     (idx, os.path.join(tdir, f)) for idx, f in reuse.items()
                 )
                 fetch_tasks = [t for t in download_tasks if t[0] not in reuse]
-                print(
-                    f"  [i] Chapter {n}: kept {len(reuse)}/{len(download_tasks)} "
-                    f"page(s) from the previous attempt, fetching {len(fetch_tasks)}."
-                )
+                if prefetch_hit:
+                    log_verbose(
+                        f"  Using prefetched files for {len(reuse)}/{len(download_tasks)} image(s)..."
+                    )
+                else:
+                    print(
+                        f"  [i] Chapter {n}: kept {len(reuse)}/{len(download_tasks)} "
+                        f"page(s) from the previous attempt, fetching {len(fetch_tasks)}."
+                    )
 
             _t0_dl = time.monotonic()
             if fetch_tasks:
-                if prefetch_hit:
-                    # Files already on disk from the inter-chapter prefetch;
-                    # resolve actual filenames since dl_image's Phase A sniff
-                    # may have rewritten the extension (e.g. placeholder
-                    # "{n}_0001.jpg" → "{n}_0001.webp" after the bytes landed).
-                    log_verbose(
-                        f"  Using prefetched files for {len(fetch_tasks)} image(s)..."
-                    )
-                    try:
-                        existing = os.listdir(fetch_tasks[0][2])
-                    except OSError:
-                        existing = []
-                    for task_page_idx, task_url, task_folder, task_filename in fetch_tasks:
-                        base, _ = os.path.splitext(task_filename)
-                        prefix = base + "."
-                        # Pick the matching real file (skip hidden markers
-                        # like .download_prefetched / .pending_*).
-                        match = next(
-                            (
-                                os.path.join(task_folder, fn)
-                                for fn in existing
-                                if fn.startswith(prefix)
-                                and not fn.startswith(".")
-                            ),
-                            None,
-                        )
-                        downloaded_images.append((task_page_idx, match))
-                elif (
+                if (
                     getattr(handler, "SUPPORTS_FAST_DOWNLOAD", False)
                     and not getattr(args, "no_fast_download", False)
                 ):
@@ -13143,6 +13202,11 @@ def main():
                         timeout=fast_timeout,
                         attempts=fast_attempts,
                         is_cancelled=_chapter_cancelled,
+                        partials=None if is_alt_source else _page_partials.for_list(
+                            handler.name,
+                            len(download_tasks) + len(immediate_images),
+                            download_tasks,
+                        ),
                         # Bridge to _record_failure: classify all fast-path
                         # failures as 'retryable' (we don't have HTTP status
                         # context out here; the host-poison threshold treats
@@ -13258,10 +13322,9 @@ def main():
             # skip reason (elif branch), and the cap-aware prefetch chain
             # clamp (grep 'chain depth'). download_tasks is empty for
             # handlers that return all binary_image entries (e.g. MangaDex's
-            # resilient pipeline) AND for prefetch-adopted chapters (every
-            # page arrives as immediate_images) — fall back to the first
-            # media_entries URL, then the chapter's source URL, so every
-            # consumer sees a concrete host instead of ''.
+            # resilient pipeline) — fall back to the first media_entries URL,
+            # then the chapter's source URL, so every consumer sees a concrete
+            # host instead of ''.
             def _resolve_host_blame() -> str:
                 if download_tasks:
                     try:
@@ -13427,22 +13490,15 @@ def main():
                     rm_tree(tdir)
                 else:
                     # Keep the finished pages for the inline retry (grep
-                    # resume_pages / _resumable_pages). The prefetch marker goes:
-                    # it would make the retry adopt the dir as a complete
-                    # prefetch. A dir nobody retries is wiped by the next clean
-                    # attempt or the end-of-run temp cleanup.
+                    # resume_pages / _resumable_pages). A dir nobody retries is
+                    # wiped by the next clean attempt or the end-of-run temp
+                    # cleanup. Finished pages only: another page's file would be
+                    # a rejected one that could not be deleted.
+                    finished_pages = {pg for pg, p in downloaded_images if p}
                     try:
-                        os.remove(prefetch_marker_path)
-                    except OSError:
-                        pass
-                    try:
-                        with open(os.path.join(tdir, _PAGES_MANIFEST), "w", encoding="utf-8") as fh:
-                            json.dump({
-                                "site": handler.name,
-                                "count": pages_total,
-                                "urls": {str(idx): url for idx, url, _f, _fn in download_tasks
-                                         if not url.startswith("data:")},
-                            }, fh)
+                        _write_pages_manifest(
+                            tdir, handler.name, pages_total,
+                            [t for t in download_tasks if t[0] in finished_pages])
                     except OSError:
                         rm_tree(tdir)
                 raise ChapterSkippedError(
@@ -13485,8 +13541,7 @@ def main():
                 # copy_function=atomic_io.copy_file: a Stop mid-copy never
                 # tears a page a previous run already kept. ignore: the tmp
                 # dir's bookkeeping (dot-files: markers, .pages.json, .pending_*
-                # and .tmp_* temps) and an adopted prefetch's processed/ are not
-                # the user's images.
+                # and .tmp_* temps) and processed/ are not the user's images.
                 shutil.copytree(
                     tdir, dest_dir, dirs_exist_ok=True,
                     copy_function=atomic_io.copy_file,
@@ -13546,8 +13601,8 @@ def main():
             # decoding/scaling/saving this chapter's images, prefetch
             # workers download the next `image_prefetch_depth` chapters'
             # images in parallel (up to `image_prefetch_parallel` workers).
-            # _process_chapter_impl's next iteration consumes the prefetch
-            # via the .download_prefetched marker.
+            # _process_chapter's next iteration takes over what they have
+            # (grep _consume_image_prefetch).
             #
             # 2026-07-03: deliberately fires BEFORE the sidecar-aux block
             # below — a slow BGM/motion fetch (network) then overlaps with
@@ -14389,20 +14444,27 @@ def main():
         next_chapter is still in the primary's chapter list).
         """
         global _CHAPTER_CANCEL, _CHAPTER_DEADLINE_CTL
+        # Only an inline retry continues an earlier attempt's unfinished pages.
+        if not resume_pages:
+            _page_partials.clear()
         # Join any in-flight background prefetch for this chapter BEFORE
-        # arming the watchdog (2026-07-03). The join can block up to 300s on
-        # a backlogged prefetch queue (grep _consume_image_prefetch) — time
+        # arming the watchdog (2026-07-03). The join can block for minutes on
+        # a slow prefetch (grep _consume_image_prefetch) — time
         # spent on the pool's other jobs, not on this chapter's own work.
         # When the join ran inside the deadline window (the impl's old call
         # site), a slow prefetch consumed the whole budget before the chapter
         # even started: unordinaryLogs.md ch 141 opened with "0/114
         # (reason=time_budget)" in the same second, and ch 143's fully
-        # prefetched 124/124 pages were wiped at the completeness gate. The
-        # impl's own _consume_image_prefetch call stays as a no-op backstop
-        # (this join pops the done-event).
+        # prefetched 124/124 pages were wiped at the completeness gate.
         # Keyed by the STORED chapter: a rescue fetches an alt dict whose own
         # number may be another primary chapter's (grep store_as).
-        _consume_image_prefetch((store_as or ch).get("chap"))
+        prefetched = _consume_image_prefetch((store_as or ch).get("chap"))
+        if prefetched is not None:
+            if force_redownload or is_alt_source:
+                _release_image_prefetch(prefetched)
+                prefetched = None
+            elif prefetched.done.is_set():
+                _page_partials.take(prefetched.partials)
         # Reset per-chapter host-failure tally so the poison threshold is
         # scoped per chapter, not per run.
         _reset_host_failures_for_chapter()
@@ -14422,9 +14484,19 @@ def main():
         if deadline_s > 0:
             timer = _ChapterDeadline(deadline_s, _CHAPTER_CANCEL.set)
         _CHAPTER_DEADLINE_CTL = timer
+        retryable = False
         try:
-            return _process_chapter_impl(ch, force_redownload=force_redownload, next_chapter=next_chapter, is_alt_source=is_alt_source, upcoming_chapters=upcoming_chapters, store_as=store_as, rescue=rescue, resume_pages=resume_pages)
+            return _process_chapter_impl(ch, force_redownload=force_redownload, next_chapter=next_chapter, is_alt_source=is_alt_source, upcoming_chapters=upcoming_chapters, store_as=store_as, rescue=rescue, resume_pages=resume_pages, prefetched=prefetched)
+        except ChapterSkippedError:
+            # An inline retry may follow; the strict wrapper clears the partials
+            # after the last one.
+            retryable = True
+            raise
         finally:
+            if not retryable:
+                _page_partials.clear()
+            if prefetched is not None:
+                _release_image_prefetch(prefetched)
             _CHAPTER_DEADLINE_CTL = None
             if timer is not None:
                 timer.cancel()
@@ -15051,8 +15123,10 @@ def main():
              - page list loaded (pages_total > 0): a 5s retry when the failure
                was a near-miss "incomplete" (grep NEAR-MISS), then the long
                ladder below;
-             - page list failed: ONE short retry (_LIST_RETRY_BACKOFF); a list
-               that loads then continues on the long ladder;
+             - page list failed: ONE short retry (_LIST_RETRY_BACKOFF), or the
+               longer _PAGE_UNAVAILABLE_BACKOFFS when the site did not serve the
+               chapter page at all; a list that loads then continues on the
+               long ladder;
              - locked / external_link / the permanent gates
                (_PERMANENT_SKIP_REASONS) / ghost_chapter: no retries.
           3. Breaker: _OUTAGE_BREAKER chapters in a row exhausting step 2 stop
@@ -15115,19 +15189,24 @@ def main():
         # --chapter-host-poison distinct URLs failed (5+ is host_poison, a
         # uniform signature is ghost_chapter), so the host is alive and gets
         # one 5s retry before the 30s/60s ladder. A failed page LIST gets one
-        # short retry only; if the list loads on it, the page ladder takes
+        # short retry only (several for an unavailable chapter page, grep
+        # _PAGE_UNAVAILABLE_BACKOFFS); if the list loads, the page ladder takes
         # over. primary_err keeps the FIRST failure (the ghost / locked
         # classification reasons about it); last_err tracks the latest.
         last_err: ChapterSkippedError = primary_err
         attempts = 1
-        list_retry_used = near_miss_used = False
+        list_retries = 0
+        near_miss_used = False
         long_idx = 0
         while not _no_retry(last_err):
             if last_err.pages_total <= 0:
-                if list_retry_used:
+                waits = (_PAGE_UNAVAILABLE_BACKOFFS
+                         if last_err.reason == ChapterPageUnavailableError.REASON
+                         else (_LIST_RETRY_BACKOFF,))
+                if list_retries >= len(waits):
                     break
-                list_retry_used = True
-                wait = _LIST_RETRY_BACKOFF
+                wait = waits[list_retries]
+                list_retries += 1
                 what = (f"page list failed ({last_err.reason}) — retrying it "
                         f"in {wait:.0f}s")
             elif last_err.reason == "incomplete" and not near_miss_used and long_idx == 0:
@@ -15152,6 +15231,7 @@ def main():
                 return result
             except ChapterSkippedError as cse_retry:
                 last_err = cse_retry
+        _page_partials.clear()
 
         # The primary could not serve a chapter it was able to retry: a host
         # outage looks like this chapter after chapter. Stop the run rather
@@ -15363,7 +15443,7 @@ def main():
         """Split mode: write every part the filled prefix has closed."""
         for part in _book.cut_parts():
             build_book_part(
-                args, base_filename, comic_data, part.content, part.chapters,
+                args, base_filename, title, comic_data, part.content, part.chapters,
                 part.groups, original_cover_path, epub_markers=part.markers,
             )
 
@@ -15812,7 +15892,7 @@ def main():
     if not aborted_remaining:
         for _part in _parts[:-1]:
             build_book_part(
-                args, base_filename, comic_data, _part.content, _part.chapters,
+                args, base_filename, title, comic_data, _part.content, _part.chapters,
                 _part.groups, original_cover_path, epub_markers=_part.markers,
             )
     current_book_content = _parts[-1].content
@@ -15862,6 +15942,7 @@ def main():
             build_book_part(
                 args,
                 base_filename,
+                title,
                 comic_data,
                 current_book_content,
                 current_book_chapters,

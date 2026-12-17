@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from dataclasses import asdict
 
+import pytest
+
 from sites.chapter_merger import (
     AlignmentResult,
     ChapterBreakdown,
@@ -1177,3 +1179,86 @@ def test_align_collapse_alts_payload_shape_for_strict_wrapper():
     assert [p["chap"] for p in alts_29[0]["chapter"]["_merged_parts"]] == [
         "29.1", "29.2", "29.3",
     ]
+
+
+# ────────────────────────────────────────────────────────────────────────
+# Chapters numbered below 1 (item_kinds.is_below_first_chapter): opening
+# chapters, never upload fragments, so collapse leaves every one alone. The
+# three shapes are Berserk's as each site numbers them (the MangaKatana handler
+# now renumbers its own to MangaPill's; the raw form stays as the hard case).
+# ────────────────────────────────────────────────────────────────────────
+
+_KATANA = [f"0.{n}" for n in range(1, 17)]                     # 0.1-0.9, 0.10-0.16
+_PILL = [f"{n / 100:g}" for n in range(1, 17)]                 # 0.01-0.16, "0.1" for 10
+_FIRE = ["0", *_PILL, *(f"0.{n}" for n in range(2, 10))]       # both sets, overlapping
+_SPLIT_ZERO = ["0.1", "0.2", "0.3"]
+_BELOW_ONE_SHAPES = pytest.mark.parametrize(
+    "labels", [_KATANA, _PILL, _FIRE, _SPLIT_ZERO, ["0", "0.1"], ["-1", "-0.5", "0"]],
+    ids=["mangakatana", "mangapill", "mangafire", "split-zero", "zero-and-part", "negative"],
+)
+# No peers; peers with only "chapter 0" (what used to drop the parts); peers that
+# confirm one part.
+_CONSENSUS = pytest.mark.parametrize("consensus", [None, {0.0, 1.0, 2.0}, {0.1, 1.0, 2.0}])
+
+
+@_BELOW_ONE_SHAPES
+@_CONSENSUS
+def test_below_one_every_entry_is_its_own_group(labels, consensus):
+    groups = group_chapters_for_download(
+        [_ch(x) for x in [*labels, "1", "2"]], consensus_set=consensus)
+    assert all(len(g.parts) == 1 and g.label == g.parts[0]["chap"] for g in groups)
+    assert sorted(g.label for g in groups) == sorted([*labels, "1", "2"])
+    nums = [float(g.label) for g in groups]
+    assert nums == sorted(nums)
+
+
+@_BELOW_ONE_SHAPES
+@_CONSENSUS
+def test_below_one_counts_match_the_groups(labels, consensus):
+    # Chapters from 1 up bring a drop (2.1 with peers), a merge (3.x) and a side story.
+    chapters = [_ch(x) for x in [*labels, "1", "2", "2.1", "3.1", "3.2", "4", "4.5"]]
+    groups = group_chapters_for_download(chapters, consensus_set=consensus)
+    numbers = [_extract_chapter_num(c["chap"]) for c in chapters]
+    main, effective = _classify_main_chapters(numbers, consensus_set=consensus)
+    assert effective == len(groups)
+    assert main == len({int(n) for n in numbers})
+
+    bd = _classify_chapter_breakdown(
+        chapters, consensus_set=consensus, consensus_max=max(consensus) if consensus else None)
+    assert bd.prologue_count == len(labels)
+    assert bd.fragments_dropped == (1 if consensus else 0)
+    assert sum(asdict(bd).values()) == len(chapters)
+    assert len(chapters) - bd.fragments_dropped - bd.merged_split_fragments == len(groups)
+
+
+def test_below_one_float_labels_are_formatted():
+    groups = group_chapters_for_download([_ch(0.0), _ch(0.1), _ch(0.16)])
+    assert [g.label for g in groups] == ["0", "0.1", "0.16"]
+
+
+def test_below_one_leaves_the_rules_from_one_up_alone():
+    labels = ["1", "1.1", "1.2", "2", "2.1", "3.1", "3.2", "4", "4.1", "4.5", "5.2", "5.3", "6.5"]
+    expected = {
+        None: ["1", "2", "2.1", "3", "4", "4.5", "5.3", "6.5"],
+        frozenset({2.0, 5.0}): ["1", "2", "3", "4", "4.5", "6.5"],
+    }
+    for consensus, want in expected.items():
+        for opening in ([], _PILL):
+            groups = group_chapters_for_download(
+                [_ch(x) for x in opening + labels], consensus_set=consensus)
+            assert [g.label for g in groups] == opening + want
+
+
+def test_below_one_aligns_by_number_across_sources():
+    a = [_ch(x) for x in [*_PILL, "1", "2"]]
+    b = [_ch(x) for x in ["0.01", "0.02", "1", "2"]]
+    result = align_chapter_lists([("a", a), ("b", b)], collapse_splits=True)
+    assert len(result.chapter_map) == 18
+    assert result.consensus_set == {0.01, 0.02, 1.0, 2.0}
+    assert result.merge_diagnostics["a"]["effective_chapters"] == 18
+    assert result.merge_diagnostics["a"]["breakdown"]["fragments_dropped"] == 0
+
+
+def test_extract_chapter_num_negative_only_for_a_bare_number():
+    assert _extract_chapter_num("-1") == -1.0
+    assert _extract_chapter_num("Ch-47") == 47.0

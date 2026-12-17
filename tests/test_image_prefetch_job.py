@@ -1,6 +1,6 @@
-"""aio-dl.py _run_image_prefetch_job: what a killed run left in a chapter folder
-must not survive into the chapter the prefetch hands over (the main thread
-adopts pages by name prefix, so a leftover 5_0001.jpg beats a new 5_0001.webp)."""
+"""aio-dl.py _run_image_prefetch_job: the prefetch folder holds only what this job
+fetched. A page is reused by its `{chapter}_{index}.` prefix, so a killed run's
+5_0001.jpg would beat a new 5_0001.webp."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ dl = importlib.import_module("aio-dl")
 
 
 class Handler:
+    name = "s"
+
     def get_item_images(self, chapter, scraper, make_request):
         return [{"type": "binary_image", "data": b"new page", "extension": ".webp"}]
 
@@ -28,12 +30,24 @@ def leftover(tmp_path):
 
 def test_leftovers_are_wiped_before_the_download(tmp_path):
     d = leftover(tmp_path)
-    dl._run_image_prefetch_job(job(d))
-    assert sorted(os.listdir(d)) == [".download_prefetched", "5_0001.webp"]
+    j = job(d)
+    dl._run_image_prefetch_job(j)
+    assert sorted(os.listdir(d)) == [dl._PAGES_MANIFEST, "5_0001.webp"]
+    assert j.downloading
 
 
-def test_a_folder_the_foreground_took_over_is_left_alone(tmp_path):
+def test_leftovers_that_cannot_be_deleted_are_never_handed_over(tmp_path, monkeypatch):
+    # An antivirus scan holding a file open does this on Windows.
     d = leftover(tmp_path)
-    dl._image_prefetch_abandoned.add("5")
-    dl._run_image_prefetch_job(job(d))
-    assert os.listdir(d) == ["5_0001.jpg"] and "5" not in dl._image_prefetch_abandoned
+    monkeypatch.setattr(dl.shutil, "rmtree", lambda *a, **kw: None)
+    j = job(d)
+    dl._run_image_prefetch_job(j)
+    assert os.listdir(d) == ["5_0001.jpg"] and not j.downloading
+
+
+def test_a_job_stopped_during_its_page_list_downloads_nothing(tmp_path):
+    d = leftover(tmp_path)
+    j = job(d)
+    j.stop.set()
+    dl._run_image_prefetch_job(j)
+    assert os.listdir(d) == ["5_0001.jpg"] and not j.downloading

@@ -206,7 +206,7 @@ export const DEFAULT_SETTINGS = {
   //   - Actual download behavior — split clusters (e.g. 1.1/1.2/1.3/1.4)
   //     merge into one combined chapter file; redundant duplicate uploads
   //     of the same chapter are pruned. See sites/chapter_merger.py
-  //     :group_chapters_for_download for the full 6-rule cluster table.
+  //     :group_chapters_for_download for the full cluster table.
   // Persisted as settings.collapseSplits; the core adds it to downloads
   // (aio_core/recipe.py global_args) and searches (aio_core/search.py tab_options).
   // Default OFF (opt-in, documented 2026-05-27) to MATCH the spawn sites,
@@ -1606,7 +1606,8 @@ export default function SettingsTab({ settings, settingsLoaded = true, onSave, o
           When sources split chapter 1 into 1.1/1.2/1.3/1.4 (no integer 1),
           combine them into a single Chapter 1 file. When integer 1 exists
           alongside the splits, they're treated as redundant duplicates and
-          dropped. True partials like 1.5 alongside Ch 1 are preserved.
+          dropped. True partials like 1.5 alongside Ch 1 are preserved,
+          and chapters numbered below 1 (0, 0.1, 0.16) are never touched.
           Affects both downloads and the search-coverage display. Turn off
           for series that legitimately use decimal numbering.
         </p>
@@ -2591,7 +2592,7 @@ export default function SettingsTab({ settings, settingsLoaded = true, onSave, o
           <Label className="text-xs cursor-pointer">Collapse split chapters</Label>
           <p className="text-[10px] text-muted-foreground mt-0.5">
             Merge X.1/X.2/X.3 splits and drop fragment uploads, in search
-            counts and downloads
+            counts and downloads. Chapters below 1 are never touched.
           </p>
         </div>
         <Switch

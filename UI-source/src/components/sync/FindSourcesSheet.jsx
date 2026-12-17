@@ -244,7 +244,7 @@ function SitesPanel({ row, busy, panelId, othersOpen, onOthersToggle, onPatch, o
           <span className={COL_SITE}>site</span>
           <span className={cn(COL_RATING, "shrink-0")}>rating</span>
           <span className="min-w-0 flex-1 truncate">chapters, {model.chapterNums.length} in the series</span>
-          <span className={COL_COUNT} title="Main chapters, then extras (side stories)">
+          <span className={COL_COUNT} title="Main chapters, then extras (side stories and opening chapters)">
             main +extra
           </span>
           <span className={COL_ROLE} />

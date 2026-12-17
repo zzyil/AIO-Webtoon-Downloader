@@ -297,11 +297,6 @@ def test_a_finished_chapter_is_made_again_when_it_no_longer_fits(tmp_path):
 
 # --- resume-state ordering -------------------------------------------------------
 
-def test_an_adopted_prefetch_loses_its_marker_before_it_is_modified():
-    i = SRC.index('log_verbose(f"  [Img Prefetch] Using prefetched downloads for Ch {n}")')
-    assert "os.remove(prefetch_marker_path)" in SRC[i:i + 900]
-
-
 def test_rm_tree_deletes_the_resume_markers_before_the_tree(tmp_path, monkeypatch):
     # Every rm_tree (end-of-run cleanup, mismatched params, chapter resets) must
     # never leave a marker vouching for a half-deleted folder: rmtree's order is
@@ -327,7 +322,7 @@ def test_rm_tree_deletes_the_resume_markers_before_the_tree(tmp_path, monkeypatc
     assert order[0] == "run_params.json" and order[-1] == "TREE"
     assert not run.exists()
     assert set(aio._RESUME_MARKERS) >= {"run_params.json", ".processed_complete",
-                                        ".download_complete", ".download_prefetched"}
+                                        ".download_complete"}
 
 
 def test_pdf_caches_are_not_deleted_before_the_ledger_is_written():

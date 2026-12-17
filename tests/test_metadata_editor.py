@@ -24,6 +24,7 @@ import pytest
 
 from PIL import Image
 
+import metadata_editor
 from metadata_editor import _as_text, read_metadata, update_metadata
 from tests.test_cli_flag_parsing import _load_aio_dl_module
 
@@ -208,3 +209,95 @@ def test_a_pdf_cover_edit_leaves_the_users_files_beside_the_picked_image_alone(p
     mine.write_bytes(b"mine")
     update_metadata(pdf, {}, cover)
     assert mine.read_bytes() == b"mine"
+
+
+# What MetadataEditorPanel sends: every field on every save, the three list fields as arrays.
+PDF_EDIT = {"title": "T\u00e9st \ud45c\uc9c0", "writers": ["A", "B"], "pencillers": ["C", "D"],
+            "genres": ["Action", "Drama"], "publisher": "Shueisha", "synopsis": "Line one\nLine two"}
+PDF_SHOWN = {"title": "T\u00e9st \ud45c\uc9c0", "writers": "A, B", "pencillers": "C, D",
+             "genres": "Action, Drama", "publisher": "Shueisha", "synopsis": "Line one\nLine two"}
+PDF_BLANK = {"title": "", "writers": [], "pencillers": [], "genres": [], "publisher": " ", "synopsis": ""}
+
+
+def _info(path):
+    from pypdf import PdfReader
+    info = PdfReader(path).metadata or {}
+    return {key: str(info[key]) for key in info}
+
+
+def _set_info(path, entries, indirect=False):
+    """Give the PDF info entries the way another program would."""
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import NameObject, TextStringObject
+    writer = PdfWriter()
+    for page in PdfReader(path).pages:
+        writer.add_page(page)
+    writer.add_metadata(entries)
+    if indirect:
+        for key, value in entries.items():
+            writer._info[NameObject(key)] = writer._add_object(TextStringObject(value))
+    with open(path, "wb") as f:
+        writer.write(f)
+
+
+def test_every_pdf_field_the_editor_offers_comes_back(pdf):
+    update_metadata(pdf, PDF_EDIT)
+    assert read_metadata(pdf) == PDF_SHOWN
+    assert _info(pdf)["/Keywords"] == "Action, Drama"  # the entry other apps show
+    assert _widths(pdf) == [100, 200, 300]
+    # Reopened and saved unchanged: nothing doubles up.
+    before = _info(pdf)
+    update_metadata(pdf, read_metadata(pdf))
+    assert _info(pdf) == before
+
+
+def test_blanked_pdf_fields_are_removed_and_the_files_other_entries_kept(pdf):
+    other = {"/Producer": "Scanner 3", "/CreationDate": "D:20200101000000Z", "/Custom": "mine"}
+    _set_info(pdf, other)
+    update_metadata(pdf, PDF_EDIT)
+    assert other.items() <= _info(pdf).items()
+    update_metadata(pdf, PDF_BLANK)
+    assert _info(pdf) == other
+    assert set(read_metadata(pdf).values()) == {""}
+
+
+def test_a_pdf_field_not_sent_is_kept(pdf):
+    update_metadata(pdf, PDF_EDIT)
+    update_metadata(pdf, {"publisher": "Q"})
+    assert read_metadata(pdf) == {**PDF_SHOWN, "publisher": "Q"}
+    assert _info(pdf)["/Keywords"] == "Action, Drama"
+
+
+@pytest.mark.parametrize("indirect", [False, True])
+def test_a_pdfs_own_keywords_are_not_genres_and_survive_every_edit(pdf, indirect):
+    _set_info(pdf, {"/Keywords": "scan; 300dpi", "/Author": "Z"}, indirect=indirect)
+    meta = read_metadata(pdf)
+    assert (meta["genres"], meta["writers"]) == ("", "Z")
+    json.dumps(meta)  # metadata_cli.py prints it
+    update_metadata(pdf, {"genres": []})
+    assert _info(pdf)["/Keywords"] == "scan; 300dpi"
+    update_metadata(pdf, {"genres": ["Action", "Drama"]})
+    update_metadata(pdf, {"genres": ["Horror"]})
+    assert read_metadata(pdf)["genres"] == "Horror"
+    assert _info(pdf)["/Keywords"] == "scan; 300dpi, Horror"
+    update_metadata(pdf, {"genres": []})
+    assert read_metadata(pdf)["genres"] == ""
+    assert _info(pdf)["/Keywords"] == "scan; 300dpi"
+
+
+def test_the_author_the_downloader_writes_fills_the_writers_field(pdf, tmp_path):
+    """The form always sends writers back, so one it could not show was erased by the next save."""
+    merged = str(tmp_path / "Series.pdf")
+    _load_aio_dl_module().merge_pdf_files([pdf], merged, {"/Title": "S", "/Author": "A, B"})
+    meta = read_metadata(merged)
+    assert (meta["title"], meta["writers"], meta["genres"]) == ("S", "A, B", "")
+
+
+def test_a_pdf_edit_without_its_library_fails_instead_of_reporting_a_save(pdf, tmp_path, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(metadata_editor, "HAS_PYPDF", False)
+        with pytest.raises(RuntimeError, match="pypdf"):
+            update_metadata(pdf, {"title": "T"})
+    monkeypatch.setattr(metadata_editor, "HAS_PIL", False)
+    with pytest.raises(RuntimeError, match="Pillow"):
+        update_metadata(pdf, {"title": "T"}, _picked(tmp_path, "one.png", 500))

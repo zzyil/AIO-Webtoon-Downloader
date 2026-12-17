@@ -274,6 +274,50 @@ def update_epub_metadata(path: str, data: dict, cover_path: str = None):
 # PDF Handle
 # ---------------------------------------------------------
 
+# Document-info keys. PDF defines none for a publisher or an artist, so those two
+# are ours, prefixed like _PDF_COVER_KEY.
+#
+# Genres are written twice. /Keywords is the standard entry other apps show, but
+# any producer may have put unrelated words there, so it cannot be read back as
+# genres. _PDF_GENRES_KEY holds exactly what this editor wrote: it is what the
+# editor reads, and how _pdf_keywords tells our part of /Keywords from the rest.
+_PDF_PUBLISHER_KEY = "/AIOPublisher"
+_PDF_PENCILLERS_KEY = "/AIOPencillers"
+_PDF_GENRES_KEY = "/AIOGenres"
+
+# Editor field -> the entry it is read from and written to.
+_PDF_FIELDS = {
+    "title": "/Title",
+    "writers": "/Author",
+    "synopsis": "/Subject",
+    "publisher": _PDF_PUBLISHER_KEY,
+    "pencillers": _PDF_PENCILLERS_KEY,
+    "genres": _PDF_GENRES_KEY,
+}
+
+
+def _pdf_info_text(info, key: str) -> str:
+    """One info entry as a plain str, "" when absent or not text."""
+    # [] and not .get(): only [] resolves an indirect object, which json.dumps
+    # in metadata_cli.py would reject.
+    value = info[key] if key in info else ""
+    return str(value) if isinstance(value, (str, bytes)) else ""
+
+
+def _pdf_keywords(current: str, old_genres: str, new_genres: str) -> str:
+    """/Keywords after a genre edit: the file's own keywords, then the genres.
+
+    Keywords that do not end in old_genres were changed by another app; all of
+    them are kept.
+    """
+    own = current
+    if old_genres and current == old_genres:
+        own = ""
+    elif old_genres and current.endswith(", " + old_genres):
+        own = current[:-len(", " + old_genres)]
+    return ", ".join(part for part in (own, new_genres) if part)
+
+
 def read_pdf_metadata(path: str) -> dict:
     meta = {}
     if not HAS_PYPDF:
@@ -282,9 +326,7 @@ def read_pdf_metadata(path: str) -> dict:
         reader = PdfReader(path)
         pdf_meta = reader.metadata
         if pdf_meta:
-            meta["title"] = pdf_meta.get("/Title", "")
-            meta["authors"] = pdf_meta.get("/Author", "")
-            meta["synopsis"] = pdf_meta.get("/Subject", "")
+            meta = {field: _pdf_info_text(pdf_meta, key) for field, key in _PDF_FIELDS.items()}
     except Exception:
         pass
     return meta
@@ -295,7 +337,12 @@ _PDF_COVER_KEY = "/AIOCover"
 
 
 def update_pdf_metadata(path: str, data: dict, cover_path: str = None):
-    """Rewrite a PDF's title/author/subject and, with cover_path, its cover.
+    """Rewrite the document-info entries of the fields in data and, with
+    cover_path, the cover. A blank field removes its entry; entries of fields
+    not in data, and entries this editor does not know, are kept.
+
+    Raises when the library an edit needs is missing: every caller reports a
+    normal return as a successful save.
 
     A cover replaces page 1 only when page 1 carries _PDF_COVER_KEY; otherwise it
     is inserted before it. The downloader never puts a cover in a PDF, so an
@@ -304,31 +351,38 @@ def update_pdf_metadata(path: str, data: dict, cover_path: str = None):
     deleted and a lost page cannot.
     """
     if not HAS_PYPDF:
-        return
-        
+        raise RuntimeError("Editing a PDF needs the Python package pypdf, which is not installed.")
+    if cover_path and not HAS_PIL:
+        raise RuntimeError("Setting a PDF cover needs the Python package Pillow, which is not installed.")
+
     temp_path = atomic_io.temp_path_for(path)
     
     try:
         reader = PdfReader(path)
         writer = PdfWriter()
         
-        pdf_meta = {}
-        if reader.metadata:
-            pdf_meta.update(reader.metadata)
-            
-        # pypdf writes these into the document info dictionary verbatim, so a
-        # list would land as its repr ("['A', 'B']"). Normalized for the same
-        # reason the XML setters are; see _as_text.
-        if "title" in data: pdf_meta["/Title"] = _as_text(data["title"])
-        if "writers" in data: pdf_meta["/Author"] = _as_text(data["writers"])
-        if "synopsis" in data: pdf_meta["/Subject"] = _as_text(data["synopsis"])
-        
+        info = reader.metadata or {}
+        pdf_meta = {key: info[key] for key in info}  # [] resolves indirect objects
+
+        # Normalized like the XML setters (see _as_text): pypdf would store a
+        # list as its repr ("['A', 'B']").
+        edits = {_PDF_FIELDS[field]: _as_text(data[field]).strip() for field in _PDF_FIELDS if field in data}
+        if "genres" in data:
+            edits["/Keywords"] = _pdf_keywords(_pdf_info_text(info, "/Keywords"),
+                                               _pdf_info_text(info, _PDF_GENRES_KEY),
+                                               edits[_PDF_GENRES_KEY])
+        for key, text in edits.items():
+            if text:
+                pdf_meta[key] = text
+            else:
+                pdf_meta.pop(key, None)
+
         writer.add_metadata(pdf_meta)
         
         start_idx = 0
         
         # Inject cover as first page
-        if cover_path and os.path.exists(cover_path) and HAS_PIL:
+        if cover_path and os.path.exists(cover_path):
             # In memory: a temp beside the picked image could overwrite, then
             # delete, a file of the user's.
             cover_pdf = io.BytesIO()

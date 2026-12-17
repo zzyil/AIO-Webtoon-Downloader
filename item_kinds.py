@@ -30,6 +30,10 @@ Who reads it
   file). Keep the two in step; this file's cases live in
   tests/fixtures/series_ledger_cases.json.
 
+It also owns ``is_below_first_chapter``, the number range --collapse-splits
+leaves alone, because both sites/chapter_merger.py and
+aio_core/library/update_check.py apply it and neither should import the other.
+
 Depends on: stdlib only. library_state, series_ledger and the app core
 (aio_core) import it, and none of them may pull in aio-dl.py.
 """
@@ -44,6 +48,20 @@ VOLUME = "volume"
 KINDS = (CHAPTER, VOLUME)
 
 
+def is_below_first_chapter(num: float) -> bool:
+    """True for a chapter number --collapse-splits must never merge or drop.
+
+    Below 1, decimals number a series' opening chapters, not upload fragments of
+    a "chapter 0": the MangaPill and MangaKatana handlers number Berserk's 16
+    openers 0.01-0.16, and the fragment rules kept one of the 16. The shapes
+    cannot be told apart from a chapter 0 that really was uploaded in parts, so
+    that one stays in parts, and a site listing two overlapping sets (MangaFire)
+    keeps its duplicates: both were accepted over losing chapters. False for NaN
+    (a label with no number).
+    """
+    return num < 1
+
+
 def tilde_decimal(label: str) -> str:
     """Rewrite the LAST ``digit.digit`` in *label* as ``digit~digit``.
 
@@ -55,7 +73,7 @@ def tilde_decimal(label: str) -> str:
 
 
 def _join_name(*parts: str) -> str:
-    # Same normalization as aio-dl.py main()'s join_name closure: single spaces,
+    # Same normalization as aio-dl.py's join_name: single spaces,
     # no trailing dots/spaces (Windows rejects them).
     s = " ".join(p for p in parts if p)
     s = re.sub(r"\s+", " ", s).strip()

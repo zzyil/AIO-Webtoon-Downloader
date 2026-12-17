@@ -26,7 +26,8 @@
 // THE COUNT BOTH TABS SHOW (user call 2026-10-17, coverage plan User call 4):
 // `main` = distinct main chapters (unique_main_chapters: distinct int()
 // floors, so 34 and 34.5 are one), `extras` = what the merger's headline
-// `effective_chapters` keeps above one entry per main chapter (side stories).
+// `effective_chapters` keeps above one entry per main chapter (side stories, and
+// the 0.x opening chapters, which share floor 0).
 // "282 +3" instead of the old "285 main / 286 entries": every site carrying
 // the whole series reads the same main number, and only extras differ. The
 // breakdown chips classify the site's RAW list, so a chip can differ from
@@ -68,7 +69,7 @@ export function buildBuckets(breakdown, collapseApplied) {
       sign: "+",
       label: "pro",
       color: "text-cyan-400/80",
-      tooltip: `${breakdown.prologue_count} chapter 0 / prologue entr${breakdown.prologue_count === 1 ? "y" : "ies"}. Kept as content.`,
+      tooltip: `${breakdown.prologue_count} opening entr${breakdown.prologue_count === 1 ? "y" : "ies"} numbered below 1 (0, 0.1, …). Always kept.`,
     });
   }
   if (breakdown.source_only_latest > 0) {
@@ -289,11 +290,11 @@ export function coverageLabel(model, site) {
   return out;
 }
 
-/** The main + extras count's tooltip: "282 main chapters + 3 extras (side stories) · 286 entries listed". */
+/** The main + extras count's tooltip: "282 main chapters + 3 extras (side stories and opening chapters) · 286 entries listed". */
 export function mainCountTitle(site) {
   if (!site) return "";
   let out = `${site.main} main chapter${site.main === 1 ? "" : "s"}`;
-  if (site.extras > 0) out += ` + ${site.extras} extra${site.extras === 1 ? "" : "s"} (side stories kept beyond one entry per chapter)`;
+  if (site.extras > 0) out += ` + ${site.extras} extra${site.extras === 1 ? "" : "s"} (side stories and opening chapters kept beyond one entry per chapter)`;
   return `${out} · ${site.total} entr${site.total === 1 ? "y" : "ies"} listed`;
 }
 

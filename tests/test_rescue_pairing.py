@@ -58,7 +58,7 @@ def test_one_number_under_two_groups_splits_the_site_per_group():
 
 
 def test_degenerate_numbers_order_by_title_or_mark_the_list_unordered():
-    # mangapill: every "Group 2 Chapter N" parses as 2; the title's last number orders it.
+    # A site whose chap is the group number for every entry: the title's last number orders it.
     chs = [{"chap": "2", "url": f"u{i}", "title": f"Group 2 Chapter {n}"}
            for i, n in enumerate([3, 2, 1])]
     (alt,) = rp.build_catalog([_rec("mp", chs)])

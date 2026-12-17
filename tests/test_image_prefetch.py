@@ -3,11 +3,11 @@ of the fast-download generalization (2026-05-13).
 
 Pre-Phase-B: single in-flight prefetch with a threading.Lock + thread
 handle. Post-Phase-B: queue + multi-worker pool dispatching prefetch
-jobs in parallel, coordinated with main via per-chapter threading.Events
-and the same `.download_prefetched` marker file on success.
+jobs in parallel, coordinated with main via per-chapter _ImgPrefetchJob objects.
 
-These tests verify the queue/dedupe/marker contract by mocking the
-download body. No network. Run from repo root with `pytest`.
+These tests verify the queue/dedupe/wait contract by mocking the
+download body; what is handed over is tests/test_prefetch_handover.py.
+No network. Run from repo root with `pytest`.
 """
 
 from __future__ import annotations
@@ -40,17 +40,17 @@ def _aio_dl():
 
 # Reset module state between tests so one test's leftover state doesn't
 # leak into the next. Workers stay alive across tests (daemon threads),
-# but the dedupe sets and done events are reset.
+# but the dedupe set and the job table are reset.
 @pytest.fixture(autouse=True)
 def _reset_prefetch_state():
     mod = _aio_dl()
     with mod._image_prefetch_lock:
         mod._image_prefetch_seen.clear()
-        mod._image_prefetch_done.clear()
+        mod._image_prefetch_jobs.clear()
     yield
     with mod._image_prefetch_lock:
         mod._image_prefetch_seen.clear()
-        mod._image_prefetch_done.clear()
+        mod._image_prefetch_jobs.clear()
 
 
 @pytest.fixture
@@ -71,11 +71,11 @@ def test_dedupe_via_seen_set_prevents_double_enqueue(temp_main_tmp_dir):
     have to actually run the worker."""
     mod = _aio_dl()
 
-    # Manually populate seen + done as if the first call already queued
+    # Manually populate seen + jobs as if the first call already queued
     # the job (without actually running the worker — too racy for unit test).
     with mod._image_prefetch_lock:
         mod._image_prefetch_seen.add("5")
-        mod._image_prefetch_done["5"] = threading.Event()
+        mod._image_prefetch_jobs["5"] = _job(mod, "5", started=True)
 
     initial_queue_size = mod._image_prefetch_queue.qsize()
 
@@ -92,81 +92,60 @@ def test_dedupe_via_seen_set_prevents_double_enqueue(temp_main_tmp_dir):
 
 
 def test_dedupe_after_completion_still_skips(temp_main_tmp_dir):
-    """Even after the event is set (worker finished), re-enqueueing the
-    same chap should be a no-op. _consume_image_prefetch clears the
-    done entry but leaves the seen entry — so the next enqueue dedupe-skips."""
+    """Even after the job was consumed, re-enqueueing the same chap should be a
+    no-op: _consume_image_prefetch drops the job entry but leaves the seen
+    entry."""
     mod = _aio_dl()
     with mod._image_prefetch_lock:
         mod._image_prefetch_seen.add("7")
-        # Don't add to done — simulates "after consume cleared it."
+        # Don't add a job — simulates "after consume cleared it."
 
     next_ch = {"chap": "7", "url": "http://example/ch7"}
     target_tdir = os.path.join(temp_main_tmp_dir, "ch_7")
 
-    # Should be a no-op even though done is empty.
+    # Should be a no-op even though there is no job.
     mod._start_image_prefetch(
         next_ch, target_tdir, scraper=None, handler=None,
         image_workers=2, fast_concurrency=8,
     )
 
-    # Done entry still absent (no event was created).
     with mod._image_prefetch_lock:
-        assert "7" not in mod._image_prefetch_done
+        assert "7" not in mod._image_prefetch_jobs
 
 
 # ────────────────────────────────────────────────────────────────────────
-# _consume_image_prefetch: blocks on event; no-op when nothing queued
+# _consume_image_prefetch: waits for the job; no-op when nothing queued
 # ────────────────────────────────────────────────────────────────────────
+
+def _job(mod, label, *, started, tdir=""):
+    job = mod._ImgPrefetchJob({"chap": label}, tdir, None, None, 1, 1, label)
+    job.started = started
+    return job
+
 
 def test_consume_returns_immediately_when_no_job():
-    """No prefetch queued for this chap → done dict has no entry → return
-    immediately. Verifies the early-exit branch."""
     mod = _aio_dl()
     start = time.monotonic()
-    mod._consume_image_prefetch("never_queued")
-    elapsed = time.monotonic() - start
-    assert elapsed < 0.1, f"_consume should be instant for unqueued chap; took {elapsed:.2f}s"
+    assert mod._consume_image_prefetch("never_queued") is None
+    assert time.monotonic() - start < 0.1
 
 
-def test_consume_blocks_until_event_set():
-    """Event semantics: _consume_image_prefetch waits on the per-chap
-    Event. Set the event from another thread and assert _consume returns
-    within ~1s (i.e. the wait was unblocked, not timed out at 300s)."""
+def test_consume_waits_for_the_job_and_forgets_it(temp_main_tmp_dir):
     mod = _aio_dl()
-    chap_label = "test_consume_blocks"
-    evt = threading.Event()
+    job = _job(mod, "6", started=True, tdir=os.path.join(temp_main_tmp_dir, "ch_6"))
+    job.downloading = True
     with mod._image_prefetch_lock:
-        mod._image_prefetch_done[chap_label] = evt
-
-    # Schedule the set from a background thread after a short delay.
-    def _delayed_set():
-        time.sleep(0.05)
-        evt.set()
-    t = threading.Thread(target=_delayed_set, daemon=True)
-    t.start()
+        mod._image_prefetch_jobs["6"] = job
+    threading.Timer(0.05, job.done.set).start()
 
     start = time.monotonic()
-    mod._consume_image_prefetch(chap_label)
+    assert mod._consume_image_prefetch("6") is job
     elapsed = time.monotonic() - start
 
-    assert evt.is_set()
     assert 0.04 < elapsed < 1.0, f"Expected ~0.05s wait; got {elapsed:.2f}s"
-
-
-def test_consume_clears_done_entry_after_wake():
-    """After _consume returns, the per-chap Event entry should be cleared
-    so it doesn't leak memory across a long run."""
-    mod = _aio_dl()
-    chap_label = "test_consume_cleanup"
-    evt = threading.Event()
-    evt.set()  # Already set so _consume returns immediately
+    assert not job.stop.is_set()            # finished on its own
     with mod._image_prefetch_lock:
-        mod._image_prefetch_done[chap_label] = evt
-
-    mod._consume_image_prefetch(chap_label)
-
-    with mod._image_prefetch_lock:
-        assert chap_label not in mod._image_prefetch_done
+        assert "6" not in mod._image_prefetch_jobs
 
 
 # ────────────────────────────────────────────────────────────────────────
@@ -199,7 +178,7 @@ def test_chain_pushes_up_to_depth_chapters(temp_main_tmp_dir, monkeypatch):
 
 
 def test_chain_skips_already_cached(temp_main_tmp_dir, monkeypatch):
-    """When a chapter's target_tdir already has the success marker
+    """When a chapter's ch_N folder already has the completion marker
     (.processed_complete for the normal path, .download_complete for
     --no-processing), the chain should skip enqueuing it. Tests the
     cache check at the start of _start_image_prefetch_chain."""
@@ -293,30 +272,6 @@ def test_chain_handles_empty_upcoming_list(temp_main_tmp_dir, monkeypatch):
         depth=4, no_processing=False,
     )
     assert calls == []
-
-
-# ────────────────────────────────────────────────────────────────────────
-# Marker contract preserved
-# ────────────────────────────────────────────────────────────────────────
-
-def test_write_prefetched_marker_creates_file(temp_main_tmp_dir):
-    """_write_prefetched_marker creates the success marker at the
-    expected path. Idempotent on existing dirs."""
-    mod = _aio_dl()
-    target = os.path.join(temp_main_tmp_dir, "ch_42")
-    os.makedirs(target)
-    mod._write_prefetched_marker(target)
-    assert os.path.exists(os.path.join(target, ".download_prefetched"))
-
-
-def test_write_prefetched_marker_idempotent(temp_main_tmp_dir):
-    """Calling _write_prefetched_marker twice should not raise."""
-    mod = _aio_dl()
-    target = os.path.join(temp_main_tmp_dir, "ch_42")
-    os.makedirs(target)
-    mod._write_prefetched_marker(target)
-    mod._write_prefetched_marker(target)  # Second call should not raise
-    assert os.path.exists(os.path.join(target, ".download_prefetched"))
 
 
 # ────────────────────────────────────────────────────────────────────────

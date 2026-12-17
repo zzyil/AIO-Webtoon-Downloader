@@ -7,7 +7,7 @@ from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
-from .base import BaseSiteHandler, SearchHit, SiteComicContext
+from .base import BaseSiteHandler, ChapterPageUnavailableError, SearchHit, SiteComicContext
 
 
 class MangaKatanaSiteHandler(BaseSiteHandler):
@@ -37,6 +37,42 @@ class MangaKatanaSiteHandler(BaseSiteHandler):
 
     def _extract_chapter_number(self, text: str) -> Optional[str]:
         return self._chapter_number_from_text(text)
+
+    # "0.1", "0.16": a possible opening-chapter ordinal. Not "0" or "0.0", which
+    # are equal numbers without being ordinals.
+    _OPENER_RE = re.compile(r"0\.([1-9]\d*)")
+
+    def _renumber_openers(self, chapters: List[Dict]) -> None:
+        """Give opening chapters written as ordinals distinct numbers, in place.
+
+        Berserk's 16 openers are "0.1".."0.9" then "0.10".."0.16", so openers 1
+        and 10 are the same float, and the ledger, --chapters and cross-site
+        matching all go by float. Two different labels with one value prove the
+        decimals count chapters; every 0.k then becomes k/100 (0.1 -> 0.01,
+        0.10 -> 0.1), the numbers MangaPill's handler gives the same openers (grep
+        _separate_restarted_groups), so the two sites match in rescue.
+
+        Without that proof nothing changes: a lone 0.5 is a real 0.5. Nor when
+        k/100 cannot give every label its own number below 1. Titles keep the
+        site's text. A "0" entry stays 0, and a label listed twice stays one
+        number with two versions.
+        """
+        ordinals: Dict[str, int] = {}
+        others = set()
+        for ch in chapters:
+            match = self._OPENER_RE.fullmatch(ch["chap"])
+            if match:
+                ordinals[ch["chap"]] = int(match.group(1))
+            elif self._CHAPTER_NUM_RE.fullmatch(ch["chap"]):
+                others.add(float(ch["chap"]))
+        if len({float(label) for label in ordinals}) == len(ordinals):
+            return
+        if max(ordinals.values()) >= 100 or others & {k / 100 for k in ordinals.values()}:
+            return
+        for ch in chapters:
+            if ch["chap"] in ordinals:
+                # :g matches aio-dl.py's _chap_label_str, so ledger and listing agree.
+                ch["chap"] = f"{ordinals[ch['chap']] / 100:g}"
 
     def _extract_thumbnail(self, soup: BeautifulSoup, page_url: str) -> Optional[str]:
         node = soup.select_one("div.media div.cover img, .cover img")
@@ -204,6 +240,7 @@ class MangaKatanaSiteHandler(BaseSiteHandler):
                     "uploaded": uploaded,
                 }
             )
+        self._renumber_openers(chapters)
         return chapters
 
     # ----------------------------------------------------------------- search
@@ -323,7 +360,12 @@ class MangaKatanaSiteHandler(BaseSiteHandler):
                 script = data
                 break
         if not script:
-            raise RuntimeError("Unable to locate image script for MangaKatana.")
+            # Every real chapter page has this script. Without it the site sent
+            # something else for a while (seen 2026-10: 129 chapters in a row
+            # within seconds, all fine later). The checks below stay plain
+            # errors: a script that does not parse is a layout change, which
+            # waiting cannot fix.
+            raise ChapterPageUnavailableError(response, soup)
 
         array_name_match = re.search(r"data-src['\"],\s*(\w+)", script)
         if not array_name_match:

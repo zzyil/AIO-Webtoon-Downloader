@@ -611,7 +611,8 @@ export default function SearchTab({
               </Label>
               <p className="text-[10px] text-muted-foreground mt-0.5">
                 Merge X.1/X.2/X.3 splits and drop source-only .1/.2/.3/.4
-                fragment uploads (multi-source only). Default off — opt in if
+                fragment uploads (multi-source only). Chapters below 1 are
+                never touched. Default off — opt in if
                 aggregators inflate your chapter counts.
               </p>
             </div>

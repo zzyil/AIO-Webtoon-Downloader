@@ -31,12 +31,18 @@ import re
 from dataclasses import asdict, dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
 
+from item_kinds import is_below_first_chapter
+
 
 # Compiled once. Matches the FIRST decimal-or-integer chapter number in a
 # label string. Intentionally not anchored — chapter labels in the wild
 # include "Ch 47", "Chapter 47", "047", "Ch.47.5", etc. We just want the
 # first numeric token that can act as a chapter ordinal.
 _CHAPTER_NUM_RE = re.compile(r"(\d+(?:\.\d+)?)")
+
+# A label that is nothing but a negative number. Only then is "-" a sign: in
+# "Ch-47" it is a separator.
+_NEGATIVE_NUM_RE = re.compile(r"-\d+(?:\.\d+)?")
 
 
 # Fragment-shaped decimal values: typically partial-upload chunks of the
@@ -157,11 +163,11 @@ class ChapterBreakdown:
     Bucket semantics:
       consensus_main           — integer ≥ 1, present in ≥2 sources (counted toward "main")
       source_only_latest       — integer ≥ 1, > consensus_max, source-only (legit fresh chapter, counted toward "main")
-      consensus_side_stories   — fractional > 0, in consensus (peer-confirmed X.5-style side story)
-      safe_decimals            — fractional > 0, source-only, value ≥ .5 (kept as side story; cannot confidently call duplicate)
-      prologue_count           — chapter num ≤ 0 (chapter 0, negatives — kept but not in main count)
+      consensus_side_stories   — fractional > 1, in consensus (peer-confirmed X.5-style side story)
+      safe_decimals            — fractional > 1, source-only, value ≥ .5 (kept as side story; cannot confidently call duplicate)
+      prologue_count           — chapter num < 1 (0, 0.1, negatives; grep is_below_first_chapter — always kept, whatever the consensus says)
       source_only_orphans      — integer ≥ 1, ≤ consensus_max, NOT in consensus (suspicious re-release; kept but flagged)
-      fragments_dropped        — fractional > 0, value ∈ {.1,.2,.3,.4}, NOT in consensus, AND its floor group is NOT a no-integer sequential split (Rule 2/3a/3b/6 drop target: actually dropped when collapse ON)
+      fragments_dropped        — fractional > 1, value ∈ {.1,.2,.3,.4}, NOT in consensus, AND its floor group is NOT a no-integer sequential split (Rule 2/3a/3b/6 drop target: actually dropped when collapse ON)
       merged_split_fragments   — the (parts-1) extra rows of a no-integer sequential split-cluster (Rule 5: {X.1,X.2,X.3} with no integer X). group_chapters_for_download CONCATENATES these into one downloaded chapter at floor X — they are kept, not dropped. The floor itself is counted once in consensus_main/source_only_latest/source_only_orphans. Distinguishing this from fragments_dropped is the whole reason this bucket exists (see _classify_chapter_breakdown).
       unparseable_passthrough  — _extract_chapter_num returned None (oneshots, omakes by name only)
 
@@ -272,7 +278,11 @@ def _classify_main_chapters(
         is None or empty (single-source run / direct URL), the function
         falls through to in-source heuristics — same numbers as today.
 
+    Numbers below 1 each count as one effective entry and never collapse (grep
+    is_below_first_chapter); together they are still one main chapter, floor 0.
+
     Examples (collapse_splits=True, consensus_set=None):
+      {0.1, 0.2, 0.3, 1}        → (2, 4)   — opening chapters, all kept
       {1, 2, 3}                 → (3, 3)   — all integers, no decimals
       {1.1, 1.2, 1.3, 1.4}      → (1, 1)   — split-cluster, no integer parent
       {4, 4.5}                  → (1, 2)   — main + side story (Rule 2)
@@ -299,12 +309,14 @@ def _classify_main_chapters(
     if not collapse_splits:
         return len({int(n) for n in numbers}), len(numbers)
 
+    unique_main = len({int(n) for n in numbers})
+    effective = sum(1 for n in numbers if is_below_first_chapter(n))
+
     by_floor: Dict[int, List[float]] = {}
     for n in numbers:
-        by_floor.setdefault(int(n), []).append(n)
+        if not is_below_first_chapter(n):
+            by_floor.setdefault(int(n), []).append(n)
 
-    unique_main = len(by_floor)
-    effective = 0
     for floor, group in by_floor.items():
         integer_present = any(n == floor for n in group)
         decimal_values = sorted(n for n in group if n != floor)
@@ -431,7 +443,7 @@ def _classify_chapter_breakdown(
         if num is None:
             bd.unparseable_passthrough += 1
             continue
-        if num <= 0:
+        if is_below_first_chapter(num):
             bd.prologue_count += 1
             continue
         by_floor.setdefault(int(num), []).append((num, ch))
@@ -477,6 +489,7 @@ def _extract_chapter_num(label) -> Optional[float]:
       - "Chapter 47" → 47.0
       - "Ch 47.5" → 47.5
       - "047" → 47.0
+      - "-1" → -1.0 (a bare negative number only; "Ch-47" → 47.0)
       - "Vol 5 Ch 47" → 5.0 (NOT 47.0 — we take the FIRST token; this is a
         known limitation that biases volume-numbered series to use volume as
         chapter ordinal. Strict label-match treats this as expected behavior:
@@ -496,6 +509,8 @@ def _extract_chapter_num(label) -> Optional[float]:
     s = str(label).strip()
     if not s:
         return None
+    if _NEGATIVE_NUM_RE.fullmatch(s):
+        return float(s)
     m = _CHAPTER_NUM_RE.search(s)
     if not m:
         return None
@@ -834,6 +849,11 @@ def group_chapters_for_download(
 ) -> List[ChapterGroup]:
     """Apply the cluster rule (below) to produce download-ready groups.
 
+    Rule 0. A chapter numbered below 1 is always its own group under its own
+    label; the rules below only see numbers from 1 up. Why: item_kinds.py
+    is_below_first_chapter. The label is the handler's text, not the reformatted
+    number, so two labels with one value ("0.1", "0.10") are not made one here.
+
     For each integer floor X across the chapter list (extracted via
     `_extract_chapter_num`), partition entries into the integer entry
     (chap == X) and decimal entries (X.k, k > 0):
@@ -926,16 +946,25 @@ def group_chapters_for_download(
     # Bucket by floor; unparseable chapters tracked separately so they ride
     # through to the output without being dropped.
     by_floor: Dict[int, List[Tuple[float, Dict]]] = {}
+    below_first: List[Tuple[float, Dict]] = []
     unparseable: List[Dict] = []
     for ch in chapters:
         num = _extract_chapter_num(ch.get("chap"))
         if num is None:
             unparseable.append(ch)
             continue
+        if is_below_first_chapter(num):
+            below_first.append((num, ch))
+            continue
         floor = int(num)
         by_floor.setdefault(floor, []).append((num, ch))
 
     groups: List[ChapterGroup] = []
+    for num, ch in sorted(below_first, key=lambda x: x[0]):
+        chap = ch["chap"]
+        label = chap if isinstance(chap, str) else _format_chapter_label(num)
+        groups.append(ChapterGroup(label=label, parts=[ch]))
+
     for floor in sorted(by_floor.keys()):
         entries = sorted(by_floor[floor], key=lambda x: x[0])
         integer_entries = [e for e in entries if e[0] == floor]

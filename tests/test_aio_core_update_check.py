@@ -783,6 +783,23 @@ def test_cancel_between_a_series_two_listings_starts_no_second_one(tmp_path):
     upd.stop()
 
 
+@pytest.mark.parametrize("file_based", [False, True])
+def test_openers_collapse_used_to_drop_are_offered(tmp_path, file_based):
+    """A folder downloaded while collapse still treated 0.x as fragments kept one
+    opener and recorded the others as skipped. The record must not hide them;
+    recorded fragments from 1 up stay hidden."""
+    folder = str(tmp_path / "Berserk")
+    ledger(folder, {"url": "https://x/berserk", "chapters_downloaded": ["0.16", "1", "52"],
+                    "chapters_skipped_fragments": ["0.01", "0.1", "52.1"]})
+    for n in ("0~16", "1", "52"):
+        write(os.path.join(folder, f"Berserk Ch {n}.cbz"))
+    prep = U.prepare(folder, collapse_splits=True)
+    got = U.diff(prep, {"chapters": ["0.01", "0.02", "0.1", "0.16", "1", "52", "52.1"]}, None, None,
+                 file_based=file_based)
+    assert got["newChapters"] == ["0.01", "0.02", "0.1"]
+    assert got["total"] == 6
+
+
 # A site showing a Cloudflare check must never read as "up to date"
 # (aio-dl.py _exit_if_check_pending prints the JSON; sites/cf_state.py keeps the record).
 

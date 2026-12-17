@@ -55,8 +55,8 @@ ANCHOR_TIERS = ("own-pages", "probe")
 _PLACEMENT_ALIASES = {"chain": "placement", "elimination": "placement", "head": "placement"}
 
 # Degenerate numbering: fewer distinct numbers than this share of a list's
-# NUMBERED entries means the numbers do not order it (mangapill lists Berserk as "Group 2
-# Chapter N", every entry parsed as 2).
+# NUMBERED entries means the numbers do not order it (titles like "Group 2 Chapter N"
+# whose first number the handler took as the chapter).
 DISTINCT_SHARE = 0.9
 
 _NUM = re.compile(r"\d+(?:\.\d+)?")

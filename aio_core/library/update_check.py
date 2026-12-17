@@ -21,11 +21,12 @@ this, and compares): JS truthiness, String(), parseFloat, Set insertion order,
 and V8's sort for `(a, b) => parseFloat(a) - parseFloat(b)`, which is not a
 consistent order once a label is not a number (jsval.sort explains).
 
-One deliberate change: diff() re-reads the ledgers AFTER the listing (the old
-code used the copy read before spawning), so a chapter crossed out or
-downloaded while the check ran counts (plan §15.6, D-P3-6's addition).
+Two deliberate changes. A recorded skipped fragment numbered below 1 no longer
+hides its chapter (see diff()). And diff() re-reads the ledgers AFTER the
+listing (the old code used the copy read before spawning), so a chapter crossed
+out or downloaded while the check ran counts (plan §15.6, D-P3-6's addition).
 
-Read by: aio_core/updates.py. Depends on: jsval, ledger_view, chapters
+Read by: aio_core/updates.py. Depends on: item_kinds (repo root), jsval, ledger_view, chapters
 (the on-disk chapter readers), scan (_readdir, identity, collation options).
 Proof: tests/test_aio_core_update_check.py (the old JS, deleted in P3 and
 loaded from git 1d8e8b5, vs this, on a fixture library and on recorded real listings).
@@ -36,6 +37,8 @@ from __future__ import annotations
 import json
 import os
 from typing import Any, Callable, Optional
+
+from item_kinds import is_below_first_chapter
 
 from .. import jsval
 from .chapters import get_chapters_on_device, get_image_chapters_on_device
@@ -327,10 +330,14 @@ def diff(prepared: dict, result: Any, volume_list: Optional[list], volumes_error
         check_mode = "json"
 
     # Fragments the download path merged away under multi-source consensus
-    # (aio-dl.py _skipped_fragment_labels): never on disk, never "new".
+    # (aio-dl.py _skipped_fragment_labels): never on disk, never "new". Labels
+    # below 1 in the record are from before collapse stopped touching those
+    # numbers: real chapters the folder lacks, so they are offered.
     skipped: dict = {}
     for m in members:
         for c in _iter(_get(m["meta"], "chapters_skipped_fragments")):
+            if is_below_first_chapter(jsval.parse_float(c)):
+                continue
             skipped.setdefault(jsval.string(c), None)
     # Crossed out: reported (struck through, with an undo) but never "new".
     ignored: dict = {}
