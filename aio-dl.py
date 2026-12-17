@@ -456,32 +456,24 @@ def _resumable_pages(manifest: Any, site: str, count: int,
     {page index: file name}. A finished page is the only `{n}_{idx:04d}.<ext>`
     there (dl_image writes `.pending_*` first, which never matches).
 
-    Pages match by URL (_same_pages), with one exception: when the folder holds
-    EVERY page, the whole set is reused by position. A site may mint new image
-    paths on every page list request, and comparing those would download a
-    complete prefetch twice. All or nothing, because a site may also reorder its
-    list: filling a gap from the new order beside pages kept in the old one
-    repeats one page and loses another, with the right count. Hence also not for
-    a list with in-process bytes (fewer tasks than `count`): those are always the
-    new list's.
-
-    A full set is one list's set: only a prefetch records all its pages, and it
-    fetches them from one list. A failed attempt, whose folder may mix pages of
-    several attempts, records the pages it finished, never all of them."""
-    names = sorted(files)
-    finished: Dict[int, str] = {}
-    for idx, _url, _folder, _fn in tasks:
-        hits = [f for f in names if f.startswith(f"{n}_{idx:04d}.")]
-        # Two: a rejected page that could not be deleted, beside its replacement.
-        if len(hits) == 1:
-            finished[idx] = hits[0]
-    if isinstance(manifest, dict) and manifest.get("site") == site \
-            and manifest.get("count") == count == len(tasks):
-        recorded = manifest.get("urls") or {}
-        if all(t[0] in finished and str(t[0]) in recorded for t in tasks):
-            return finished
+    Pages match by URL only (_same_pages): a site may reorder its list, and filling
+    a gap from the new order beside pages kept in the old one repeats one page and
+    loses another, with the right count. A whole prefetch keeps its own list and is
+    not matched here, except a chapter with aux assets (_prefetched_chapter)."""
     same = _same_pages(manifest, site, count, tasks)
-    return {idx: name for idx, name in finished.items() if idx in same}
+    return {idx: name for idx, name in _finished_pages(files, n).items() if idx in same}
+
+
+def _finished_pages(files: Iterable[str], n: Any) -> Dict[int, str]:
+    """Chapter n's finished page files -> {page index: file name}. An index with
+    two files is left out: a rejected page that could not be deleted, beside its
+    replacement."""
+    pages: Dict[int, List[str]] = {}
+    for name in files:
+        m = re.fullmatch(r"(\d{4,})\.[^.]+", name[len(f"{n}_"):]) if name.startswith(f"{n}_") else None
+        if m:
+            pages.setdefault(int(m.group(1)), []).append(name)
+    return {idx: names[0] for idx, names in pages.items() if len(names) == 1}
 
 
 class _PagePartials:
@@ -8040,8 +8032,11 @@ import queue as _stdlib_queue
 #   - Adoption starts from a job object, never from a folder found on disk: what a
 #     killed run left in .prefetch/ goes with the next job that uses the folder, or
 #     with the tmp dir.
-#   - Phase 1 (handler.get_chapter_images) still runs in main on every
-#     chapter — needed for media_entries (text_blocks etc.).
+#   - The page list is handed over too (job.page_list). When every page arrived,
+#     main uses it instead of asking the handler again (_prefetched_chapter): for a
+#     handler that returns image bytes (MangaDex, MangaReader, Kagane) asking IS the
+#     download. With a page missing main asks for a fresh list, because the old
+#     one's URLs may have expired; with aux assets too, for the same reason.
 #
 # Gated by --prefetch-image-workers (default -1 → match --image-workers).
 # Set to 0 for full opt-out when the CDN is rate-limiting and the extra
@@ -8085,6 +8080,10 @@ class _ImgPrefetchJob:
     # The foreground let go while the worker was still running: the worker deletes
     # its folder when it ends.
     orphaned: bool = False
+    # The handler's entries, set before `downloading` and not changed after. Bytes
+    # are in the folder instead: such an entry has no "data". Stays None when an
+    # entry had no bytes or no URL.
+    page_list: Optional[List[Any]] = None
     # The worker's until `done`.
     partials: _PagePartials = field(default_factory=_PagePartials)
 
@@ -8210,45 +8209,61 @@ def _run_image_prefetch_job(job: _ImgPrefetchJob) -> None:
 
         # ── Classify entries (mirrors main's Phase 1 logic) ──
         download_tasks: List[Tuple[int, str, str, str]] = []
+        # None once an entry turns out empty: that page is missing without being
+        # counted, so main must ask for a fresh list.
+        page_list: Optional[List[Any]] = []
         page_counter = 1
         for entry in media_entries:
             if isinstance(entry, dict):
                 entry_type = entry.get("type")
                 if entry_type == "text":
-                    # Text blocks are re-extracted by main's own Phase 1;
-                    # the prefetch only persists image bytes.
+                    if page_list is not None:
+                        page_list.append(entry)
                     continue
                 if entry_type == "binary_image":
                     blob = entry.get("data")
                     if not blob:
+                        page_list = None
                         continue
                     # CL-4: shared with the foreground twin so the collapse-safe
                     # naming can't drift (grep _binary_image_page_name).
                     filename = _binary_image_page_name(
                         entry, blob, chap_label, page_counter
                     )
-                    pth = os.path.join(target_tdir, filename)
+                    # Temp name first: a file under its page name counts as a
+                    # finished page (_finished_pages), also after a full disk.
+                    pending = os.path.join(target_tdir, f".pending_{filename}")
                     try:
-                        with open(pth, "wb") as fh:
+                        with open(pending, "wb") as fh:
                             fh.write(blob)
-                    except OSError:
-                        pass
+                        os.replace(pending, os.path.join(target_tdir, filename))
+                    except OSError as exc:
+                        log_verbose(f"  [Img Prefetch] Ch {chap_label}: could not "
+                                    f"write page {page_counter}: {exc}")
+                    if page_list is not None:
+                        page_list.append({k: v for k, v in entry.items() if k != "data"})
                     page_counter += 1
                     continue
             full_url = entry if isinstance(entry, str) else entry.get("url")
             if not full_url:
+                page_list = None
                 continue
             # Filename uses ".jpg" placeholder; dl_image's Phase A sniff
             # gives the file its real extension after bytes land.
             filename = f"{chap_label}_{page_counter:04d}.jpg"
             download_tasks.append((page_counter, full_url, target_tdir, filename))
+            if page_list is not None:
+                page_list.append(entry)
             page_counter += 1
+        # The bytes are on disk; don't hold a second copy while the rest downloads.
+        del media_entries
 
         _write_pages_manifest(target_tdir, handler.name, page_counter - 1, download_tasks)
+        job.page_list = page_list
         job.downloading = True
         if not download_tasks:
-            # Pure binary_image chapter: main gets those bytes with its own page
-            # list.
+            # The handler returned every page as bytes.
+            log_verbose(f"  [Img Prefetch] Ch {chap_label} ready ({page_counter - 1} imgs)")
             return
 
         # Blame-host for the Phase-D per-host concurrency cap. download_tasks is
@@ -8576,6 +8591,32 @@ def _adopt_prefetched_pages(job: _ImgPrefetchJob, tdir: str, n: Any) -> Optional
             except OSError:
                 pass
     return manifest
+
+
+def _prefetched_chapter(job: _ImgPrefetchJob, manifest: Dict[str, Any], site: str,
+                        ch: Dict[str, Any], tdir: str, n: Any,
+                        ) -> Optional[Tuple[List[Any], Dict[int, str]]]:
+    """The prefetch's page list and {page index: file name} when every page of it
+    is in `tdir` (after _adopt_prefetched_pages), else None: ask the handler.
+
+    Also copies to `ch` what the handler noted on the worker's chapter dict
+    (comix's _missing_pages). Not for a chapter with _aux_assets: LINE Webtoon's
+    music URLs are signed for about an hour, and an expired one would silently cost
+    the music, so those get a fresh list and their pages match by URL."""
+    own = job.next_chapter
+    if job.page_list is None or manifest.get("site") != site or any(
+            d.get("_aux_assets") for d in (own, *(own.get("_merged_parts") or ()))):
+        return None
+    try:
+        files = _finished_pages(
+            (f for f in os.listdir(tdir) if os.path.getsize(os.path.join(tdir, f)) > 0), n)
+    except OSError:
+        return None
+    if set(files) != set(range(1, int(manifest["count"]) + 1)):
+        return None
+    for key, value in own.items():
+        ch.setdefault(key, value)
+    return job.page_list, files
 
 
 def _release_image_prefetch(job: _ImgPrefetchJob) -> None:
@@ -12713,8 +12754,9 @@ def main():
         # the ones _resumable_pages accepts and fetch only the rest. Any other
         # caller starts clean as before.
         #
-        # prefetched: this chapter's prefetch job (grep _consume_image_prefetch);
-        # its finished pages are reused the same way.
+        # prefetched: this chapter's prefetch job (grep _consume_image_prefetch).
+        # Complete, its page list is used as is (_prefetched_chapter); else its
+        # finished pages are reused the same way.
         ident = store_as if store_as is not None else ch
         n = ident["chap"]
         grp_name = handler.get_group_name(ch)
@@ -12873,6 +12915,8 @@ def main():
         if process_this_chapter:
             kept_manifest: Optional[Dict[str, Any]] = None
             prefetch_hit = False
+            # The prefetch's page list and files, when it got every page.
+            whole: Optional[Tuple[List[Any], Dict[int, str]]] = None
             if force_redownload:
                 # Explicit redo: discard whatever was there (the same sources may
                 # have been the failure root cause).
@@ -12929,6 +12973,8 @@ def main():
             # stale count from the previous attempt would mislabel a fresh
             # miss. Grep decode_dropped_pages.
             ch.pop("_decode_dropped", None)
+            if prefetch_hit:
+                whole = _prefetched_chapter(prefetched, kept_manifest, handler.name, ch, tdir, n)
 
             def _drop_tdir_unless_kept() -> None:
                 """The page list failed. A primary dir holding a previous
@@ -12954,7 +13000,9 @@ def main():
                 _drop_tdir_unless_kept()
 
             merged_parts = ch.get("_merged_parts")
-            if merged_parts:
+            if whole is not None:
+                media_entries = whole[0]
+            elif merged_parts:
                 media_entries = []
                 for part_idx, part in enumerate(merged_parts):
                     part_label = part.get("chap")
@@ -13077,6 +13125,11 @@ def main():
                                 }
                             )
                         continue
+                    if entry_type == "binary_image" and whole is not None:
+                        immediate_images.append(
+                            (page_counter, os.path.join(tdir, whole[1][page_counter])))
+                        page_counter += 1
+                        continue
                     if entry_type == "binary_image":
                         blob = entry.get("data")
                         if not blob:
@@ -13128,11 +13181,14 @@ def main():
                                and os.path.getsize(os.path.join(tdir, f)) > 0]
                 except OSError:
                     present = []
-                reuse = _resumable_pages(
-                    kept_manifest, handler.name,
-                    len(download_tasks) + len(immediate_images),
-                    download_tasks, present, n,
-                )
+                if whole is not None:
+                    reuse = {t[0]: whole[1][t[0]] for t in download_tasks}
+                else:
+                    reuse = _resumable_pages(
+                        kept_manifest, handler.name,
+                        len(download_tasks) + len(immediate_images),
+                        download_tasks, present, n,
+                    )
                 keep_names = set(reuse.values())
                 binary_names = {os.path.basename(p) for _, p in immediate_images}
                 for f in os.listdir(tdir):
@@ -13148,8 +13204,11 @@ def main():
                 )
                 fetch_tasks = [t for t in download_tasks if t[0] not in reuse]
                 if prefetch_hit:
+                    # Bytes of a fresh list were downloaded again, not reused.
+                    taken = len(reuse) + (len(immediate_images) if whole is not None else 0)
                     log_verbose(
-                        f"  Using prefetched files for {len(reuse)}/{len(download_tasks)} image(s)..."
+                        f"  Using prefetched files for {taken}/"
+                        f"{len(download_tasks) + len(immediate_images)} image(s)..."
                     )
                 else:
                     print(

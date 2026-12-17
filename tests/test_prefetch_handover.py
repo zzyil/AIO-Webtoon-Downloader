@@ -13,7 +13,8 @@ tests/test_multisource_rescue.py; pages come from a local HTTP server that trick
 or cuts chosen pages, so the Range requests and the resumed bytes are real.
 
 Cross-file: aio-dl.py — `_ImgPrefetchJob`, `_consume_image_prefetch`,
-`_adopt_prefetched_pages`, `_release_image_prefetch`, `_PagePartials`;
+`_adopt_prefetched_pages`, `_prefetched_chapter`, `_release_image_prefetch`,
+`_PagePartials`;
 sites/base.py — `fast_download_images(partials=)`; queue and dedupe:
 tests/test_image_prefetch.py.
 """
@@ -21,6 +22,7 @@ tests/test_image_prefetch.py.
 from __future__ import annotations
 
 import os
+import shutil
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -332,12 +334,26 @@ def test_a_worker_that_never_stops_cannot_change_a_rescued_chapter(aio, env, pre
     assert "<AioRescue" in ci and pages == _pages(5, A_SLICE, "JPEG")
 
 
+def _miss_in_prefetch(aio, monkeypatch, ending):
+    """The background download never gets the page whose URL ends with `ending`."""
+    inner = aio.dl_image
+
+    def dl_image(url, folder, name, scraper, cleanup=True):
+        if aio._in_background_prefetch() and url.endswith(ending):
+            return None
+        return inner(url, folder, name, scraper, cleanup)
+
+    monkeypatch.setattr(aio, "dl_image", dl_image)
+
+
 def test_a_failed_page_list_keeps_the_prefetched_pages_for_the_retry(
         aio, env, prefetch_ahead, monkeypatch, downloads):
+    # Page 9 is missing, so the chapter asks for a list of its own.
     labels = [str(c) for c in range(1, 4)]
     primary = env["sites"][PRIMARY_URL] = _Site(
         "primaryfake", "primary.test", labels, lambda c: int(c), P_SLICE, "PNG")
     env["alts"].clear()
+    _miss_in_prefetch(aio, monkeypatch, "/img/2/9")
     real, calls = primary.get_chapter_images, []
 
     def images(ch, s, mr):
@@ -348,6 +364,7 @@ def test_a_failed_page_list_keeps_the_prefetched_pages_for_the_retry(
 
     primary.get_chapter_images = images
     _run(aio, monkeypatch, extra=PREFETCH)
+    assert calls.count("2") == 3
     assert len([u for u in downloads if "/img/2/" in u]) == 10
     pages, _ci = _pages_of(_cbz_for(env["out"], 2))
     assert pages == _pages(2, P_SLICE, "PNG")
@@ -444,31 +461,128 @@ def test_a_worker_finishing_after_the_move_does_not_vouch_for_the_gap(
     assert _order(env) == SWAPPED
 
 
-def test_a_list_with_bytes_in_it_is_not_matched_by_position(aio, env, relisted, monkeypatch):
-    # The bytes always come from the chapter's own list, so the files beside them
-    # must be that list's too.
+def _with_bytes(site, urls, pages):
+    """`urls` with the given page numbers of chapter 2 as in-process bytes."""
+    num = lambda u: int(u.rsplit("/", 1)[1])
+    return [{"type": "binary_image", "data": site.page_bytes("2", num(u)), "extension": ".png"}
+            if num(u) in pages else u for u in urls]
+
+
+def test_a_list_with_bytes_and_urls_is_taken_over_whole(aio, env, relisted, downloads, monkeypatch):
+    lists = []
+
+    def relist(nth, urls):
+        lists.append(nth)
+        return _with_bytes(relisted, urls, {1, 5})
+
+    relisted.relist = relist
+    _run(aio, monkeypatch, extra=PREFETCH)
+    assert _order(env) == IN_ORDER and lists == [1]
+    assert len([u for u in downloads if "/img/2/" in u]) == 8
+
+
+def test_bytes_of_a_fresh_list_never_sit_beside_the_old_lists_files(
+        aio, env, relisted, monkeypatch):
+    # The prefetch misses page 9, so the chapter asks again and gets 1 and 2 swapped.
     def relist(nth, urls):
         if nth > 1:
             urls = [urls[1], urls[0], *urls[2:]]
-        return [{"type": "binary_image", "data": relisted.page_bytes("2", 1), "extension": ".png"}
-                if u.endswith("/2/1") else u for u in urls]
+        return _with_bytes(relisted, urls, {1})
 
     relisted.relist = relist
+    _miss_in_prefetch(aio, monkeypatch, "/img/2/9")
     _run(aio, monkeypatch, extra=PREFETCH)
     assert _order(env) == [2, 1, *IN_ORDER[2:]]
 
 
-def test_a_whole_prefetch_survives_a_failed_page_list_when_paths_change(
-        aio, env, relisted, downloads, monkeypatch):
+def test_a_whole_prefetch_asks_for_no_second_list(aio, env, relisted, downloads, monkeypatch):
+    lists = []
+
     def relist(nth, urls):
-        if nth == 2:
-            raise RuntimeError("list endpoint 500")
+        lists.append(nth)
         return [u.replace("/img/", f"/mint{nth}/") for u in urls]
 
     relisted.relist = relist
     _run(aio, monkeypatch, extra=PREFETCH)
+    assert lists == [1] and _order(env) == IN_ORDER
     assert len([u for u in downloads if "/2/" in u]) == 10
-    assert _order(env) == IN_ORDER
+
+
+# ── handlers whose page list IS the download (MangaDex, MangaReader, Kagane) ──
+
+@pytest.fixture
+def bytes_site(aio, env, prefetch_ahead):
+    """Every page comes as bytes, under MangaDex's entry shape. `site.fetched` =
+    (chapter, page) per page download."""
+    site = env["sites"][PRIMARY_URL] = _Site(
+        "primaryfake", "primary.test", ["1", "2", "3"], lambda c: int(c), P_SLICE, "PNG")
+    env["alts"].clear()
+    site.fetched = []
+
+    def images(ch, s, mr):
+        out = []
+        for i in range(1, len(_pages(int(ch["chap"]), P_SLICE, "PNG")) + 1):
+            site.fetched.append((ch["chap"], i))
+            out.append({"type": "binary_image", "data": site.page_bytes(ch["chap"], i),
+                        "extension": ".png", "name": f"{i:04d}.png"})
+        return out
+
+    site.get_chapter_images = images
+    return site
+
+
+def test_a_prefetched_chapter_of_bytes_is_downloaded_once(aio, env, bytes_site, monkeypatch, capsys):
+    _run(aio, monkeypatch, extra=(*PREFETCH, "--verbose"))
+    assert len(bytes_site.fetched) == len(set(bytes_site.fetched))
+    for chap in (1, 2, 3):
+        pages, _ci = _pages_of(_cbz_for(env["out"], chap))
+        assert pages == _pages(chap, P_SLICE, "PNG")
+    assert "Using prefetched files for 10/10 image(s)" in capsys.readouterr().out
+
+
+def test_an_empty_page_in_the_background_is_asked_for_again(aio, env, bytes_site, monkeypatch):
+    real = bytes_site.page_bytes
+
+    def page_bytes(label, i):
+        first = bytes_site.fetched.count(("2", 4)) == 1
+        return b"" if (label, i) == ("2", 4) and first else real(label, i)
+
+    bytes_site.page_bytes = page_bytes
+    _run(aio, monkeypatch, extra=PREFETCH)
+    assert _pages_of(_cbz_for(env["out"], 2))[0] == _pages(2, P_SLICE, "PNG")
+
+
+def test_a_collapsed_chapter_of_bytes_is_downloaded_once(aio, env, bytes_site, monkeypatch):
+    # 2.1 and 2.2 become one chapter 2, whose pages are numbered through.
+    story = {"1": 1, "2.1": 2, "2.2": 3, "3": 4}
+    bytes_site.labels, bytes_site.story_of = list(story), story.__getitem__
+
+    def images(ch, s, mr):
+        out = []
+        for i in range(1, 11):
+            bytes_site.fetched.append((ch["chap"], i))
+            out.append({"type": "binary_image", "data": bytes_site.page_bytes(ch["chap"], i),
+                        "extension": ".png", "name": f"{i:04d}.png"})
+        return out
+
+    bytes_site.get_chapter_images = images
+    _run(aio, monkeypatch, extra=(*PREFETCH, "--collapse-splits"))
+    assert len(bytes_site.fetched) == len(set(bytes_site.fetched)) == 40
+    assert _pages_of(_cbz_for(env["out"], 2))[0] == _pages(2, P_SLICE, "PNG") + _pages(3, P_SLICE, "PNG")
+
+
+def test_bytes_that_could_not_be_written_are_fetched_again(aio, env, bytes_site, monkeypatch):
+    real = os.replace
+
+    def replace(src, dst):
+        if f".prefetch{os.sep}ch_2" in str(src) and ".pending_2_0004" in str(src):
+            raise OSError(28, "No space left on device")
+        return real(src, dst)
+
+    monkeypatch.setattr(aio.os, "replace", replace)
+    _run(aio, monkeypatch, extra=PREFETCH)
+    assert bytes_site.fetched.count(("2", 4)) == 2 and bytes_site.fetched.count(("3", 4)) == 1
+    assert _pages_of(_cbz_for(env["out"], 2))[0] == _pages(2, P_SLICE, "PNG")
 
 
 def test_a_rejected_page_that_cannot_be_deleted_is_not_reused_by_the_retry(
@@ -556,15 +670,17 @@ class _ListSite:
     name = "s"
     SUPPORTS_FAST_DOWNLOAD = False
 
-    def __init__(self, entries=("https://cdn/a/1.jpg", "https://cdn/a/2.jpg"), gate=None):
+    def __init__(self, entries=("https://cdn/a/1.jpg", "https://cdn/a/2.jpg"), gate=None,
+                 stash=None):
         self.entries, self.gate = entries, gate
+        self.stash = {"_aux_assets": ["the worker's"]} if stash is None else stash
         self.asked = threading.Event()
 
     def get_item_images(self, chapter, scraper, make_request):
         self.asked.set()
         if self.gate is not None:
             self.gate.wait(30)
-        chapter["_aux_assets"] = ["the worker's"]
+        chapter.update(self.stash)
         return list(self.entries)
 
 
@@ -581,6 +697,39 @@ def _writes():
             fh.write(url.encode())
         return path
     return dl_image
+
+
+def _take(aio, tmp_path, monkeypatch, site, chapter=None):
+    """Prefetch chapter 5, take it over -> (_prefetched_chapter's answer, the
+    foreground's chapter dict)."""
+    monkeypatch.setattr(aio, "dl_image", _writes())
+    chapter = chapter or {"chap": "5"}
+    queued, _folder = _enqueue(aio, tmp_path, site, chapter)
+    assert queued.done.wait(10)
+    job = aio._consume_image_prefetch("5")
+    tdir = str(tmp_path / "ch_5")
+    manifest = aio._adopt_prefetched_pages(job, tdir, "5")
+    return aio._prefetched_chapter(job, manifest, "s", chapter, tdir, "5"), chapter
+
+
+def test_the_page_list_comes_with_its_text_order_and_notes(aio, tmp_path, monkeypatch):
+    text = {"type": "text", "paragraphs": ["hello"], "title": "Afterword"}
+    blob = {"type": "binary_image", "data": b"x" * 300, "extension": ".png"}
+    site = _ListSite([text, blob, "https://cdn/a/2.jpg"], stash={"_missing_pages": [7]})
+    (entries, files), chapter = _take(aio, tmp_path, monkeypatch, site)
+    assert entries == [text, {"type": "binary_image", "extension": ".png"}, "https://cdn/a/2.jpg"]
+    assert files == {1: "5_0001.png", 2: "5_0002.jpg"}
+    assert chapter == {"chap": "5", "_missing_pages": [7]}
+    assert blob["data"]             # the handler may keep its own list
+
+
+def test_a_chapter_with_music_gets_a_fresh_list(aio, tmp_path, monkeypatch):
+    got, chapter = _take(aio, tmp_path, monkeypatch, _ListSite())
+    assert got is None and chapter == {"chap": "5"}
+    aio._image_prefetch_seen.clear()
+    merged = {"chap": "5", "_merged_parts": [{"chap": "5.1"}, {"chap": "5.2"}]}
+    shutil.rmtree(tmp_path / "ch_5")
+    assert _take(aio, tmp_path, monkeypatch, _ListSite(), merged)[0] is None
 
 
 def test_a_job_no_worker_picked_up_is_taken_back_at_once(aio, tmp_path, monkeypatch):
@@ -808,22 +957,18 @@ def test_taking_over_partials_empties_the_source(aio):
     assert b.for_list("s", 1, _tasks(urls)) == {}
 
 
-def test_files_are_matched_by_position_only_as_a_whole_set(aio):
+def test_files_are_matched_by_url_never_by_position(aio):
     old = [f"https://cdn/x{i}/{i}.jpg" for i in (1, 2)]
     new = [f"https://cdn/y{i}/{i}.jpg" for i in (1, 2)]
     manifest = {"site": "s", "count": 2, "urls": {str(i): u for i, u in enumerate(old, 1)}}
     files = ["5_0001.jpg", "5_0002.webp"]
 
-    def reuse(tasks, files=files, manifest=manifest, count=2):
-        return aio._resumable_pages(manifest, "s", count, tasks, files, "5")
+    def reuse(tasks, files=files):
+        return aio._resumable_pages(manifest, "s", 2, tasks, files, "5")
 
-    assert reuse(_tasks(new)) == {1: "5_0001.jpg", 2: "5_0002.webp"}
-    assert reuse(_tasks(new), files[:1]) == {}
-    assert reuse(_tasks([old[0], new[1]]), files[:1]) == {1: "5_0001.jpg"}      # by URL
-    assert reuse(_tasks(new)[:1]) == {}                 # page 2 is in-process bytes
-    assert reuse(_tasks(new + ["https://cdn/y3/3.jpg"]), count=3) == {}
-    # A failed attempt records the pages it finished; the file of any other is stale.
-    assert reuse(_tasks(new), manifest={**manifest, "urls": {"1": old[0]}}) == {}
+    assert reuse(_tasks(old)) == {1: "5_0001.jpg", 2: "5_0002.webp"}
+    assert reuse(_tasks(new)) == {}
+    assert reuse(_tasks([old[0], new[1]])) == {1: "5_0001.jpg"}
     # Two files for one page: which is the current one is unknown.
     assert reuse(_tasks(old), ["5_0001.jpg", "5_0001.webp", "5_0002.jpg"]) == {2: "5_0002.jpg"}
 

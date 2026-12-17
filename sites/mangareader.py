@@ -232,6 +232,10 @@ class MangaReaderSiteHandler(BaseSiteHandler):
             )
             img_resp.raise_for_status()
             blob = img_resp.content
+            if not blob:
+                # aio-dl.py leaves out an entry without bytes and does not count it,
+                # so the chapter would be saved a page short as complete.
+                raise RuntimeError(f"MangaReader sent an empty page {idx + 1}: {image_url}")
             classes = card.get("class") or []
             shuffled = any(cls == "shuffled" for cls in classes)
             if shuffled:

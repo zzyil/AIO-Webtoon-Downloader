@@ -800,8 +800,9 @@ class ComixSiteHandler(BaseSiteHandler):
         self._cf_session = None
         # Memoize get_chapter_images results so the prefetch worker and
         # the main download flow don't both run the ~20s canvas scrape
-        # per chapter. Both threads share THIS handler instance (the
-        # prefetch job carries `handler` by reference). Comix's
+        # when a prefetched page is missing and main asks again. Both
+        # threads share THIS handler instance (the prefetch job carries
+        # `handler` by reference). Comix's
         # Patchright bridge serializes every scrape through one daemon
         # worker, so a duplicate main-flow scrape gets queued behind
         # every other in-flight prefetch — turning the supposed-to-be-
@@ -1524,8 +1525,9 @@ class ComixSiteHandler(BaseSiteHandler):
         url = chapter.get("url")
 
         # Memoization fast path. The prefetch worker and the main download flow
-        # share this handler instance and BOTH call in for every chapter; the
-        # DOM scrape is ~seconds AND serializes through the bridge's single
+        # share this handler instance and BOTH call in when a prefetched page is
+        # missing (else the page list is handed over, grep _prefetched_chapter in
+        # aio-dl.py); the DOM scrape is ~seconds AND serializes through the bridge's single
         # daemon worker behind any pending prefetches, so main was waiting
         # several chapters' scrape time for a result it could serve from memory.
         # Cache hit → return immediately, no browser enqueue. See __init__.
