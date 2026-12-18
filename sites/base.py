@@ -309,11 +309,12 @@ class SiteBusyError(Exception):
 class NovelNotSupportedError(Exception):
     """Raised by fetch_comic_context when the link is a novel (prose): its
     chapters are text, which the page-image pipeline cannot save. aio-dl.py main()
-    ends the run with the error code `novel_unsupported`, whose Queue-tab sentence
-    is in aio_core/progress.py FAILURE_TEXT."""
+    then runs novels/run.py when the handler has a `novel_source`, and otherwise
+    ends with the error code `novel_unsupported`, whose Queue-tab sentence is in
+    aio_core/progress.py FAILURE_TEXT."""
 
     def __init__(self, title: str) -> None:
-        super().__init__(f"{title} is a novel. Novels can't be downloaded yet, only comics.")
+        super().__init__(f"{title} is a novel. Novels from this site can't be downloaded yet.")
 
 
 class IncompleteChapterError(Exception):
@@ -1567,6 +1568,11 @@ class BaseSiteHandler:
         """Cheap per-series hint read from data the context fetch already has.
         None = unknown; ask get_volumes. Used for --list-chapters --with-volumes
         and for a clear `no_volumes` message."""
+        return None
+
+    def novel_source(self) -> Any:
+        """The site's novels as a novels.sources.Source, or None. Asked only after
+        fetch_comic_context raised NovelNotSupportedError (aio-dl.py _run_novel)."""
         return None
 
     @classmethod

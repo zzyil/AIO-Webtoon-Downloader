@@ -300,7 +300,7 @@ RENDERER_METHODS: tuple[RendererMethod, ...] = (
     _c("mergeSeriesFolders", "core.library.merge", ["opts"], doc=(
         "Fold duplicate series folders into one. Call with dryRun:true for the plan, then "
         "dryRun:false to carry it out. Never overwrites; refusals: outside_library, "
-        "identity_mismatch, download_running, missing_folder, target_is_source, "
+        "identity_mismatch, novel_unsupported, download_running, missing_folder, target_is_source, "
         "unreadable_source (aio_core/library/merge.py).")),
     _c("setChaptersIgnored", "core.library.setIgnored", ["folderPath", "chapters", "ignored", "kind"],
        or_defaults={"kind": "chapter"}, doc=(

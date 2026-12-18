@@ -4,6 +4,7 @@
     {"name": "no ledger", "meta": {}, "expected": ["chapter"]},
     {"name": "legacy chapters", "meta": {"chapters_downloaded": ["1", "2"]}, "expected": ["chapter"]},
     {"name": "legacy false flag", "meta": {"chapters_downloaded": ["1"], "download_volumes": false}, "expected": ["chapter"]},
+    {"name": "a novel is nothing else", "meta": {"chapters_downloaded": ["1"], "novel": {"schema": 1, "units": 3}}, "volume_files_present": true, "expected": ["novel"]},
     {"name": "volumes only", "meta": {"volumes": {"schema": 1, "downloaded": ["1"]}}, "expected": ["volume"]},
     {"name": "empty volume block", "meta": {"volumes": {"schema": 1, "downloaded": []}}, "expected": ["volume"]},
     {"name": "both", "meta": {"chapters_downloaded": ["1"], "volumes": {"downloaded": ["1"]}}, "expected": ["chapter", "volume"]},
@@ -12,6 +13,7 @@
     {"name": "malformed block ignored", "meta": {"chapters_downloaded": ["1"], "volumes": ["1"]}, "expected": ["chapter"]}
   ],
   "kind_view": [
+    {"name": "novel view", "kind": "novel", "meta": {"format": "pdf", "novel": {"format": "epub", "language": "en"}}, "expected": {"downloaded": [], "ignored": [], "format": "epub", "language": "en"}},
     {"name": "chapter view normalizes", "kind": "chapter",
      "meta": {"chapters_downloaded": ["4.0", 5], "format": "pdf", "language": "en"},
      "expected": {"downloaded": ["4", "5"], "ignored": [], "format": "pdf", "language": "en"}},

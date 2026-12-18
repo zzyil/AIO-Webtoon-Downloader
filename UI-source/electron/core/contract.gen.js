@@ -6,7 +6,7 @@
 // refuses a host generated from a different contract.
 
 module.exports = Object.freeze({
-  CONTRACT_HASH: "629cd4a9921e0aad",
+  CONTRACT_HASH: "c969b3cb535229a2",
   PROTOCOL: 1,
   // Core methods the renderer may reach through "aio:core"; anything else is refused.
   RENDERER_CORE_METHODS: Object.freeze(["core.comix.login", "core.downloads.view", "core.history.list", "core.library.delete", "core.library.merge", "core.library.saveMeta", "core.library.scan", "core.library.setIgnored", "core.metadata.read", "core.metadata.update", "core.queue.enqueue", "core.queue.remove", "core.queue.resume", "core.queue.setPaused", "core.queue.startNow", "core.resumable.delete", "core.resumable.scan", "core.runs.clearFinished", "core.runs.clearLog", "core.runs.logTail", "core.search.cancel", "core.search.clearLogs", "core.search.start", "core.search.state", "core.sites.capabilities", "core.updates.cancelSweep", "core.updates.check", "core.updates.resolveRows", "core.updates.startSweep", "core.updates.state"]),

@@ -45,7 +45,11 @@ from typing import Optional, Tuple
 
 CHAPTER = "chapter"
 VOLUME = "volume"
-KINDS = (CHAPTER, VOLUME)
+# Prose (novels/run.py). It has no ItemSpace: the comic pipeline those describe never
+# runs for it. Only its name and its tmp folder are shared knowledge.
+NOVEL = "novel"
+NOVEL_TMP_PREFIX = "tmpnovel_"
+KINDS = (CHAPTER, VOLUME, NOVEL)
 
 
 def is_below_first_chapter(num: float) -> bool:
@@ -196,6 +200,10 @@ def space_of(kind: str) -> ItemSpace:
     raise ValueError(f"unknown item kind: {kind!r}")
 
 
+def tmp_prefix(kind: str) -> str:
+    return NOVEL_TMP_PREFIX if kind == NOVEL else space_of(kind).tmp_prefix
+
+
 def parse_tmp_dir_name(name: str) -> Optional[Tuple[str, str]]:
     """``"tmpvol_<hid>"`` -> ``(hid, "volume")``, ``"tmp_<hid>"`` -> ``(hid, "chapter")``.
 
@@ -205,6 +213,8 @@ def parse_tmp_dir_name(name: str) -> Optional[Tuple[str, str]]:
     Older scanners that only know ``startsWith("tmp_")`` ignore volume dirs
     instead of misreading them.
     """
+    if name.startswith(NOVEL_TMP_PREFIX) and len(name) > len(NOVEL_TMP_PREFIX):
+        return name[len(NOVEL_TMP_PREFIX):], NOVEL
     if name.startswith(VOLUMES.tmp_prefix) and len(name) > len(VOLUMES.tmp_prefix):
         return name[len(VOLUMES.tmp_prefix):], VOLUME
     if name.startswith(CHAPTERS.tmp_prefix) and len(name) > len(CHAPTERS.tmp_prefix):

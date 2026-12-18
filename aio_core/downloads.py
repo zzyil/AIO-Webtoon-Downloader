@@ -31,7 +31,7 @@ import traceback
 from concurrent.futures import Future
 from typing import Any, Callable, Optional
 
-from item_kinds import parse_tmp_dir_name
+from item_kinds import parse_tmp_dir_name, tmp_prefix
 
 from . import argv as A
 from . import recipe as R
@@ -246,8 +246,7 @@ class Downloads:
     def _tmp_for(self, kind: str, hid: str) -> Optional[str]:
         """A paused run's resumable folder, if the engine made one (run_params.json
         is what a resume replays). One stat on the actor, at a pause-stop's exit."""
-        prefix = "tmpvol_" if kind == "volume" else "tmp_"
-        path = os.path.join(self.working_dir(), prefix + str(hid))
+        path = os.path.join(self.working_dir(), tmp_prefix(kind) + str(hid))
         return path if os.path.isfile(os.path.join(path, "run_params.json")) else None
 
     @staticmethod
@@ -262,10 +261,9 @@ class Downloads:
         r = self.model.runs.get(run_id)
         if r is None or not r.get("hid"):
             return
-        prefix = "tmpvol_" if r["kind"] == "volume" else "tmp_"
         url = r["url"][0] if isinstance(r["url"], list) else r["url"]
         title = (r["merged"] or {}).get("title") or ""
-        resumable.write_ui_meta(os.path.join(self.working_dir(), prefix + r["hid"]), url, title, r["fmt"], r["startedAt"])
+        resumable.write_ui_meta(os.path.join(self.working_dir(), tmp_prefix(r["kind"]) + r["hid"]), url, title, r["fmt"], r["startedAt"])
 
     def _persist_soon(self) -> None:
         if self._persist_timer is not None:

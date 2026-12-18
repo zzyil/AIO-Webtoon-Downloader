@@ -165,6 +165,15 @@ if (!fs.existsSync(path.join(coreSrc, "__main__.py"))) {
 copyDirSync(coreSrc, path.join(DEST, "aio_core"));
 console.log("  ✓ aio_core/");
 
+// Copy novels/ (the prose engine; aio-dl.py, aio_core and metadata_editor import it)
+const novelsSrc = path.join(AIO_SOURCE, "novels");
+if (!fs.existsSync(path.join(novelsSrc, "run.py"))) {
+  console.error(`ERROR: novels/ package not found at ${novelsSrc}`);
+  process.exit(1);
+}
+copyDirSync(novelsSrc, path.join(DEST, "novels"));
+console.log("  ✓ novels/");
+
 console.log("");
 console.log("  Done! python-src/ is ready for electron-builder.");
 console.log("");

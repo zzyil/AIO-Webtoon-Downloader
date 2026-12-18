@@ -766,6 +766,8 @@ function mergeErrorText(code) {
       return "A download is running for this series. Wait for it to finish, then try again.";
     case "identity_mismatch":
       return "These folders don't provably hold the same series, so nothing was merged.";
+    case "novel_unsupported":
+      return "Novel folders can't be merged.";
     case "outside_library":
       return "One of these folders isn't inside your library folder.";
     case "missing_folder":

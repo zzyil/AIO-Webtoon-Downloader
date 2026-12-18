@@ -22,7 +22,7 @@ import shutil
 import time
 from typing import Any, Callable, Iterable, Optional
 
-from item_kinds import parse_tmp_dir_name
+from item_kinds import NOVEL, parse_tmp_dir_name
 
 QUEUE_PERSIST_LIMIT = 200  # was useDownloader.js QUEUE_PERSIST_LIMIT before P2
 
@@ -33,14 +33,18 @@ def _read_json(path: str) -> Any:
 
 
 def cached_chapters(tmp_path: str) -> int:
-    """How many chapters a resume of this folder reuses (the engine's done markers)."""
+    """How many chapters a resume of this folder reuses (the engine's done markers,
+    or a novel's chapter files: novels/pending.py UNITS, EXT)."""
+    units = os.path.join(tmp_path, "units")
+    if os.path.isdir(units):
+        return sum(1 for e in os.scandir(units) if e.name.endswith(".unit"))
     return sum(1 for sub in os.scandir(tmp_path)
                if sub.is_dir() and sub.name.startswith("ch_")
                and any(os.path.exists(os.path.join(sub.path, m)) for m in (".processed_complete", ".download_complete")))
 
 
 def scan(working_dir: str) -> list[dict]:
-    """Every tmp_<hid>/tmpvol_<hid> folder with a run_params.json, in
+    """Every tmp_<hid>/tmpvol_<hid>/tmpnovel_<hid> folder with a run_params.json, in
     directory order, with the fields the resume bar shows."""
     results: list[dict] = []
     try:
@@ -122,7 +126,7 @@ def restore_items(snap: Any, live: list[dict], mint: Callable[[], str],
             revived.append({**item, "id": mint(), "queuedAt": now_ms(), "restored": True})
             continue
         kind = r.get("kind") or "chapter"
-        match = next((x for x in live if (x.get("kind") or "chapter") == kind and (
+        match = next((x for x in live if (x.get("kind") or "chapter") in (kind, NOVEL) and (
             (r.get("hid") and x.get("hid") == r.get("hid")) or (r.get("url") and x.get("url") == r.get("url")))), None)
         if not match or any(v.get("tmpDir") == match["tmpDir"] for v in revived):
             continue
@@ -163,7 +167,7 @@ def max_q_id(items: Iterable[Any]) -> int:
 
 def delete_tmp(working_dir: str, tmp_dir: Any, busy: set[str]) -> dict:
     """Remove one resumable folder. Refused (ok False) unless it is a tmp_/
-    tmpvol_ folder directly inside the working folder and no live run uses it:
+    tmpvol_/tmpnovel_ folder directly inside the working folder and no live run uses it:
     the old handler deleted any path the renderer sent (ledger "unscoped
     rm -rf")."""
     if not isinstance(tmp_dir, str) or not tmp_dir:
@@ -175,7 +179,19 @@ def delete_tmp(working_dir: str, tmp_dir: Any, busy: set[str]) -> dict:
             return {"ok": False, "error": "not a download temp folder in the working folder"}
         if any(os.path.realpath(b) == target for b in busy):
             return {"ok": False, "error": "a running download is using this folder"}
-        if os.path.exists(target):
+        hid, kind = parse_tmp_dir_name(os.path.basename(target))
+        if kind == NOVEL:
+            # A run started from a command line is in nobody's `busy`, and this
+            # folder can hold chapters no book has yet.
+            from novels.locks import Locked, run_lock
+
+            try:
+                with run_lock(hid.split("~")[1] if hid.count("~") > 1 else "", hid):
+                    if os.path.exists(target):
+                        shutil.rmtree(target)
+            except Locked:
+                return {"ok": False, "error": "a running download is using this folder"}
+        elif os.path.exists(target):
             shutil.rmtree(target)
         return {"ok": True}
     except OSError as e:

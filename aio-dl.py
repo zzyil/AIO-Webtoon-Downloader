@@ -781,6 +781,20 @@ def _sanitize_folder_component(name: str) -> str:
     return name or "comic"
 
 
+def sanitize_filename(name: str) -> str:
+    """Sanitize a filename component for Windows and remove underscores.
+    Keeps spaces for readability (and for your no-underscore preference).
+    """
+    s = re.sub(r'[\\/*?:"<>|]', "", str(name or ""))
+    # Remove underscores in the *output* filenames (replace with spaces).
+    s = s.replace("_", " ")
+    # Collapse whitespace and trim.
+    s = re.sub(r"\s+", " ", s).strip()
+    # Windows: avoid trailing dots/spaces.
+    s = s.rstrip(" .")
+    return s
+
+
 # ──────────────────────────────────────────────────────────────────
 # SERIES FOLDER IDENTITY
 #
@@ -827,6 +841,12 @@ _SERIES_META_FILENAME = ".aio_series.json"
 _SERIES_PAYLOAD_EXTS = {".pdf", ".epub", ".cbz"}
 
 
+def is_novel_hid(hid: Any) -> bool:
+    """novels/run.py HID. Sites list a novel and its comic under one title, and
+    sometimes one slug; the prefix keeps their folders and tmp folders apart."""
+    return str(hid or "").startswith("novel~")
+
+
 def _strip_rotating_hid_suffix(value: str) -> str:
     # Asura (and similar) bake a rotating hex hash into the slug they use
     # as the hid: "sss-class-suicide-hunter-46f09241". The asura handler
@@ -836,6 +856,9 @@ def _strip_rotating_hid_suffix(value: str) -> str:
     # folder. Non-rotating hids (comick short ids, mangadex UUIDs whose
     # groups never change) only reach here when existing != want, which
     # for stable hids never happens — so this is effectively asura-only.
+    # A novel's hid ends in the site's own id, which may look like a hash.
+    if is_novel_hid(value):
+        return str(value)
     return re.sub(r"-[0-9a-f]{6,}$", "", str(value or ""))
 
 
@@ -935,8 +958,11 @@ def _read_series_folder_record(
         "site": meta.get("site"),
         "title": meta.get("title"),
         "anilist_id": meta.get("anilist_id"),
-        "n_downloaded": len(meta.get("chapters_downloaded") or []),
+        "n_downloaded": (int(novel.get("units") or 0) if (novel := series_ledger.novel_block(meta)) is not None
+                         else len(meta.get("chapters_downloaded") or [])),
         "n_files": n_files,
+        # novels/store.py INDEX: there before the first book is written.
+        "is_novel": ".aio_novel.json" in names or is_novel_hid(marker_hid) or is_novel_hid(meta.get("hid")),
     }
 
 
@@ -957,7 +983,12 @@ def _series_identity_matches(
 
     `site=None` keeps the old hid-only behavior, so a caller that has no site to
     offer is never made stricter than it was.
+
+    A novel and a comic are never the same series, whatever else agrees.
     """
+    if is_novel_hid(hid) != bool(record.get("is_novel")):
+        return False
+
     want_url = _normalize_series_url(url)
     if want_url and _normalize_series_url(record.get("url")) == want_url:
         return True
@@ -1071,7 +1102,8 @@ def find_duplicate_series_folders(
             continue
         if _series_identity_matches(record, hid=hid, site=site, url=url):
             record["_reason"] = "same-series"
-        elif want_anilist is not None and record.get("anilist_id") == want_anilist:
+        elif (want_anilist is not None and record.get("anilist_id") == want_anilist
+              and is_novel_hid(hid) == record["is_novel"]):
             record["_reason"] = "same-anilist"
         else:
             continue
@@ -1183,6 +1215,7 @@ def _resolve_requested_series_dir(
         and not record.get("hid")
         and not record.get("url")
         and not record["n_files"]
+        and not record["is_novel"]
     )
     if unclaimed:
         return requested
@@ -1198,8 +1231,13 @@ def allocate_series_output_dir(
     site: Optional[str] = None,
     url: Optional[str] = None,
     series_dir: Optional[str] = None,
+    on_claim: Optional[Callable[[str], None]] = None,
 ) -> str:
     """Choose a per-series output folder.
+
+    `on_claim(folder)` runs on the chosen folder before the allocation lock is let
+    go. A novel puts its index there (novels/run.py claim), so that a comic of the
+    same title, allocating at the same moment, finds the folder taken.
 
     Resolution order:
       1. `series_dir` — an explicit target from the UI (--series-dir). Honored
@@ -1246,6 +1284,11 @@ def allocate_series_output_dir(
     def _write_marker(folder: str):
         write_hid_marker(folder, str(hid))
 
+    def _claimed(folder: str) -> str:
+        if on_claim:
+            on_claim(folder)
+        return folder
+
     with _AIOFileLock(lock_path):
         preferred = os.path.join(root, base)
 
@@ -1257,7 +1300,7 @@ def allocate_series_output_dir(
             )
             if resolved:
                 _write_marker(resolved)
-                return resolved
+                return _claimed(resolved)
 
         # 2. Identity. Runs BEFORE the title branches so a renamed series finds
         #    its existing home, and runs unconditionally (not just when
@@ -1288,7 +1331,7 @@ def allocate_series_output_dir(
             # stabilized hid is treated as an exact match next run.
             if _read_marker(folder) != str(hid):
                 _write_marker(folder)
-            return folder
+            return _claimed(folder)
 
         if os.path.exists(preferred):
             # Empty folder: reclaim regardless of any stale marker — there is
@@ -1300,9 +1343,13 @@ def allocate_series_output_dir(
             # Pre-fix this branch required `existing is None`, so a stale
             # marker forced a "(hid=...)" sibling and orphaned the empty bare
             # folder. (grep: orphan bare folders)
-            if not _folder_nonempty(preferred):
+            # Not for a novel, though: its comic namesake may have claimed the
+            # folder a moment ago and be on its first chapter.
+            marked = _read_marker(preferred)
+            if not _folder_nonempty(preferred) and not (
+                    is_novel_hid(hid) and marked and str(marked) != str(hid)):
                 _write_marker(preferred)
-                return preferred
+                return _claimed(preferred)
             # Otherwise a genuine collision: a DIFFERENT series with the same
             # title AND real downloaded content. Disambiguate with a suffix.
             #
@@ -1322,12 +1369,12 @@ def allocate_series_output_dir(
                 k += 1
             os.makedirs(candidate, exist_ok=True)
             _write_marker(candidate)
-            return candidate
+            return _claimed(candidate)
 
         # Preferred does not exist: create and claim it.
         os.makedirs(preferred, exist_ok=True)
         _write_marker(preferred)
-        return preferred
+        return _claimed(preferred)
 
 import requests
 
@@ -7584,6 +7631,11 @@ def _build_update_children(
         ]
         _append_saved_update_options(cmd, params)
         children.append((title, cmd))
+    if item_kinds.NOVEL in kinds:
+        from library_state import novel_update_argv
+
+        print(f"  {title}: looking for new chapters of the novel")
+        children.append((f"{title} (novel)", base + novel_update_argv(entry, scan_root)))
     if item_kinds.VOLUME in kinds:
         # library_state.volume_update_argv is shared with gui.py; it returns
         # None when the SAVED params have Komikku on.
@@ -7600,6 +7652,56 @@ def _build_update_children(
                 print(f"  {title}: resuming from volume {volumes_arg[:-1]}")
             children.append((f"{title} (volumes)", base + vol_argv))
     return children
+
+
+def _run_novel(source: Any, args: argparse.Namespace, parser: argparse.ArgumentParser, scraper: Any) -> None:
+    """The prose engine's run (novels/run.py), given the parts of this file it uses."""
+    from novels import run as novel_run
+
+    def find_folder(title: str, *, hid: str, root: str, site: str, url: str, series_dir: Optional[str]) -> Optional[str]:
+        # The folder allocate_series_output_dir will choose, without creating one.
+        if series_dir:
+            found = _resolve_requested_series_dir(series_dir, root=root, hid=hid, site=site, url=url)
+            if found:
+                return found
+        matches = find_matching_series_folders(
+            root, hid=hid, site=site, url=url, preferred=os.path.join(root, _sanitize_folder_component(title)))
+        return matches[0]["folder"] if matches else None
+
+    def claim_folder(title: str, *, hid: str, root: str, site: str, url: str, series_dir: Optional[str],
+                     on_claim: Callable[[str], None]) -> str:
+        return allocate_series_output_dir(title, hid, root, site=site, url=url, series_dir=series_dir, on_claim=on_claim)
+
+    def save_params(path: str, root: str) -> None:
+        # The shape aio_core/resumable.py scan reads. `asked`: novels/run.py takes
+        # some flags only when they were typed, and a resume types none.
+        params = {**get_resumable_params(args, parser, args.width, args.aspect_ratio), "output_dir": root}
+        atomic_io.write_json(path, {"gating_hash": "novel", "params": params,
+                                    "asked": sorted(args._user_set_dests)}, indent=4)
+
+    def restore_params(path: str) -> bool:
+        try:
+            with open(path, encoding="utf-8") as f:
+                saved = json.load(f)
+            params = dict(saved["params"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+        for key, value in params.items():
+            if key not in args._user_set_dests and not key.startswith("_user_set_"):
+                setattr(args, key, value)
+        args._user_set_dests |= set(saved.get("asked") or ())
+        _apply_runtime_tunables(args)
+        return True
+
+    try:
+        novel_run.main(novel_run.Host(
+            request=lambda url: make_request(url, scraper), emit=_emit, beat=_hb, find_folder=find_folder,
+            claim_folder=claim_folder, rm_tree=rm_tree, parse_size=parse_size, sanitize=sanitize_filename,
+            warn_duplicates=lambda folder, **kw: _warn_duplicate_series_folders(os.path.dirname(folder), folder, **kw),
+            save_params=save_params, restore_params=restore_params), source, args, args.comic_url)
+    except novel_run.Stop as e:
+        _emit("error", code=e.code, message=str(e))
+        sys.exit(f"[!] {e}")
 
 
 def get_resumable_params(args, parser, calculated_width, calculated_aspect_ratio):
@@ -8978,7 +9080,10 @@ def _refresh_library_metadata(args) -> int:
         ).lower()
         return any(f in hay for f in filters)
 
-    entries = [e for e in all_entries if e.get("series_meta") and _matches(e)]
+    # Novels are left out: AniList lists them under the comic's type with other
+    # covers, and the files this rewrites are comic sidecars.
+    entries = [e for e in all_entries if e.get("series_meta") and _matches(e)
+               and item_kinds.NOVEL not in (e.get("tracked_kinds") or [])]
     no_meta = (
         [e for e in all_entries if not e.get("series_meta")]
         if not filters
@@ -9931,6 +10036,12 @@ def main():
         help="With --keep-chapters, skip building the combined series file at the end.",
     )
     p.add_argument(
+        "--regroup",
+        action="store_true",
+        help="Novels only: rearrange a novel you already have into the files asked for now "
+        "(--split, --keep-chapters, --komikku, or none for one book). Without it a novel keeps its files.",
+    )
+    p.add_argument(
         "--build-final-file",
         action="store_true",
         help="Standalone mode (no downloading): build a combined PDF from existing chapter PDFs "
@@ -10320,7 +10431,10 @@ def main():
                 cmd,
                 cwd=os.path.dirname(os.path.abspath(__file__)),
                 capture_output=True,
-                text=True,
+                # What the child writes (top of this file). The system's code page
+                # would fail on a curly quote in a title and end the whole update.
+                encoding="utf-8",
+                errors="replace",
             )
             return title, proc.returncode, proc.stdout, proc.stderr
 
@@ -10337,6 +10451,11 @@ def main():
             # heuristic can't drift between them.
             sys.stdout.write(stdout)
             sys.stderr.write(stderr)
+            # A novel with nothing new still succeeds (novels/run.py NOTHING_NEW),
+            # unless it had a half-finished book to complete.
+            if returncode == 0 and "No chapters selected" in stdout and "EPUB saved" not in stdout:
+                up_to_date.append(title)
+                print("  Already up to date.")
             if returncode != 0:
                 combined = stdout + stderr
                 # A volume child reports "No volumes selected." (grep that
@@ -11088,6 +11207,9 @@ def main():
             args.comic_url, scraper, make_request
         )
     except NovelNotSupportedError as e:
+        novel_source = handler.novel_source()
+        if novel_source is not None:
+            return _run_novel(novel_source, args, p, scraper)
         _emit("error", code="novel_unsupported", message=str(e))
         sys.exit(f"[!] {e}")
     except Exception as e:
@@ -11295,19 +11417,6 @@ def main():
     if extra_metadata:
         comic_data.update(extra_metadata)
         log_verbose("  Extracted metadata (Authors, Artists, Genres, etc.)")
-
-    def sanitize_filename(name: str) -> str:
-        """Sanitize a filename component for Windows and remove underscores.
-        Keeps spaces for readability (and for your no-underscore preference).
-        """
-        s = re.sub(r'[\\/*?:"<>|]', "", str(name or ""))
-        # Remove underscores in the *output* filenames (replace with spaces).
-        s = s.replace("_", " ")
-        # Collapse whitespace and trim.
-        s = re.sub(r"\s+", " ", s).strip()
-        # Windows: avoid trailing dots/spaces.
-        s = s.rstrip(" .")
-        return s
 
     safe_title = sanitize_filename(title) or "comic"
     # Provider/site label intentionally omitted from filenames for cleaner names.

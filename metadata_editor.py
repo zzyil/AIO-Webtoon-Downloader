@@ -46,11 +46,11 @@ def _stamp(path: str) -> tuple:
     return st.st_size, st.st_mtime_ns, st.st_ino
 
 
-def _swap_in(temp_path: str, path: str, seen: tuple) -> None:
+def _swap_in(temp_path: str, path: str, seen: tuple, in_place: bool = True) -> None:
     """Commit an edit of the book whose _stamp was `seen` BEFORE it was read."""
     if _stamp(path) != seen:
         raise _ChangedWhileEditing(path)
-    atomic_io.commit(temp_path, path)
+    atomic_io.commit(temp_path, path, in_place=in_place)
 
 
 # ---------------------------------------------------------
@@ -227,7 +227,33 @@ def read_epub_metadata(path: str) -> dict:
         pass
     return meta
 
+def _is_novel_book(path: str) -> bool:
+    """One of novels/epub.py's books (grep MANIFEST there)."""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            return "META-INF/aio-novel.json" in zf.namelist()
+    except (OSError, zipfile.BadZipFile):
+        return False
+
+
 def update_epub_metadata(path: str, data: dict, cover_path: str = None):
+    """A novel's book is the only copy of its text and an update rewrites it whole,
+    so an edit of one takes the lock the update takes, and never falls back to
+    writing into a book that is held open."""
+    if not _is_novel_book(path):
+        return _rewrite_epub(path, data, cover_path)
+    from novels.epub import is_generated_title
+    from novels.locks import book_lock
+
+    # "Apply to all" fills every book's form from one of them: "X - Part 003" must
+    # not become the title of the other parts, which would keep it as the user's.
+    if "title" in data and is_generated_title(path, _as_text(data["title"]).strip()):
+        data = {k: v for k, v in data.items() if k != "title"}
+    with book_lock(os.path.dirname(os.path.abspath(path))):
+        return _rewrite_epub(path, data, cover_path, in_place=False)
+
+
+def _rewrite_epub(path: str, data: dict, cover_path: str = None, in_place: bool = True):
     seen = _stamp(path)
     temp_path = atomic_io.temp_path_for(path)
     
@@ -295,7 +321,7 @@ def update_epub_metadata(path: str, data: dict, cover_path: str = None):
                 # We expect the EPUB usually holds images/cover.jpg
                 zout.write(cover_path, "EPUB/images/cover.jpg")
                 
-        _swap_in(temp_path, path, seen)
+        _swap_in(temp_path, path, seen, in_place)
     except Exception as e:
         if os.path.exists(temp_path):
             os.remove(temp_path)

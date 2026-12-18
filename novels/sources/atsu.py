@@ -1,0 +1,149 @@
+"""Novels on atsu.moe. The comic side is sites/atsumaru.py; nothing here is shared
+with it, so a change for novels cannot change which scan a comic gets.
+
+The API (read from the site's own reader, 2026-12-18):
+- /api/manga/page?id=          details; `medium` is "Novel" (`type` says Manga).
+- /api/manga/allChapters?mangaId=   every row of every group, with
+  `scanlationMangaId` (the edition), `title`, `index`.
+- /api/read/novelChapter?mangaId=&chapterId=   {readNovelChapter: {paragraphs,
+  kinds, marks, images, wordCount}}. `kinds` may be shorter or empty; a mark is
+  {at: paragraph, from, to (exclusive), style}; an image goes BEFORE paragraph `at`.
+
+Facts that cost something to get wrong:
+- `number` is no identity and no label: 447 rows of one title are 776 + k/448, and
+  all of them change when a row is added. Only `id` names a row.
+- `index` counts inside one group and holds the upstream site's mistakes (chapter
+  266 after 269). It is still the best order there is; nothing is re-sorted here.
+- Two groups with touching ranges are not one translation (group texts differ, and
+  one group numbers a title one ahead of the other).
+- Ids are case-sensitive and may start with "-" or "_".
+"""
+from __future__ import annotations
+
+import re
+from typing import Any, List, Optional
+from urllib.parse import quote, urlparse
+
+from novels.sources import BadBody, Edition, LIGHT, Net, Series, Source, SourceError, UNKNOWN
+
+_API = "https://atsu.moe/api"
+_STATIC = "https://cdn.atsu.moe/static/"
+
+
+def _static(path: Any) -> Optional[str]:
+    if not isinstance(path, str) or not path:
+        return None
+    path = path.lstrip("/")
+    return _STATIC + (path[len("static/"):] if path.startswith("static/") else path)
+
+
+def _rows(value: Any) -> List[dict]:
+    return [x for x in value or [] if isinstance(x, dict)] if isinstance(value, list) else []
+
+
+def _plain(markdown: str) -> str:
+    """A synopsis without its links and emphasis. A lone * or _ stays: F**k."""
+    s = re.sub(r"\[([^\]\n]+)\]\([^()\s]*(?:\([^()\s]*\)[^()\s]*)*\)", r"\1", markdown)
+    return re.sub(r"(?<![\w*])(\*{1,3})(?=[^\s*])([^*\n]*[^\s*])\1(?![\w*])", r"\2", s)
+
+
+class AtsuNovels(Source):
+    site = "atsumaru"
+
+    def _id(self, url: str) -> str:
+        parts = [p for p in urlparse(url).path.split("/") if p]
+        # /manga/<id>, and a reader link /read/<id>/<chapter>
+        if len(parts) >= 2 and parts[0] in ("manga", "read", "novel"):
+            return parts[1]
+        raise SourceError("this is not a link to a series on atsu.moe")
+
+    def series(self, url: str, net: Net) -> Series:
+        sid = self._id(url)
+        page = net.json(f"{_API}/manga/page?id={quote(sid, safe='')}")
+        m = page.get("mangaPage") if isinstance(page, dict) else None
+        if not isinstance(m, dict) or not m.get("title"):
+            raise SourceError("atsu.moe did not return this series")
+        rows = self._all(sid, net)
+        counts: dict = {}
+        for r in rows:
+            counts[r["scanlationMangaId"]] = counts.get(r["scanlationMangaId"], 0) + 1
+        names = {s.get("id"): s.get("name") for s in _rows(m.get("scanlators"))}
+        people = _rows(m.get("authors"))
+        authors = [p["name"] for p in people if p.get("name") and p.get("type") == "Author"]
+        poster = m.get("poster")
+        title = str(m["title"]).strip()
+        return Series(
+            id=sid, title=title, url=f"https://atsu.moe/manga/{sid}",
+            # One row per book on these entries; `hasVolumes` is false on them.
+            form=LIGHT if title.lower().endswith("(volume)") else UNKNOWN,
+            authors=authors or [p["name"] for p in people if p.get("name")],
+            description=_plain(str(m.get("synopsis") or "")),
+            # "Unweighted" must stay: some titles have nothing else.
+            tags=[g["name"] for g in _rows(m.get("genres")) if g.get("name") and g.get("weight") != "Incidental"],
+            status=m.get("status"), cover=_static(poster.get("image") if isinstance(poster, dict) else poster),
+            editions=sorted((Edition(i, names.get(i) or i, n) for i, n in counts.items()), key=lambda e: -e.count),
+            extra={"rows": rows})
+
+    def _all(self, sid: str, net: Net) -> List[dict]:
+        data = net.json(f"{_API}/manga/allChapters?mangaId={quote(sid, safe='')}")
+        rows = data.get("chapters") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            raise SourceError("atsu.moe returned no chapter list")
+        return [{**r, "scanlationMangaId": str(r.get("scanlationMangaId") or "")} for r in _rows(rows) if r.get("id")]
+
+    def units(self, series: Series, edition: str, net: Net) -> List[dict]:
+        rows = [r for r in series.extra["rows"] if r["scanlationMangaId"] == edition]
+        rows.sort(key=lambda r: r["index"] if isinstance(r.get("index"), (int, float)) else float("inf"))
+        out = []
+        for n, r in enumerate(rows, 1):
+            label = " ".join(str(r.get("title") or "").replace("\ufe0f", "").split()) or f"Chapter {n}"
+            out.append({"sid": str(r["id"]), "label": label, "volume": label if series.form == LIGHT else "", "state": "open"})
+        return out
+
+    def text(self, series: Series, row: dict, net: Net) -> list:
+        data = net.json(f"{_API}/read/novelChapter?mangaId={quote(series.id, safe='')}&chapterId={quote(row['sid'], safe='')}")
+        c = data.get("readNovelChapter") if isinstance(data, dict) else None
+        if not isinstance(c, dict) or not isinstance(c.get("paragraphs"), list):
+            raise BadBody("atsu.moe returned no text")
+        return to_blocks(c)
+
+
+def to_blocks(c: dict) -> list:
+    paragraphs = [p if isinstance(p, str) else "" for p in c["paragraphs"]]
+    n, want = sum(len(p.split()) for p in paragraphs), c.get("wordCount")
+    # Equal on every sample; a few words either way is another idea of a space.
+    if isinstance(want, int) and n < want * 0.98 - 5:
+        raise BadBody(f"the chapter arrived cut short ({n} of {want} words)")
+    kinds = c.get("kinds") if isinstance(c.get("kinds"), list) else []
+    marks: dict = {}
+    for m in _rows(c.get("marks")):
+        try:
+            marks.setdefault(int(m["at"]), []).append([int(m["from"]), int(m["to"]), m["style"]])
+        except (KeyError, TypeError, ValueError):
+            continue
+    def at_(i: dict) -> float:
+        try:
+            return float(i.get("at") or 0)
+        except (TypeError, ValueError):
+            return float("inf")
+    images = sorted((i for i in _rows(c.get("images")) if i.get("key")), key=at_)
+    blocks: list = []
+
+    def pictures(upto: float) -> None:
+        while images and at_(images[0]) <= upto:
+            i = images.pop(0)
+            blocks.append(["img", _static(i["key"]), str(i.get("alt") or ""), str(i.get("caption") or "")])
+    for at, text in enumerate(paragraphs):
+        pictures(at)
+        kind = kinds[at] if at < len(kinds) else ""
+        # JavaScript counts UTF-16 units; they differ from ours after an emoji.
+        mine = marks.get(at, [])
+        if mine and any(ord(ch) > 0xFFFF for ch in text):
+            pos = []
+            for i, ch in enumerate(text):
+                pos += [i] * (2 if ord(ch) > 0xFFFF else 1)
+            pos.append(len(text))
+            mine = [[pos[min(max(a, 0), len(pos) - 1)], pos[min(max(b, 0), len(pos) - 1)], s] for a, b, s in mine]
+        blocks.append(["p", kind or "", text, mine])
+    pictures(float("inf"))
+    return blocks

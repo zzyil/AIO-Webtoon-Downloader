@@ -24,6 +24,9 @@
 // aio_core/library/scan.py series_identity_key), so sync groups series exactly
 // as the Library does.
 //
+// Novels (a `novel` block in .aio_series.json, or .aio_novel.json before the
+// first book is written) are left out.
+//
 // A series folder that can't be read is still listed (readError, no files),
 // so its bound device folder stays held with it instead of reading as
 // orphaned.
@@ -87,6 +90,7 @@ async function _readSeries(fsp, root, folder, warnings) {
     warnings.push({ kind: "folder-unreadable", folder, error: s.readError });
     return s;
   }
+  if (ents.some((d) => d.name === ".aio_novel.json")) return null;
   let hasImages = false;
   let hasMeta = false;
   let hasDetails = false;
@@ -112,6 +116,9 @@ async function _readSeries(fsp, root, folder, warnings) {
     const m = await _readJsonSmall(fsp, path.join(folderPath, SERIES_META), META_MAX_BYTES);
     if (m.state === "ok" && m.value && typeof m.value === "object" && !Array.isArray(m.value)) {
       const meta = m.value;
+      // Novels are not mirrored: the device's comic reader cannot show them, and
+      // a one-book novel would be copied whole at every new chapter.
+      if (meta.novel && typeof meta.novel === "object") return null;
       s.identityKey = seriesIdentityKey(meta);
       const url = Array.isArray(meta.url) ? meta.url[0] : meta.url;
       s.url = typeof url === "string" && url.trim() ? url.trim() : null;
@@ -160,7 +167,8 @@ async function walkLibrary(root, { fsp = fs.promises } = {}) {
       }
     }
     if (!isDir) continue;
-    series.push(await _readSeries(fsp, root, d.name, warnings));
+    const s = await _readSeries(fsp, root, d.name, warnings);
+    if (s) series.push(s);
     await _yield();
   }
   return { ok: true, root, series, warnings };

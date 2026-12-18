@@ -34,7 +34,7 @@ ETA_MIN_SAMPLES = 2
 FAILURE_TEXT = {
     "no_volumes": "This series has no volumes in the selected language on this site.",
     "volumes_unsupported": "This site doesn't offer volume downloads.",
-    "novel_unsupported": "This is a novel. Novels can't be downloaded yet, only comics.",
+    "novel_unsupported": "This is a novel. Novels from this site can't be downloaded yet.",
 }
 
 # The old chapter regex read the label as /\d+(?:[.~]\d+)?/ followed by " (",
@@ -77,6 +77,9 @@ class Reducer:
             # /^(.+?)\s+\(hid=([^)]+)\)\s*$/
             u["title"] = str(ev.get("title") or "").strip()
             u["hid"] = str(ev.get("hid") or "")
+            if ev.get("item_kind") == "novel":
+                # Only the engine learns it: the link looked like any other.
+                u["itemKind"] = "novel"
         elif kind == "chapters_selected":
             u["totalChapters"] = int(ev.get("total") or 0)
         elif kind == "chapter_start":
@@ -118,7 +121,9 @@ class Reducer:
             u["batchCurrent"] = int(ev.get("completed") or 0)
             u["batchTotal"] = int(ev.get("total") or 0)
         elif kind == "error":
-            reason = FAILURE_TEXT.get(ev.get("code"))
+            # novels/run.py's messages are written for the user and name the cause.
+            reason = FAILURE_TEXT.get(ev.get("code")) or (
+                ev.get("message") if str(ev.get("code") or "").startswith("novel_") else None)
             if reason:
                 u["failureReason"] = reason
         self.state.update(u)

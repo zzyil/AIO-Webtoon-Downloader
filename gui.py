@@ -32,6 +32,7 @@ from library_state import (
     build_update_chapters_arg,
     list_saved_books,
     scan_library,
+    novel_update_argv,
     volume_update_argv,
 )
 from metadata_dialog import MetadataEditorDialog
@@ -1373,6 +1374,8 @@ class AIODownloaderGUI:
                 f"format: {params.get('format', '?')} | latest saved chapter: {latest} "
                 f"| next update starts at: {entry.get('next_update', 'all')} | groups: {group_text}"
             )
+        if "novel" in kinds:
+            parts.append(f"novel | chapters saved: {entry.get('chapters', 0)}")
         # Volumes are a separate namespace (library_state.scan_library); a
         # volume-only series would otherwise read "next update starts at: all".
         if "volume" in kinds:
@@ -1528,6 +1531,9 @@ class AIODownloaderGUI:
                 start_ch = s.get("next_update", "all")
                 label = f"Updating: {title} (from {start_ch})"
                 cmds.append((label, self._build_update_cmd(s)))
+            if "novel" in kinds:
+                cmds.append((f"Updating novel: {title}", [
+                    sys.executable, "-u", str(AIO_DL), s["params"]["url"], *novel_update_argv(s, self.output_dir.get())]))
             if "volume" in kinds:
                 vol_argv = volume_update_argv(s, self.output_dir.get())
                 if vol_argv is None:

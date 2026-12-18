@@ -163,6 +163,10 @@ def prepare(folder_path: str, *, peer_folders: Any = None, include_volumes: bool
         on_disk = _volume_labels_on_disk(m["folderPath"], title)
         for k in tracked_kinds(m["meta"], volume_files_present=len(on_disk) > 0):
             kinds.setdefault(k, None)
+    if "novel" in kinds:
+        # A chapter run would answer with an empty list, which reads as "up to date".
+        return {"error": "novel_unsupported",
+                "message": "Novels can't be checked for new chapters yet. Download it again to get them."}
     if include_volumes:
         kinds.setdefault("volume", None)
     want_chapters = "chapter" in kinds
@@ -472,8 +476,11 @@ def _primary_rank(entry: dict) -> list:
     """Richest first; twin of aio-dl.py _series_folder_sort_key (the UI and the
     engine must agree on the folder a queued delta lands in). A ledger whose
     chapters_downloaded has no length (a number) ranks UNDEFINED there, as in
-    JS, where it then compares "equal" to anything (undefined - n is NaN)."""
-    n_downloaded = jsval.length(jsval.or_(_get(entry.get("seriesMeta"), "chapters_downloaded"), []))
+    JS, where it then compares "equal" to anything (undefined - n is NaN).
+    A novel counts its chapters in its own block; its number of files says nothing."""
+    units = _get(_get(entry.get("seriesMeta"), "novel"), "units")
+    n_downloaded = units if isinstance(units, int) else \
+        jsval.length(jsval.or_(_get(entry.get("seriesMeta"), "chapters_downloaded"), []))
     n_files = jsval.length(entry.get("files"))
     n_files = ((0 if jsval.falsy(n_files) or n_files is jsval.UNDEFINED else n_files)
                + jsval.or_(entry.get("chapterCount"), 0))

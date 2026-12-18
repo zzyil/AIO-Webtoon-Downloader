@@ -310,6 +310,15 @@ val stagePythonSources by tasks.registering(Sync::class) {
         exclude("**/__pycache__/**")
     }
 
+    // The prose engine: aio-dl.py, aio_core and metadata_editor.py import it.
+    val novelsDir = File(repoRoot, "novels")
+    require(File(novelsDir, "run.py").isFile) { "novels package not found: $novelsDir" }
+    from(novelsDir) {
+        into("novels")
+        include("**/*.py")
+        exclude("**/__pycache__/**")
+    }
+
     from(File(repoRoot, "sites")) {
         into("sites")
         // sites/ carries two DATA files besides the handlers:

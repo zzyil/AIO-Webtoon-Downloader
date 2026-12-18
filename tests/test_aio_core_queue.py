@@ -500,6 +500,31 @@ def test_a_fresh_runs_folder_is_busy_once_its_hid_is_known():
     assert h.m.busy_tmp_dirs() == set()
 
 
+def test_a_novels_folder_is_named_by_what_the_engine_found():
+    """The link does not say that it is a novel; the engine's `series` event does."""
+    from aio_core.progress import Reducer
+    from aio_core.resumable import restore_items
+
+    def tmp_for(kind, hid):
+        return f"W/{kind}/{hid}"
+    h = Harness(tmp_for=tmp_for)
+    one = h.do(h.m.enqueue, "https://n", recipe={})["downloadId"]
+    state = Reducer()
+    state.apply({"kind": "series", "title": "N", "hid": "novel~x~1", "item_kind": "novel"})
+    h.do(h.m.records, one, [{"seq": 1, "ev": {"kind": "series"}, "state": dict(state.state)}])
+    assert h.m.busy_tmp_dirs() == {"W/novel/novel~x~1"} and h.m.runs[one]["merged"]["itemKind"] == "novel"
+    live = [{"hid": "novel~x~1", "kind": "novel", "tmpDir": "T", "url": "https://n"}]
+    assert [i["tmpDir"] for i in restore_items(h.m.snapshot(), live, lambda: "q1")] == ["T"]
+
+    h = Harness(tmp_for=tmp_for)  # a batch can hold a comic and a novel
+    many = h.do(h.m.enqueue, ["https://n", "https://c"], recipe={})["downloadId"]
+    comic = Reducer()
+    comic.apply({"kind": "series", "title": "C", "hid": "c", "item_kind": "chapter"})
+    h.do(h.m.records, many, [{"wid": "1", "seq": 1, "ev": {"kind": "series"}, "state": dict(state.state)},
+                             {"wid": "2", "seq": 1, "ev": {"kind": "series"}, "state": dict(comic.state)}])
+    assert {"W/novel/novel~x~1", "W/chapter/c"} <= h.m.busy_tmp_dirs()
+
+
 def test_a_new_session_puts_a_running_batch_back_whole():
     h = Harness()
     urls = ["https://1", "https://2", "https://3"]

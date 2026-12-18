@@ -350,8 +350,8 @@
     saveSeriesMeta: (folderPath, metaData) => core("core.library.saveMeta", { folderPath: folderPath, metaData: metaData }),
     // Fold duplicate series folders into one. Call with dryRun:true for the plan, then
     // dryRun:false to carry it out. Never overwrites; refusals: outside_library,
-    // identity_mismatch, download_running, missing_folder, target_is_source, unreadable_source
-    // (aio_core/library/merge.py).
+    // identity_mismatch, novel_unsupported, download_running, missing_folder, target_is_source,
+    // unreadable_source (aio_core/library/merge.py).
     mergeSeriesFolders: (opts) => core("core.library.merge", { opts: opts }),
     // Cross out (ignored:true) or restore chapter labels in .aio_series.json chapters_ignored
     // (kind "volume" writes volumes.ignored), as a delta on the ledger as it is on disk.

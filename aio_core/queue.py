@@ -471,7 +471,9 @@ class QueueModel:
                     child["reducer"] = P.Reducer(r["kind"])
                 child["reducer"].apply(rec.get("ev") or {}, now_ms=rec.get("t"))
                 state = dict(child["reducer"].state)
-            state = {**state, "itemKind": r["kind"]}
+            if state.get("itemKind") == "novel" and not isinstance(r["url"], list):
+                r["kind"] = "novel"  # names its tmp folder; a batch can mix kinds
+            state = {**state, "itemKind": "novel" if state.get("itemKind") == "novel" else r["kind"]}
             prev = child["state"]
             if r["merged"] is None:
                 r["merged"] = P.initial_state(r["kind"])
@@ -770,6 +772,8 @@ class QueueModel:
         for r in self._live():
             if r["tmpDir"]:
                 out.add(r["tmpDir"])
-            hids = {r["hid"]} | {(c["state"] or {}).get("hid") for c in r["children"].values()}
-            out.update(filter(None, (self._tmp_for(r["kind"], h) for h in hids if h)))
+            names = {(r["kind"], r["hid"])} | {
+                ((c["state"] or {}).get("itemKind") or r["kind"], (c["state"] or {}).get("hid"))
+                for c in r["children"].values()}
+            out.update(filter(None, (self._tmp_for(k, h) for k, h in names if h)))
         return out

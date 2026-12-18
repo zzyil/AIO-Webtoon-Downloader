@@ -12,7 +12,7 @@ from typing import Dict, List, Optional, Set
 # gui.py and api.py. The app's Library tab has its own scan
 # (aio_core/library/scan.py).
 import series_ledger
-from item_kinds import CHAPTER, RAW_VOLUME_DIR_RE, VOLUME, parse_volume_number_from_name
+from item_kinds import CHAPTER, NOVEL, RAW_VOLUME_DIR_RE, VOLUME, parse_volume_number_from_name
 
 
 SAVED_PARAMS_FILE = "download_params.json"
@@ -209,6 +209,14 @@ def build_update_chapters_arg(chapter_numbers: Set[Decimal]) -> str:
     if _is_integral(latest):
         return f"{int(latest) + 1}-"
     return f"{format_chapter_number(latest)}-"
+
+
+def novel_update_argv(entry: Dict, output_dir: str) -> List[str]:
+    """aio-dl.py flags (no interpreter, script or URL) that bring a novel up to
+    date. Its layout and translation are stored with its books (novels/run.py), so
+    only the place and the language are named. Shared like volume_update_argv."""
+    return ["--chapters", "all", "--format", "epub", "--language", entry.get("language") or "en",
+            "--output-dir", output_dir, "--series-dir", entry["folder"]]
 
 
 def volume_update_argv(entry: Dict, output_dir: str) -> Optional[List[str]]:
@@ -552,6 +560,11 @@ def scan_library(root: str) -> List[Dict]:
         tracked = series_ledger.tracked_kinds(
             series_meta, volume_files_present=bool(volume_files)
         )
+        novel = series_ledger.novel_block(series_meta)
+        if novel is not None:
+            # Numbers in its file names are places in a list, not chapter numbers.
+            chapter_numbers, volume_numbers, latest = set(), set(), None
+            saved.update({k: v for k, v in novel.items() if k in ("format", "language")})
 
         book_files = list_saved_books(folder)
         total_size = 0
@@ -582,7 +595,7 @@ def scan_library(root: str) -> List[Dict]:
                 "status": saved.get("status"),
                 "authors": saved.get("authors", []),
                 "genres": saved.get("genres", []),
-                "chapters": len(chapter_numbers),
+                "chapters": len(chapter_numbers) if novel is None else int(novel.get("units") or 0),
                 "highest_contiguous": highest_contiguous_whole_chapter(chapter_numbers),
                 "latest_chapter": format_chapter_number(latest) if latest is not None else "",
                 "chapter_numbers": chapter_numbers,
@@ -590,7 +603,7 @@ def scan_library(root: str) -> List[Dict]:
                 # Which kinds an update should fetch, chapter first (grep
                 # _build_update_children in aio-dl.py). A volume-only series
                 # has no chapter entry here, so it never gets a chapter update.
-                "tracked_kinds": [k for k in (CHAPTER, VOLUME) if k in tracked],
+                "tracked_kinds": [k for k in (CHAPTER, VOLUME, NOVEL) if k in tracked],
                 "volumes": len(volume_numbers),
                 "volume_numbers": volume_numbers,
                 "next_volume_update": build_update_chapters_arg(volume_numbers),

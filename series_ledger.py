@@ -18,7 +18,8 @@ What this module owns
    sub-object is invisible to them, but a "v3" label would land in their
    chapter counts, shrink guard and update-check diff. It also means existing
    files need no migration. There is no volume ``skipped_fragments`` or
-   ``final_file`` field because volumes have neither state.
+   ``final_file`` field because volumes have neither state. A novel has one
+   optional ``"novel"`` object: a summary of its books (``merge_novel_run``).
 
 2. **The write path.** ``update_series_meta`` takes a cross-process lock (kept
    in the system temp dir, not the library; see ``_lock_for``), re-reads it, applies the caller's mutation, and replaces the file
@@ -55,11 +56,12 @@ import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
 import atomic_io
-from item_kinds import CHAPTER, VOLUME
+from item_kinds import CHAPTER, NOVEL, VOLUME
 
 SERIES_META_FILE = ".aio_series.json"
 VOLUMES_KEY = "volumes"
 VOLUME_SCHEMA = 1
+NOVEL_KEY = "novel"
 
 # Keys describing the SERIES, not one kind's progress. Every writer, of either
 # kind, may refresh these. Anything else at the top level belongs to the
@@ -162,6 +164,11 @@ def volume_block(meta: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return block if isinstance(block, dict) else None
 
 
+def novel_block(meta: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    block = meta.get(NOVEL_KEY) if isinstance(meta, dict) else None
+    return block if isinstance(block, dict) else None
+
+
 def kind_view(meta: Dict[str, Any], kind: str) -> Dict[str, Any]:
     """One kind's progress as ``{downloaded, ignored, format, language}``.
 
@@ -185,6 +192,11 @@ def kind_view(meta: Dict[str, Any], kind: str) -> Dict[str, Any]:
             "format": block.get("format"),
             "language": block.get("language") or meta.get("language"),
         }
+    if kind == NOVEL:
+        # A novel's chapters have no numbers to list; its state is in its own index
+        # (novels/store.py), and only format and language are asked for here.
+        block = novel_block(meta) or {}
+        return {"downloaded": [], "ignored": [], "format": block.get("format"), "language": block.get("language")}
     raise ValueError(f"unknown item kind: {kind!r}")
 
 
@@ -199,10 +211,13 @@ def tracked_kinds(meta: Dict[str, Any], *, volume_files_present: bool = False) -
       ledger and dropped the block.
 
     So a volume-only series never shows "+300 new chapters" and nobody has to
-    flag it by hand. A volume block with an empty ``downloaded`` list still
+    flag it by hand. A novel block means a novel and nothing else: its folder never
+    holds comic chapters. A volume block with an empty ``downloaded`` list still
     tracks volumes: the user chose volume mode for this series.
     """
     meta = meta if isinstance(meta, dict) else {}
+    if novel_block(meta) is not None:
+        return {NOVEL}
     kinds: Set[str] = set()
     has_volumes = volume_block(meta) is not None or volume_files_present
     if meta.get("chapters_downloaded") or not has_volumes:
@@ -339,6 +354,8 @@ def carry_other_namespaces(existing: Dict[str, Any], rebuilt: Dict[str, Any]) ->
     block = volume_block(existing)
     if block is not None:
         rebuilt[VOLUMES_KEY] = block
+    if novel_block(existing) is not None:
+        rebuilt[NOVEL_KEY] = existing[NOVEL_KEY]
     return rebuilt
 
 
@@ -395,3 +412,15 @@ def merge_volume_run(
         block["ignored"] = merged_ignored
     out[VOLUMES_KEY] = block
     return out
+
+
+def merge_novel_run(existing: Dict[str, Any], *, shared: Dict[str, Any], block: Dict[str, Any]) -> Dict[str, Any]:
+    """Ledger after a novel run. A novel never shares a folder with a comic, so the
+    block replaces the old one whole: it is a summary of the books and their index
+    (novels/store.py), written so that a library scan need not open them. *shared*
+    holds SHARED_KEYS only."""
+    bad = set(shared) - set(SHARED_KEYS)
+    if bad:
+        raise ValueError(f"novel run may not write chapter-namespace keys: {sorted(bad)}")
+    return {**existing, **shared, NOVEL_KEY: {
+        **block, "last_downloaded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}}

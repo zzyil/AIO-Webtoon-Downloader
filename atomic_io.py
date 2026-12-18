@@ -153,11 +153,13 @@ def _sweep_stale_temps(final_path: str) -> None:
             pass
 
 
-def commit(temp_path: str, final_path: str) -> None:
+def commit(temp_path: str, final_path: str, *, in_place: bool = True) -> None:
     """Swap a finished temp over `final_path`, keeping an existing
     destination's permission bits (os.replace would carry the temp's mode; an
     in-place rewrite never changed them, and metadata_editor documents a device
-    case where it mattered). Removes the temp on every path out."""
+    case where it mattered). Removes the temp on every path out.
+    in_place=False: raise PermissionError for a destination that stays held open
+    instead of writing into it."""
     try:
         mode: Optional[int] = os.stat(final_path).st_mode & 0o7777
     except OSError:
@@ -168,6 +170,8 @@ def commit(temp_path: str, final_path: str) -> None:
                 os.replace(temp_path, final_path)
                 break
             except PermissionError:
+                if delay is None and not in_place:
+                    raise
                 if delay is None:
                     # Contended past the retry budget: the pre-existing in-place
                     # write, so the new content still lands (see header).

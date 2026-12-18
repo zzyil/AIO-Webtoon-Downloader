@@ -35,6 +35,8 @@ CHAPTER = "chapter"
 VOLUME = "volume"
 VOLUMES_KEY = "volumes"
 VOLUME_SCHEMA = 1
+NOVEL = "novel"
+NOVEL_KEY = "novel"
 
 # series-ledger.js VOLUME_FILE_RE / RAW_VOLUME_DIR_RE, with JS's \s and \d
 # ([0-9]) and `$` as end-of-string (Python's `$` also matches before a final "\n").
@@ -91,6 +93,12 @@ def volume_block(meta: Any) -> Optional[dict]:
     return b if _is_plain_object(b) else None
 
 
+def novel_block(meta: Any) -> Optional[dict]:
+    """The summary a novel run leaves (series_ledger.py merge_novel_run)."""
+    b = meta.get(NOVEL_KEY) if _is_plain_object(meta) else None
+    return b if _is_plain_object(b) else None
+
+
 def _nullish_or_none(v: Any) -> Any:
     return None if jsval.nullish(v) else v
 
@@ -112,11 +120,17 @@ def kind_view(meta: Any, kind: str) -> dict:
             "format": _nullish_or_none(b.get("format")),
             "language": jsval.or_(jsval.or_(b.get("language"), m.get("language")), None),
         }
+    if kind == NOVEL:
+        b = novel_block(m) or {}
+        return {"downloaded": [], "ignored": [], "format": _nullish_or_none(b.get("format")),
+                "language": _nullish_or_none(b.get("language"))}
     raise ValueError(f"unknown item kind: {kind!r}")
 
 
 def tracked_kinds(meta: Any, *, volume_files_present: bool = False) -> list:
     m = meta if _is_plain_object(meta) else {}
+    if novel_block(m) is not None:
+        return [NOVEL]  # its folder never holds comic chapters
     has_volumes = volume_block(m) is not None or bool(volume_files_present)
     out = []
     chapters = m.get("chapters_downloaded")
@@ -166,6 +180,8 @@ def apply_ignored(meta: Any, kind: str, items: Any, ignored: Any) -> tuple:
     are skipped; an emptied list removes its key (chapters_ignored, or
     volumes.ignored).
     """
+    if kind not in (CHAPTER, VOLUME):
+        raise ValueError(f"nothing to ignore by number in kind {kind!r}")
     out = dict(meta) if _is_plain_object(meta) else {}
     current = kind_view(out, kind)["ignored"]
     nxt: dict = dict.fromkeys(current)
@@ -183,7 +199,7 @@ def apply_ignored(meta: Any, kind: str, items: Any, ignored: Any) -> tuple:
             out["chapters_ignored"] = lst
         else:
             out.pop("chapters_ignored", None)
-    else:  # VOLUME (kind_view raised for anything else)
+    else:  # VOLUME
         existing = volume_block(out)
         if existing is not None or lst:
             block = dict(existing if existing is not None else {"schema": VOLUME_SCHEMA, "downloaded": []})

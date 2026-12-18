@@ -106,7 +106,8 @@ import series_ledger
 
 from .. import jsval
 from .chapters import extract_chapters_from_files, get_image_chapters_on_device, image_chapter_token
-from .ledger_view import VOLUME_SCHEMA, VOLUMES_KEY, compare_item_labels, item_label, sorted_labels, volume_block
+from .ledger_view import (
+    VOLUME_SCHEMA, VOLUMES_KEY, compare_item_labels, item_label, novel_block, sorted_labels, volume_block)
 from .scan import _readdir, series_identity_key
 
 # series-merge.js re-exports the series-ledger.js label rules under these names.
@@ -628,7 +629,7 @@ def merge_series_folders(target_folder: Any, source_folders: Any, *, dry_run: bo
 
     Returns {ok: False, error, ...} for a refusal (no_target, no_library_root,
     no_sources, outside_library, missing_folder, target_is_source,
-    identity_mismatch, download_running, unreadable_source); a dry run returns
+    identity_mismatch, novel_unsupported, download_running, unreadable_source); a dry run returns
     {ok, dryRun, targetFolder, chaptersBefore, chaptersAfter, plans}; a real
     run adds moved, removed, kept (and removeErrors when a removal failed).
     `busy([target, *sources], [targetMeta, *sourceMetas])` returns the title
@@ -670,6 +671,11 @@ def merge_series_folders(target_folder: Any, source_folders: Any, *, dry_run: bo
 
     target_meta = read_series_meta_or_null(target)
     source_metas = [read_series_meta_or_null(f) for f in resolved_sources]
+
+    # Merging goes by chapter numbers in file names; a novel's books have none.
+    for folder, meta in zip([target, *resolved_sources], [target_meta, *source_metas]):
+        if novel_block(meta) is not None:
+            return {"ok": False, "error": "novel_unsupported", "folder": folder}
 
     # Identity: what stops a mis-click folding two unrelated series together.
     target_key = series_identity_key(target_meta)

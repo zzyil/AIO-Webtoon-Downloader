@@ -79,6 +79,12 @@ class AtsumaruSiteHandler(BaseSiteHandler):
     domains = ("atsu.moe", "www.atsu.moe")
 
     _BASE_URL = "https://atsu.moe"
+
+    def novel_source(self):
+        from novels.sources.atsu import AtsuNovels
+
+        return AtsuNovels()
+
     # Every `/static/...` asset (chapter pages, posters) is served from this
     # host, NOT _BASE_URL. Since 2026-10 atsu.moe itself answers `410 Gone` for
     # /static/pages/*, for old and new chapters alike. The API still returns
