@@ -25,6 +25,35 @@ except ImportError:
     HAS_PIL = False
 
 # ---------------------------------------------------------
+# Lost-update guard
+# ---------------------------------------------------------
+# An edit copies the whole book, so saving over a book that a download replaced
+# meanwhile would bring back the old one without its new chapters, while the
+# ledger still lists them as downloaded. The app's folder lease (aio_core/ops.py
+# _lease) keeps its own downloads away; this guard also covers writers that know
+# nothing of leases (aio-dl.py from a command line). A check instead of a lock:
+# the engine can run for an hour, and only the instant of the swap matters.
+
+_EDIT_ATTEMPTS = 3
+
+
+class _ChangedWhileEditing(Exception):
+    """The book is not the one this edit read; nothing was written."""
+
+
+def _stamp(path: str) -> tuple:
+    st = os.stat(path)
+    return st.st_size, st.st_mtime_ns, st.st_ino
+
+
+def _swap_in(temp_path: str, path: str, seen: tuple) -> None:
+    """Commit an edit of the book whose _stamp was `seen` BEFORE it was read."""
+    if _stamp(path) != seen:
+        raise _ChangedWhileEditing(path)
+    atomic_io.commit(temp_path, path)
+
+
+# ---------------------------------------------------------
 # Field value normalization
 # ---------------------------------------------------------
 # EVERY writer below funnels its incoming value through _as_text, because the
@@ -103,6 +132,7 @@ def read_cbz_metadata(path: str) -> dict:
     return meta
 
 def update_cbz_metadata(path: str, data: dict, cover_path: str = None):
+    seen = _stamp(path)
     temp_path = atomic_io.temp_path_for(path)
     
     try:
@@ -143,7 +173,7 @@ def update_cbz_metadata(path: str, data: dict, cover_path: str = None):
                 ext = os.path.splitext(cover_path)[1]
                 zout.write(cover_path, f"0000_cover{ext}")
                 
-        atomic_io.commit(temp_path, path)
+        _swap_in(temp_path, path, seen)
     except Exception as e:
         if os.path.exists(temp_path):
             os.remove(temp_path)
@@ -198,6 +228,7 @@ def read_epub_metadata(path: str) -> dict:
     return meta
 
 def update_epub_metadata(path: str, data: dict, cover_path: str = None):
+    seen = _stamp(path)
     temp_path = atomic_io.temp_path_for(path)
     
     try:
@@ -264,7 +295,7 @@ def update_epub_metadata(path: str, data: dict, cover_path: str = None):
                 # We expect the EPUB usually holds images/cover.jpg
                 zout.write(cover_path, "EPUB/images/cover.jpg")
                 
-        atomic_io.commit(temp_path, path)
+        _swap_in(temp_path, path, seen)
     except Exception as e:
         if os.path.exists(temp_path):
             os.remove(temp_path)
@@ -355,6 +386,7 @@ def update_pdf_metadata(path: str, data: dict, cover_path: str = None):
     if cover_path and not HAS_PIL:
         raise RuntimeError("Setting a PDF cover needs the Python package Pillow, which is not installed.")
 
+    seen = _stamp(path)
     temp_path = atomic_io.temp_path_for(path)
     
     try:
@@ -401,7 +433,7 @@ def update_pdf_metadata(path: str, data: dict, cover_path: str = None):
         with open(temp_path, "wb") as f:
             writer.write(f)
             
-        atomic_io.commit(temp_path, path)
+        _swap_in(temp_path, path, seen)
     except Exception as e:
         if os.path.exists(temp_path):
             os.remove(temp_path)
@@ -422,10 +454,16 @@ def read_metadata(path: str) -> dict:
     return {}
 
 def update_metadata(path: str, data: dict, cover_path: str = None):
-    ext = os.path.splitext(path)[1].lower()
-    if ext == ".cbz":
-        update_cbz_metadata(path, data, cover_path)
-    elif ext == ".epub":
-        update_epub_metadata(path, data, cover_path)
-    elif ext == ".pdf":
-        update_pdf_metadata(path, data, cover_path)
+    """Write the fields in `data` (and a cover) into the book. When the book was
+    replaced during the edit, the edit is redone on the new one; a book that
+    keeps changing raises, and is left as its other writer made it."""
+    update = {".cbz": update_cbz_metadata, ".epub": update_epub_metadata,
+              ".pdf": update_pdf_metadata}.get(os.path.splitext(path)[1].lower())
+    if update is None:
+        return
+    for _ in range(_EDIT_ATTEMPTS):
+        try:
+            return update(path, data, cover_path)
+        except _ChangedWhileEditing:
+            continue
+    raise RuntimeError("This file keeps changing, probably because a download is writing it. Try again when it is done.")

@@ -71,6 +71,7 @@ from sites.base import (
     SiteComicContext,
     ChapterPageUnavailableError,
     IncompleteChapterError,
+    NovelNotSupportedError,
     GroupSelectionPolicy,
     _FAST_DL_CEILING_MULTIPLIER,
     build_group_census,
@@ -11086,6 +11087,9 @@ def main():
         context: SiteComicContext = handler.fetch_comic_context(
             args.comic_url, scraper, make_request
         )
+    except NovelNotSupportedError as e:
+        _emit("error", code="novel_unsupported", message=str(e))
+        sys.exit(f"[!] {e}")
     except Exception as e:
         if isinstance(e, SystemExit):
             raise
@@ -11330,7 +11334,7 @@ def main():
         # volume support (`volumes_unsupported`), or THIS series has none in
         # this language (`no_volumes`). The bracketed code is the stable
         # marker for log readers; the desktop reads the event's code
-        # (aio_core/progress.py VOLUME_FAILURE_TEXT).
+        # (aio_core/progress.py FAILURE_TEXT).
         _emit("error", code=code, message=message)
         sys.exit(f"[!] Volumes unavailable ({code}): {message}")
 

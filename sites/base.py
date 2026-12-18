@@ -306,6 +306,16 @@ class SiteBusyError(Exception):
         self.reason = reason or "busy"
 
 
+class NovelNotSupportedError(Exception):
+    """Raised by fetch_comic_context when the link is a novel (prose): its
+    chapters are text, which the page-image pipeline cannot save. aio-dl.py main()
+    ends the run with the error code `novel_unsupported`, whose Queue-tab sentence
+    is in aio_core/progress.py FAILURE_TEXT."""
+
+    def __init__(self, title: str) -> None:
+        super().__init__(f"{title} is a novel. Novels can't be downloaded yet, only comics.")
+
+
 class IncompleteChapterError(Exception):
     """Raised by handlers when a chapter cannot be fully fetched after the
     handler's own retry logic (e.g. MangaDex's MD@H node-swap loop has

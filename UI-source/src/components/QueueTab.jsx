@@ -374,7 +374,7 @@ export default function QueueTab({
                 )}
               </div>
               {/* A known engine refusal (e.g. "no volumes") in plain words;
-                  set by aio_core/progress.py (VOLUME_FAILURE_TEXT). */}
+                  set by aio_core/progress.py (FAILURE_TEXT). */}
               {dl.status === "failed" && (dl.result?.failureReason || dl.progress?.failureReason) && (
                 <p className="text-xs text-destructive mt-1">
                   {dl.result?.failureReason || dl.progress?.failureReason}

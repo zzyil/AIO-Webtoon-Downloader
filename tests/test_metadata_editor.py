@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -301,3 +302,59 @@ def test_a_pdf_edit_without_its_library_fails_instead_of_reporting_a_save(pdf, t
     monkeypatch.setattr(metadata_editor, "HAS_PIL", False)
     with pytest.raises(RuntimeError, match="Pillow"):
         update_metadata(pdf, {"title": "T"}, _picked(tmp_path, "one.png", 500))
+
+
+# ── a download replaces the book while it is being edited ──
+
+def _epub(path, chapters):
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("mimetype", "application/epub+zip")
+        z.writestr("META-INF/container.xml", '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+                   '<rootfiles><rootfile full-path="EPUB/content.opf"/></rootfiles></container>')
+        z.writestr("EPUB/content.opf", '<package xmlns="http://www.idpf.org/2007/opf"><metadata '
+                   'xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Old</dc:title></metadata></package>')
+        for n in range(chapters):
+            z.writestr(f"EPUB/ch{n}.xhtml", "<p/>")
+
+
+def _cbz(path, chapters):
+    with zipfile.ZipFile(path, "w") as z:
+        for n in range(chapters):
+            z.writestr(f"ch{n}.jpg", PAGE)
+
+
+def _interrupt(monkeypatch, path, newer, times):
+    """Copy `newer` over the book late in the edit, after the editor read it,
+    the first `times` edits. In place, as atomic_io.commit does on Windows when
+    the editor holds the book open."""
+    real, left = metadata_editor.ET.tostring, [times]
+
+    def tostring(*a, **k):
+        if left[0]:
+            left[0] -= 1
+            shutil.copyfile(newer, path)
+            os.utime(path, (left[0] + 1, left[0] + 1))  # seconds: every edit sees a new mtime
+        return real(*a, **k)
+    monkeypatch.setattr(metadata_editor.ET, "tostring", tostring)
+
+
+@pytest.mark.parametrize("make, ext", [(_cbz, "cbz"), (_epub, "epub")])
+def test_a_book_extended_during_an_edit_keeps_its_new_chapters(tmp_path, monkeypatch, make, ext):
+    path, newer = str(tmp_path / f"S.{ext}"), str(tmp_path / f"newer.{ext}")
+    make(path, 5)
+    make(newer, 8)
+    _interrupt(monkeypatch, path, newer, 1)
+    update_metadata(path, {"title": "New"})
+    assert sum(os.path.basename(n).startswith("ch") for n in members(path)) == 8
+    assert read_metadata(path)["title"] == "New"
+
+
+def test_a_book_that_never_stops_changing_is_left_to_its_writer(tmp_path, monkeypatch):
+    path, newer = str(tmp_path / "S.cbz"), str(tmp_path / "newer.cbz")
+    _cbz(path, 5)
+    _cbz(newer, 8)
+    _interrupt(monkeypatch, path, newer, 99)
+    with pytest.raises(RuntimeError, match="keeps changing"):
+        update_metadata(path, {"title": "New"})
+    assert members(path) == members(newer)
+    assert sorted(os.listdir(tmp_path)) == ["S.cbz", "newer.cbz"]  # no temp left

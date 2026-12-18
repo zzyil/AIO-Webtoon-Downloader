@@ -29,11 +29,12 @@ from typing import Any, Callable, Dict, Optional
 ETA_EMA_ALPHA = 0.3
 ETA_MIN_SAMPLES = 2
 
-# The old downloader.js VOLUME_FAILURE_TEXT (its failureReasonFor): the Queue tab's sentence for the engine's
-# "[!] Volumes unavailable (<code>)" exit (aio-dl.py _volumes_unavailable).
-VOLUME_FAILURE_TEXT = {
+# The Queue tab's sentence for an engine run that ended with an `error` event of
+# this code (aio-dl.py _volumes_unavailable, and grep novel_unsupported there).
+FAILURE_TEXT = {
     "no_volumes": "This series has no volumes in the selected language on this site.",
     "volumes_unsupported": "This site doesn't offer volume downloads.",
+    "novel_unsupported": "This is a novel. Novels can't be downloaded yet, only comics.",
 }
 
 # The old chapter regex read the label as /\d+(?:[.~]\d+)?/ followed by " (",
@@ -117,7 +118,7 @@ class Reducer:
             u["batchCurrent"] = int(ev.get("completed") or 0)
             u["batchTotal"] = int(ev.get("total") or 0)
         elif kind == "error":
-            reason = VOLUME_FAILURE_TEXT.get(ev.get("code"))
+            reason = FAILURE_TEXT.get(ev.get("code"))
             if reason:
                 u["failureReason"] = reason
         self.state.update(u)

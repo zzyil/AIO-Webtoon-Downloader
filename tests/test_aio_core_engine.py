@@ -206,7 +206,7 @@ def test_actor_delivers_lines_before_completion_and_maps_host_refusal():
 def test_site_capabilities_one_run_shared_then_cached_failures_retry():
     host, ev = FakeHost(), Events()
     eng = Engine(host.request)
-    ops = EngineOps(eng, ev, lambda: "C:/nowhere").methods()
+    ops = EngineOps(eng, ev, lambda: "C:/nowhere", LeaseDownloads()).methods()
     assert ops["core.sites.capabilities"]({"opId": "a"}) == {"accepted": True}
     (_, fut), = host.wait_exec()
     ops["core.sites.capabilities"]({"opId": "b"})  # joins the running one
@@ -228,7 +228,7 @@ def test_site_capabilities_one_run_shared_then_cached_failures_retry():
 def test_comix_login_reports_like_main_did():
     host, ev = FakeHost(), Events()
     eng = Engine(host.request)
-    ops = EngineOps(eng, ev, lambda: "C:/nowhere").methods()
+    ops = EngineOps(eng, ev, lambda: "C:/nowhere", LeaseDownloads()).methods()
     ops["core.comix.login"]({"opId": "l1"})
     (params, fut), = host.wait_exec()
     assert params["argv"] == ["--comix-login"] and params["timeoutMs"] == 330_000
@@ -248,7 +248,8 @@ def test_metadata_refuses_files_outside_the_library(tmp_path, monkeypatch):
     outside.write_bytes(b"x")
     host, ev = FakeHost(), Events()
     eng = Engine(host.request)
-    ops = EngineOps(eng, ev, lambda: str(tmp_path)).methods()
+    dl = LeaseDownloads()
+    ops = EngineOps(eng, ev, lambda: str(tmp_path), dl).methods()
     with pytest.raises(ValueError, match="not inside the library"):
         ops["core.metadata.read"]({"opId": "m0", "filePath": str(outside)})
     with pytest.raises(ValueError, match="not inside the library"):
@@ -261,6 +262,37 @@ def test_metadata_refuses_files_outside_the_library(tmp_path, monkeypatch):
     items = ev.wait(lambda it: len(it) == 2)
     assert items[0] == ("library.changed", {"reason": "metadata"})
     assert items[1][1] == {"opId": "m1", "ok": False, "error": "Traceback: boom"}
+    assert dl.calls == [("acquire", [str(lib)], "editing metadata"), ("release", "lease1")]
+    eng.stop()
+
+
+def test_a_metadata_update_holds_the_folder_lease_until_just_before_its_answer(tmp_path, monkeypatch):
+    """Desktop: the edit runs in its own process, so the core holds the lease
+    across it. Released before ops.done: the renderer asks for the next file of
+    the series on that answer (LibraryTab.jsx handleSave)."""
+    monkeypatch.delenv("AIO_OUTPUT_DIR", raising=False)
+    book = tmp_path / "manga" / "S" / "S Ch 1.cbz"
+    book.parent.mkdir(parents=True)
+    book.write_bytes(b"x")
+    host, ev, dl = FakeHost(), Events(), LeaseDownloads()
+    eng = Engine(host.request)
+    ops = EngineOps(eng, lambda m, p: (dl.calls.append((m, p.get("ok"))), ev(m, p)), lambda: str(tmp_path), dl).methods()
+    call = {"filePath": str(book), "data": {"title": "T"}, "coverPath": None}
+
+    dl.busy = "Some Series"
+    ops["core.metadata.update"]({"opId": "m1", **call})
+    items = ev.wait(lambda it: it)
+    assert items[0][1]["ok"] is False and "a download is writing to this series (Some Series)" in items[0][1]["error"]
+    assert host.execs() == []
+
+    dl.busy, dl.calls = None, []
+    ops["core.metadata.update"]({"opId": "m2", **call})
+    (_params, fut), = host.wait_exec()
+    assert dl.calls == [("acquire", [str(book.parent)], "editing metadata")]
+    fut.set_result({"exitCode": 0, "stdout": '{"ok": true}'})
+    ev.wait(lambda it: len(it) == 3)
+    names = [c[0] for c in dl.calls]
+    assert names.index("release") < names.index("ops.done")
     eng.stop()
 
 
@@ -369,7 +401,7 @@ def inproc_meta(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "metadata_editor", fake)
     host, ev, dl = FakeHost(), Events(), LeaseDownloads()
     eng = Engine(host.request, capacity=1)
-    ops = EngineOps(eng, ev, lambda: str(tmp_path), downloads=dl)
+    ops = EngineOps(eng, ev, lambda: str(tmp_path), downloads=dl, inproc_metadata=True)
     yield ops, ev, dl, fake, book, host
     eng.stop()
 

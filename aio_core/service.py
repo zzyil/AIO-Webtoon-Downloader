@@ -73,7 +73,7 @@ class CoreService:
                                    modernize=contract.CAPABILITIES[platform]["modernize"])
         images = _once(prepare_images)
         self.engine_ops = EngineOps(self.engine, notify, self.downloads.working_dir,
-                                    downloads=self.downloads if inproc_metadata else None,
+                                    downloads=self.downloads, inproc_metadata=inproc_metadata,
                                     prepare_images=images)
         self.library = Library(data_dir, notify, request or _no_host, self.downloads.working_dir, self.downloads,
                                prepare_images=images)

@@ -4,7 +4,13 @@ import re
 from typing import Dict, List, Optional
 from urllib.parse import quote_plus, urljoin, urlparse
 
-from .base import BaseSiteHandler, GroupInfo, SearchHit, SiteComicContext
+from .base import BaseSiteHandler, GroupInfo, NovelNotSupportedError, SearchHit, SiteComicContext
+
+
+# atsu.moe keeps comics and novels in one index with the same /manga/<id> links,
+# often under the same title. `medium` tells them apart ("Comic" | "Novel"), on
+# search documents and on mangaPage; `type` does not (novels say "Manga").
+_NOVEL = "Novel"
 
 
 # Anything that is neither a word character nor whitespace, plus "_" (which \w
@@ -144,6 +150,8 @@ class AtsumaruSiteHandler(BaseSiteHandler):
         manga = payload.get("mangaPage") or {}
 
         title = manga.get("title") or slug
+        if manga.get("medium") == _NOVEL:
+            raise NovelNotSupportedError(title)
         description = manga.get("synopsis")
         cover = self._parse_cover(manga)
 
@@ -466,6 +474,8 @@ class AtsumaruSiteHandler(BaseSiteHandler):
             f"?q={quote_plus(clean)}"
             f"&query_by=title,englishTitle,otherNames"
             f"&per_page={int(limit)}"
+            # Filtered by the site, so novels do not use up the page of results.
+            f"&filter_by={quote_plus(f'medium:!={_NOVEL}')}"
         )
         response = make_request(urljoin(self._BASE_URL, self._SEARCH_URL + params), scraper)
         try:
@@ -483,7 +493,7 @@ class AtsumaruSiteHandler(BaseSiteHandler):
                 continue
             slug = doc.get("id")
             title = (doc.get("englishTitle") or doc.get("title") or "").strip()
-            if not slug or not title:
+            if not slug or not title or doc.get("medium") == _NOVEL:
                 continue
             alt_titles = []
             for value in (doc.get("title"), *(doc.get("otherNames") or [])):

@@ -8,7 +8,7 @@ from urllib.parse import quote_plus, urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
-from .base import BaseSiteHandler, SearchHit, SiteComicContext
+from .base import BaseSiteHandler, NovelNotSupportedError, SearchHit, SiteComicContext
 from .hardening import configure_throttling
 
 
@@ -369,6 +369,10 @@ class AsuraSiteHandler(BaseSiteHandler):
     def fetch_comic_context(
         self, url: str, scraper, make_request
     ) -> SiteComicContext:
+        # /novels/<slug> is the site's prose section; comics are /comics/<slug>.
+        parts = [p for p in urlparse(url).path.split("/") if p]
+        if len(parts) > 1 and parts[0] == "novels":
+            raise NovelNotSupportedError(parts[1].replace("-", " ").title())
         # Heal dead-domain redirects: returns the RESOLVED url (live host) so
         # base_url / chapter URLs below are built from a host that actually
         # serves the series, not a stale one that 301s to the homepage.

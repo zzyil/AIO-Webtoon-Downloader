@@ -14,19 +14,25 @@ Each operation is one engine op (aio_core/engine.py) run by the host
 (electron/core/engine-host.js); this module builds its argv and reads its
 reply. Results are parsed here, once.
 
-Metadata on Android (`downloads` given = in-process; plan §17.9 D-P5-5): an
+A metadata update takes the library's folder lease for the file's series folder
+(aio_core/library/writes.py's rule: refused while a download writes there, and
+no download starts there while it runs): an edit copies the whole book, so
+without it the copy could replace a book the download had just extended. The
+lease is given back BEFORE ops.done, because the renderer edits a series' files
+one after another and asks for the next on that answer. A read takes none (the
+archive is only opened).
+
+Metadata on Android (`inproc_metadata`; plan §17.9 D-P5-5): an
 engine process per edit would cost a Python start (seconds) for a rewrite that
 never touches the engine, so the core calls
 metadata_editor.read_metadata / update_metadata itself, on its own thread
-(`aio-core-meta`), with the same results and the same ops.done answers. A read
-takes no lock (the archive is only opened); an update takes the library's
-folder lease for the file's series folder (aio_core/library/writes.py's rule:
-refused while a download writes there, and no download starts there while it
-runs). Accepted: a native crash inside Pillow or pypdf takes the app down,
+(`aio-core-meta`), with the same results and the same ops.done answers.
+Accepted: a native crash inside Pillow or pypdf takes the app down,
 where desktop loses one child process.
 
 Read by: aio_core/service.py. Depends on: engine.py, library/root.py,
-library/writes.py (lease wording), metadata_editor.py (Android, lazily).
+library/writes.py (lease wording), metadata_editor.py (Android, lazily), and a
+`downloads` object with acquire_lease/release_lease (aio_core/downloads.py).
 """
 
 from __future__ import annotations
@@ -77,9 +83,10 @@ _META_BUSY_TEXT = ("The metadata reader is still busy with an earlier file that 
 
 class EngineOps:
     def __init__(self, engine: Engine, notify: Callable[[str, Any], None], working_dir: Callable[[], str],
-                 downloads: Any = None, prepare_images: Callable[[], None] = lambda: None):
-        """downloads: the Downloads actor, given only when metadata is edited in
-        this interpreter (module header); its folder leases guard an update.
+                 downloads: Any, inproc_metadata: bool = False,
+                 prepare_images: Callable[[], None] = lambda: None):
+        """downloads: the Downloads actor; its folder leases guard an update.
+        inproc_metadata: edit metadata in this interpreter (module header).
         prepare_images: called before every update (service.py makes it run once:
         Android installs its image codec there, for a picked cover in a format its
         Pillow lacks: CoreHost.kt prepareImages)."""
@@ -87,7 +94,7 @@ class EngineOps:
         self._engine = engine
         self._downloads = downloads
         self._meta_pool = (ThreadPoolExecutor(max_workers=1, thread_name_prefix="aio-core-meta")
-                           if downloads is not None else None)
+                           if inproc_metadata else None)
         # True while the metadata thread runs a call that outlived its timeout:
         # new calls fail at once instead of queueing behind it forever.
         self._meta_overdue = False
@@ -210,8 +217,14 @@ class EngineOps:
                               changed=True)
             return {"accepted": True}
         argv = ["update", path, *(["--cover-path", cover] if cover else [])]
+        try:
+            lease = self._lease(path)
+        except _FolderBusy as e:
+            self._long.fail(op_id, str(e))
+            return {"accepted": True}
 
         def done(reply: dict) -> None:
+            self._downloads.release_lease(lease)
             err = _meta_error(reply, None)
             # Even a failed rewrite may have replaced the file; re-plan either way.
             self._notify("library.changed", {"reason": "metadata"})
@@ -314,17 +327,22 @@ class EngineOps:
                     self._notify("library.changed", {"reason": "metadata"})
         self._meta_pool.submit(job)
 
-    def _meta_update_leased(self, path: str, data: dict, cover: Optional[str]) -> dict:
+    def _lease(self, path: str) -> str:
+        """The folder lease for editing the book at *path*; _FolderBusy when refused."""
         from .library.writes import _busy_text, _ledger_url  # noqa: PLC0415 - the library writer's own rule
         folder = os.path.dirname(path)
         lease = self._downloads.acquire_lease([folder], [_ledger_url(folder)], "editing metadata")
         if not lease.get("ok"):
             raise _FolderBusy(_busy_text(lease))
+        return lease["lease"]
+
+    def _meta_update_leased(self, path: str, data: dict, cover: Optional[str]) -> dict:
+        lease = self._lease(path)
         try:
             self._prepare_images()
             _meta_lib().update_metadata(path, data, cover)
         finally:
-            self._downloads.release_lease(lease["lease"])
+            self._downloads.release_lease(lease)
         return {"ok": True}  # metadata_cli.py's answer to an update
 
 
