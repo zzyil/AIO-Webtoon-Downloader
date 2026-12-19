@@ -174,6 +174,7 @@ _VALUED_FLAGS: tuple[tuple[str, str], ...] = (
     ("coordDir", "--coord-dir"),
     ("metadataSource", "--metadata-source"),
     ("metadataTagMinRank", "--metadata-tag-min-rank"),
+    ("novelJob", "--novel-job"),  # text or @file (downloads.py _novel_order)
 )
 
 # The two nargs="+" flags emitted in attached form (see the module header).

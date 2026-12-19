@@ -215,6 +215,7 @@ class _Check:
         self._volumes_error: Optional[str] = None
         self._file_based = False
         self._started = False
+        self.units: Optional[list] = None  # a novel's: what is in no book (U.diff_novel)
 
     def start(self) -> None:
         try:
@@ -246,7 +247,7 @@ class _Check:
             return self._ran(i, {"spawnThrew": str(argv)}, False)
         site = jsval.get(self._prepared["meta"], "site")
         op = Op(op_id=self._svc.engine.new_id("list"), lane=self._lane, kind="list", owner=self._owner,
-                argv=argv, timeout_ms=U.LIST_TIMEOUT_MS,
+                argv=argv, timeout_ms=self._prepared.get("timeoutMs", U.LIST_TIMEOUT_MS),
                 site=site if isinstance(site, str) and site else None)
         op.on_start = lambda: post(self._begin)
         # op.state is still "queued" when a cancel removed it before it ran.
@@ -279,7 +280,8 @@ class _Check:
             self._begin()
             self._on_result(blocked)
             return
-        err = reply["spawnThrew"] if "spawnThrew" in reply else U.run_error(reply)
+        err = reply["spawnThrew"] if "spawnThrew" in reply else \
+            U.run_error(reply, self._prepared.get("timeoutMs", U.LIST_TIMEOUT_MS))
         if blocked is not None:
             err = blocked["message"]
         parsed = None
@@ -300,6 +302,9 @@ class _Check:
         if err is not None:
             return self._fail(err)
         self._listing = parsed
+        if plan != "novel" and jsval.get(parsed, "kind") == "novel":
+            # Its chapter list is empty on purpose, which would read as "up to date".
+            return self._fail("This link leads to a novel. Download it from the Search or New tab.")
         if plan == "volumes":
             self._volume_list = jsval.or_(jsval.get(parsed, "volumes"), [])
         elif plan == "with-volumes":
@@ -316,8 +321,11 @@ class _Check:
 
     def _finish(self) -> None:
         try:
-            r = U.diff(self._prepared, self._listing, self._volume_list, self._volumes_error,
-                       file_based=self._file_based)
+            if self._prepared["plan"] == "novel":
+                r, self.units = U.diff_novel(self._prepared, self._listing)
+            else:
+                r = U.diff(self._prepared, self._listing, self._volume_list, self._volumes_error,
+                           file_based=self._file_based)
             check = jsval.get(self._listing, "check_pending")
             if jsval.truthy(check) and U.result_row({}, r)["state"] == "uptodate":
                 # Nothing new in a list that may be short: not known to be up to date.
@@ -344,6 +352,10 @@ class Updates:
         self.host_session = ""
         self.record = SweepRecord(notify, self._persist)
         self._sweep: Optional[dict] = None  # the live sweep's driver state
+        # Folder -> the novel's chapters that are in no book, for a cross-out of one the
+        # row does not name. Not in the record: 3,000 chapters each, written and sent
+        # with every snapshot.
+        self._novel_units: dict = {}
 
     def methods(self) -> dict[str, Callable[[dict], Any]]:
         return {
@@ -421,6 +433,11 @@ class Updates:
         labels = [jsval.string(c) for c in (items if isinstance(items, list) else [items])]
         kind = p.get("kind") or "chapter"
         ignored = jsval.truthy(p.get("ignored"))
+        if kind == "novel":
+            folder = p.get("folderPath")
+            self.post(lambda: self.record.patch([folder], lambda row: U.patch_novel_ignored(
+                row, self._novel_units.get(folder), result["ignoredItems"], ignored)))
+            return
         self.post(lambda: self.record.patch([p.get("folderPath")],
                                             lambda row: U.patch_row_ignored(row, labels, ignored, kind)))
 
@@ -473,6 +490,9 @@ class Updates:
                     return False
                 if include_completed:
                     return True
+                novel = jsval.get(meta, "novel")
+                if any(jsval.truthy(jsval.get(novel, k)) for k in ("locked", "missing", "unproven")):
+                    return True  # the author is done, the site's copy is not
                 status = jsval.get(meta, "status")
                 return jsval.falsy(status) or status in ("Ongoing", "Releasing")
             groups = U.group_entries_by_series([e for e in entries if checkable(e)], self._library.collate)
@@ -541,6 +561,8 @@ class Updates:
         def on_result(r: Optional[dict]) -> None:
             if r is not None:
                 sweep["completed"] += 1
+                if check.units is not None:
+                    self._novel_units[entry["folderPath"]] = check.units
                 self.record.emit(run_id, {"kind": "completed", "row": U.result_row(base(), r),
                                           # Fresh site fields for the library grid; not part of the row.
                                           "updatedMeta": r.get("updatedMeta") or None,
@@ -552,9 +574,10 @@ class Updates:
                                           "durationMs": _now_ms() - sweep["startedAt"],
                                           "aborted": bool(sweep["cancelled"])})
 
-        _Check(self, entry["folderPath"], lane="sweep", owner=SWEEP_OWNER, peers=job["peers"],
-               cancelled=lambda: sweep["cancelled"],
-               on_start=on_start, on_result=on_result).start()
+        check = _Check(self, entry["folderPath"], lane="sweep", owner=SWEEP_OWNER, peers=job["peers"],
+                       cancelled=lambda: sweep["cancelled"],
+                       on_start=on_start, on_result=on_result)
+        check.start()
 
     def _sweep_closed(self, sweep: dict) -> None:
         """Before the done event: whoever reacts to "done" already sees no sweep."""
@@ -574,6 +597,8 @@ class Updates:
     def _resolve_rows(self, p: dict) -> dict:
         folders = p.get("folderPaths")
         folders = folders if isinstance(folders, list) else [folders]
+        for f in folders:
+            self._novel_units.pop(f, None)  # their counts are 0 now
         return {"ok": True, "resolved": self.record.patch(folders, U.resolve_row)}
 
     # ── persistence (debounced like the queue snapshot) ──

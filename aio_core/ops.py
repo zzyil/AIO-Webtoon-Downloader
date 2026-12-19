@@ -44,7 +44,11 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Optional
 
+from novels.job import VERSION as JOB_VERSION
+from novels.sources import is_novel_host
+
 from .engine import Engine, Op, failure_text, last_json_line
+from .library import update_check as U
 from .library.root import library_file, library_root
 
 CAPS_TIMEOUT_MS = 60_000
@@ -110,12 +114,16 @@ class EngineOps:
         self._caps_lock = threading.Lock()
         self._caps: Optional[list] = None
         self._caps_waiters: Optional[list[str]] = None
+        self._preview_lock = threading.Lock()
+        self._preview: Optional[str] = None  # the running preview's engine op
 
     def methods(self) -> dict[str, Callable[[dict], Any]]:
         return {
             "core.engine.lines": self._lines,
             "core.sites.capabilities": self._caps_start,
             "core.comix.login": self._login_start,
+            "core.novel.preview": self._preview_start,
+            "core.novel.cancelPreview": self._preview_cancel,
             "core.metadata.read": self._meta_read,
             "core.metadata.update": self._meta_update,
         }
@@ -155,6 +163,50 @@ class EngineOps:
             result = {"ok": False, "error": f"site-capabilities exited {'null' if code is None else code}"}
         for oid in waiters:
             self._long.ok(oid, result)
+
+    # ── a novel's chapter list for the dialogs ──
+    def _preview_start(self, p: dict) -> dict:
+        """One at a time: a newer one ends the older, whose dialog is gone or asks for
+        another translation. Resolves {ok:true, novel:true, listing} (novels/run.py
+        list_json), {ok:true, novel:false} for a comic's link, or {ok:false, error, message}."""
+        op_id = LongOps.op_id(p)
+        url, folder, edition = p.get("url"), p.get("folderPath"), p.get("edition")
+        if not isinstance(url, str) or not is_novel_host(url):
+            raise ValueError("not a link to a site that has novels")
+        argv = ["--list-chapters", "--novel-job", json.dumps(
+            {"v": JOB_VERSION, "edition": edition, **({"accept_list": True} if p.get("acceptShorter") is True else {})})]
+        if isinstance(folder, str) and folder:
+            argv += ["--series-dir", folder]
+
+        def done(reply: dict) -> None:
+            if reply.get("cancelled"):
+                return self._long.ok(op_id, {"ok": False, "error": "cancelled", "message": "cancelled"})
+            known = U.listing_needs_check(reply)
+            why = U.run_error(reply, U.NOVEL_LIST_TIMEOUT_MS)
+            if known or why:
+                known = known or {"error": "check_failed", "message": why}
+                return self._long.ok(op_id, {"ok": False, **known})
+            listing = U.parse_listing(reply.get("stdout") or "")
+            if not isinstance(listing, dict):
+                return self._long.ok(op_id, {"ok": False, "error": "check_failed", "message": "The site's answer could not be read."})
+            novel = listing.get("kind") == "novel"
+            self._long.ok(op_id, {"ok": True, "novel": novel, **({"listing": listing} if novel else {})})
+        op = Op(op_id=self._engine.new_id("preview"), lane="interactive", kind="list", owner="preview",
+                argv=[*argv, url], timeout_ms=U.NOVEL_LIST_TIMEOUT_MS, on_done=done)
+        with self._preview_lock:
+            # All in one: the older one must be submitted before it can be cancelled.
+            before, self._preview = self._preview, op.op_id
+            if before:
+                self._engine.cancel(before)
+            self._engine.submit(op)
+        return {"accepted": True}
+
+    def _preview_cancel(self, p: dict) -> dict:
+        with self._preview_lock:
+            before, self._preview = self._preview, None
+        if before:
+            self._engine.cancel(before)
+        return {"ok": True}
 
     # ── comix.to sign-in ──
     def _login_start(self, p: dict) -> dict:

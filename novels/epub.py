@@ -41,7 +41,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from html import escape, unescape
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, unquote

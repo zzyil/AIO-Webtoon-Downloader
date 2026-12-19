@@ -164,6 +164,7 @@ def test_a_book_grows_and_a_finished_one_is_left_alone(env, capsys):
     assert "No chapters selected" in capsys.readouterr().out
     assert env.events[-1]["kind"] == "done" and env.events[-1]["ok"]
     assert env.meta()["novel"]["units"] == 5 and env.meta()["novel"]["missing"] == 0
+    assert env.meta()["novel"]["files"] == {"group": "book", "split": None, "keep": False}  # NovelUpdates.jsx shows it
     assert env.meta()["hid"] == HID and "chapters_downloaded" not in env.meta()
 
 
@@ -371,7 +372,8 @@ def test_the_list_for_the_app(env, capsys):
     env.run("--list-chapters")
     data = json.loads(capsys.readouterr().out)
     assert data["kind"] == "novel" and data["chapters"] == [] and data["units_total"] == 5
-    assert data["units"][0] == {"id": "g1-Chapter 1", "label": "Chapter 1", "state": "open"}
+    first = data["units"][0]
+    assert (first["sid"], first["label"], first["is"]) == ("g1-Chapter 1", "Chapter 1", "new")
     assert [e["count"] for e in data["editions"]] == [5, 2] and not env.root.exists()
 
 
@@ -418,7 +420,7 @@ def test_the_library_sees_a_novel_and_not_its_numbers(env):
     assert "--series-dir" in child[1] and "--split" not in child[1] and child[1][2] == URL
     meta = env.meta()
     assert ledger_view.tracked_kinds(meta) == ["novel"] == sorted(series_ledger.tracked_kinds(meta))
-    assert update_check.prepare(str(env.folder))["error"] == "novel_unsupported"
+    assert update_check.prepare(str(env.folder))["plan"] == "novel"
     with pytest.raises(ValueError):
         ledger_view.apply_ignored(meta, "novel", ["1"], True)
     other = env.root / "Copy"

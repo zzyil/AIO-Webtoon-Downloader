@@ -408,9 +408,11 @@ export default function App() {
               onCancel={dl.cancelDownload}
               onRemoveFromQueue={dl.removeFromQueue}
               onStartQueuedNow={dl.startQueuedNow}
+              onRetry={dl.retryDownload}
               paused={dl.queuePaused}
               pausedReason={dl.queuePausedReason}
               onSetPaused={dl.setQueuePaused}
+              onStartDownload={dl.queueDownload}
               onClearCompleted={dl.clearCompleted}
             />
           )}
@@ -466,6 +468,10 @@ export default function App() {
         {/* Resume bar — pinned at the bottom, visible when unfinished downloads exist */}
         <ResumeBar
           resumable={dl.resumable}
+          onStartDownload={(url, opts) => {
+            dl.queueDownload(url, opts);
+            setActiveTab("queue");
+          }}
           settings={dl.settings}
           onResume={async (item) => {
             // Serial-queue the resume (bug fix) and surface it: jump to the Queue

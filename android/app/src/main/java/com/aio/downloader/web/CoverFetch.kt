@@ -12,8 +12,9 @@ import java.net.URL
 
 /**
  * Remote covers whose host refuses an image without its own site's Referer
- * (hotlink protection; contract COVER_REFERERS, the same table main.js's
- * onBeforeSendHeaders uses on desktop). The UI WebView would send the asset
+ * (hotlink protection), some of whose answers also forbid other origins to show it
+ * (Cross-Origin-Resource-Policy, not copied into the response here); contract
+ * COVER_REFERERS, the same table main.js's webRequest hooks use on desktop. The UI WebView would send the asset
  * origin as Referer and get an error image, so [UiPage]'s
  * shouldInterceptRequest hands those requests here and this fetches them with
  * the right header (plan §16.6). Everything else goes to the network as the

@@ -7695,11 +7695,14 @@ def _run_novel(source: Any, args: argparse.Namespace, parser: argparse.ArgumentP
 
     try:
         novel_run.main(novel_run.Host(
+            # scraper None: a local job, which asks no site for anything.
             request=lambda url: make_request(url, scraper), emit=_emit, beat=_hb, find_folder=find_folder,
             claim_folder=claim_folder, rm_tree=rm_tree, parse_size=parse_size, sanitize=sanitize_filename,
             warn_duplicates=lambda folder, **kw: _warn_duplicate_series_folders(os.path.dirname(folder), folder, **kw),
             save_params=save_params, restore_params=restore_params), source, args, args.comic_url)
     except novel_run.Stop as e:
+        if getattr(args, "list_chapters", False):  # aio_core/library/update_check.py listing_needs_check
+            print(json.dumps({"error": e.code, "message": str(e)}))
         _emit("error", code=e.code, message=str(e))
         sys.exit(f"[!] {e}")
 
@@ -9544,6 +9547,13 @@ def main():
              "(0.0-1.0, default 0.55). Lower = looser, more false positives.",
     )
     p.add_argument(
+        "--search-kind",
+        choices=("comics", "novels", "both"),
+        default="comics",
+        help="What --search looks for (default: comics). Novels come as their "
+             "own list, `novels`, in the JSON.",
+    )
+    p.add_argument(
         "--search-json",
         action="store_true",
         help="Emit the --search candidate list as JSON on stdout. This is "
@@ -10040,6 +10050,11 @@ def main():
         action="store_true",
         help="Novels only: rearrange a novel you already have into the files asked for now "
         "(--split, --keep-chapters, --komikku, or none for one book). Without it a novel keeps its files.",
+    )
+    p.add_argument(
+        "--novel-job",
+        metavar="JSON|@FILE",
+        help=argparse.SUPPRESS,  # the app's order for one novel: novels/job.py
     )
     p.add_argument(
         "--build-final-file",
@@ -11115,6 +11130,21 @@ def main():
 
     # Single-URL mode: unwrap the list into a string for the rest of the script.
     args.comic_url = urls[0]
+
+    # The app's order for a novel (novels/job.py). In place of @file goes the content,
+    # before anything is saved: the file is gone when a resume replays it. A local job
+    # (finish, regroup) needs no site, so it runs before one is looked for.
+    if args.novel_job:
+        from novels import job as novel_job
+
+        try:
+            args.novel_job = novel_job.read(args.novel_job)
+            local = novel_job.parse(args.novel_job).local
+        except (OSError, ValueError) as e:
+            _emit("error", code="novel_failed", message=f"The order for this novel could not be read: {e}")
+            sys.exit(f"[!] {e}")
+        if local:
+            return _run_novel(None, args, p, None)
 
     handler = resolve_site_handler(args.comic_url, args.site)
     if not handler:

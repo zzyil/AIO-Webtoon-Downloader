@@ -87,6 +87,9 @@ class Reducer:
             if _LABEL_RE.fullmatch(label):
                 u["currentChapter"] = float(label.replace("~", "."))
             u["phase"] = "downloading"
+            if self.state.get("itemKind") == "novel":
+                # `chapter` is its place in the run: a novel's own numbers repeat.
+                u["chapterLabel"] = str(ev.get("label") or "")
             u["chapterCached"] = bool(ev.get("resumed"))
             self._processed += 1
             u["processedChapters"] = self._processed
@@ -113,6 +116,11 @@ class Reducer:
             u["phase"] = "retrying"
             u["missedCount"] = n
             u["stillMissed"] = n
+        elif kind == "novel_result":
+            # What the finished card says: exit code 0 alone reads as "all of it".
+            u["novel"] = {k: int(ev.get(k) or 0) for k in ("saved", "missed", "vanished", "waiting")}
+        elif kind == "pending_finish":
+            u["openFiles"] = [str(f) for f in ev.get("files") or []]
         elif kind == "done":
             # /^Done\./ — an aborted run prints "ABORTED." and keeps its phase.
             if ev.get("ok") is True:

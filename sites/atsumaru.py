@@ -9,7 +9,8 @@ from .base import BaseSiteHandler, GroupInfo, NovelNotSupportedError, SearchHit,
 
 # atsu.moe keeps comics and novels in one index with the same /manga/<id> links,
 # often under the same title. `medium` tells them apart ("Comic" | "Novel"), on
-# search documents and on mangaPage; `type` does not (novels say "Manga").
+# search documents and on mangaPage; `type` does not (novels say "Manga"). A few
+# "Novel" entries are scanned pages without any text (/manga/-7i_): _is_prose.
 _NOVEL = "Novel"
 
 
@@ -156,7 +157,7 @@ class AtsumaruSiteHandler(BaseSiteHandler):
         manga = payload.get("mangaPage") or {}
 
         title = manga.get("title") or slug
-        if manga.get("medium") == _NOVEL:
+        if manga.get("medium") == _NOVEL and self._is_prose(slug, manga, scraper):
             raise NovelNotSupportedError(title)
         description = manga.get("synopsis")
         cover = self._parse_cover(manga)
@@ -194,6 +195,17 @@ class AtsumaruSiteHandler(BaseSiteHandler):
         comic["language"] = "en"
 
         return SiteComicContext(comic=comic, title=title, identifier=slug, soup=None)
+
+    def _is_prose(self, slug: str, manga: Dict, scraper) -> bool:
+        """Whether a "Novel" entry has text. Only a chapter of page images has a
+        `pageCount`; the novel endpoint answers 404 for those. Every chapter must be
+        one before the entry is read as a comic."""
+        def pages_only(rows) -> bool:
+            return bool(rows) and all(isinstance(r, dict) and r.get("pageCount") for r in rows)
+        if not pages_only(manga.get("chapters")):
+            return True
+        # /page lists the newest chapters only.
+        return bool(manga.get("hasMoreChapters")) and not pages_only(self._fetch_all_chapters(slug, scraper))
 
     def _fetch_all_chapters(self, slug: str, scraper) -> List[Dict]:
         """Fetch all chapters via /api/manga/allChapters.

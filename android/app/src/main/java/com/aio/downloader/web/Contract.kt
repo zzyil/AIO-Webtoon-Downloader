@@ -17,7 +17,7 @@ import org.json.JSONObject
 
 object Contract {
     /** Sent in core.hello; the core refuses a host generated from another contract. */
-    const val CONTRACT_HASH = "c969b3cb535229a2"
+    const val CONTRACT_HASH = "c766eeb20081f103"
     const val PROTOCOL = 1
 
     const val ASSET_HOST = "appassets.androidplatform.net"
@@ -75,9 +75,12 @@ object Contract {
         "core.library.setIgnored",
         "core.metadata.read",
         "core.metadata.update",
+        "core.novel.cancelPreview",
+        "core.novel.preview",
         "core.queue.enqueue",
         "core.queue.remove",
         "core.queue.resume",
+        "core.queue.retry",
         "core.queue.setPaused",
         "core.queue.startNow",
         "core.resumable.delete",
@@ -140,6 +143,7 @@ object Contract {
     val COVER_REFERERS: Map<String, String> = mapOf(
         "pstatic.net" to "https://www.webtoons.com/",
         "webtoons.com" to "https://www.webtoons.com/",
+        "atsu.moe" to "https://atsu.moe/",
     )
 }
 

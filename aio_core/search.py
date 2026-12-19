@@ -108,7 +108,8 @@ def sync_options(stored: dict) -> dict:
     (seeded-only unless turned off), the global settings, the network cap.
     Was sync/find-sources.js _searchOptions."""
     so_raw = stored.get("searchOpts")
-    so = jsval.spread(so_raw) if jsval.truthy(so_raw) else {}
+    # searchKind: a comic on the device must not be linked to a novel.
+    so = {k: v for k, v in jsval.spread(so_raw).items() if k != "searchKind"} if jsval.truthy(so_raw) else {}
     current = jsval.get(so_raw, "searchParallelism") if jsval.truthy(so_raw) else jsval.UNDEFINED
     return {**so, "seededOnly": so.get("seededOnly") is not False,
             "collapseSplits": stored.get("collapseSplits") is True, **_disabled(stored),
@@ -136,6 +137,8 @@ def build_search_args(query: str, opts: dict) -> list:
                       ("multiSourceQualityMin", "--multi-source-quality-min")):
         if not jsval.nullish(g(key)):
             args += [flag, jsval.string(g(key))]
+    if g("searchKind") in ("novels", "both"):
+        args += ["--search-kind", g("searchKind")]
     if jsval.truthy(g("seededOnly")):
         args.append("--seeded-only")
     if jsval.truthy(g("multiSource")):

@@ -49,6 +49,7 @@ try:
 except Exception:
     pass
 
+import threading
 import time
 from typing import Any, Callable, List, Optional
 
@@ -57,7 +58,7 @@ import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urlparse
 
-from sites import get_handler_by_name
+from sites import get_handler_by_name, novel_sources
 from sites.base import SearchHit, readable_chapters
 from sites.chapter_merger import _classify_main_chapters, align_chapter_lists
 from sites.fetch_memo import FetchMemo
@@ -602,6 +603,20 @@ def alternatives_from_search_state(state: dict, primary_handler, primary_chapter
     )
 
 
+def _search_novels(query: str, args: Any, factory: Callable, request: Callable, timeout: float) -> dict:
+    """{"novels": [...], "novel_errors": [...]} from every enabled site that has novels
+    (novels/search.py). Takes no part in the comic search's health or failure records."""
+    from novels.search import search
+
+    off, sources = parse_disable_sites(args), []
+    for handler, source in novel_sources():
+        if handler.name.lower() not in off:
+            scraper = factory(handler)
+            sources.append((source, lambda url, s=scraper: request(url, s)))
+    hits, failed = search(query, sources, timeout)
+    return {"novels": hits, "novel_errors": failed}
+
+
 def run_search_mode(
     args: Any,
     make_request: Callable,
@@ -670,6 +685,18 @@ def run_search_mode(
     img_cache = ImageQualityCache()
     factory = _scraper_factory_for(args)
     search_mr = _search_make_request_factory(timeout=timeout, attempts=2)
+
+    kind = getattr(args, "search_kind", None) or "comics"
+    novels: dict = {}
+    novel_thread = None
+    if kind != "comics":
+        novel_thread = threading.Thread(
+            target=lambda: novels.update(_search_novels(query, args, factory, search_mr, timeout)), daemon=True)
+        novel_thread.start()
+    if kind == "novels":
+        novel_thread.join()
+        print(json.dumps({"query": query, "language": language, "candidates": [], **novels}, ensure_ascii=False, indent=2))
+        return None
 
     # Status output always goes to stderr — JSON consumers reading stdout
     # are unaffected, but a user who pipes the JSON still sees progress in
@@ -857,6 +884,9 @@ def run_search_mode(
             payload["tested_sites"] = diag["tested_sites"]
         if winner_chapter_map is not None:
             payload["winner_chapter_map"] = winner_chapter_map
+        if novel_thread is not None:
+            novel_thread.join()  # it has ended long ago: its own limit is one site's
+            payload.update(novels)
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return None
 

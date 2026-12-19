@@ -1112,10 +1112,20 @@ app.whenReady().then(async () => {
     return net.fetch(pathToFileURL(filePath).href);
   });
 
-  // ── Inject the site's Referer for cover hosts with hotlink protection ──
-  // The table is the contract's (COVER_REFERERS), shared with Android's UiPage.
+  // ── Covers only their own site's pages can show ──
+  // Send the site's Referer, and drop the response header that makes Chromium
+  // refuse the image. The table is the contract's (COVER_REFERERS), shared with
+  // Android's UiPage.
+  const coverFilter = { urls: COVER_REFERERS.map(([suffix]) => `*://*.${suffix}/*`) };
+  session.defaultSession.webRequest.onHeadersReceived(coverFilter, (details, callback) => {
+    if (details.resourceType !== "image") return callback({});
+    const responseHeaders = Object.fromEntries(
+      Object.entries(details.responseHeaders || {}).filter(([k]) => k.toLowerCase() !== "cross-origin-resource-policy")
+    );
+    callback({ responseHeaders });
+  });
   session.defaultSession.webRequest.onBeforeSendHeaders(
-    { urls: COVER_REFERERS.map(([suffix]) => `*://*.${suffix}/*`) },
+    coverFilter,
     (details, callback) => {
       let host = "";
       try { host = new URL(details.url).hostname; } catch { /* not a URL: no header */ }

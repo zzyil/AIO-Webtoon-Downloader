@@ -3,6 +3,7 @@ import { Button, Card, Badge } from "@/components/ui/primitives";
 import { X, Trash2, Clock, Loader2, RotateCw, Zap, Pause, Play, ArrowUp } from "lucide-react";
 import { hasCap } from "@/lib/platform";
 import { cn, formatDuration, formatEta } from "@/lib/utils";
+import { filesText, localRecipe, runNotes } from "@/lib/novel";
 
 // 1s heartbeat so the elapsed-time readout advances even while a download is
 // quiet. The parent only re-renders on log/progress flushes, and those stall
@@ -103,6 +104,48 @@ function itemAbbr(dl) {
   return dl?.progress?.itemKind === "volume" ? "Vol." : "Ch.";
 }
 
+const isNovel = (dl) => dl?.progress?.itemKind === "novel" || !!dl?.args?.novel;
+
+// args.novel (aio_core/recipe.py novel_display_args): {local, units, layout, edition}.
+function NovelBadges({ novel }) {
+  if (!novel) return null;
+  const chip = (text) => <Badge variant="secondary" className="max-w-[24rem]"><span className="truncate">{text}</span></Badge>;
+  return (
+    <>
+      {chip("Novel")}
+      {novel.local && chip(novel.layout ? `Files: ${filesText(novel.layout)}` : "Finish the book")}
+      {novel.edition && chip(novel.edition)}
+      {novel.units != null && chip(`${novel.units} chosen`)}
+    </>
+  );
+}
+
+// What a finished novel run left undone. A book that was open in another program
+// keeps its chapters downloaded beside it; Finish puts them in without the site.
+function NovelOutcome({ dl, onFinish }) {
+  const [sent, setSent] = useState(false);
+  const p = dl.progress || {};
+  const notes = runNotes(p);
+  const open = p.openFiles || [];
+  if (!notes.length && !open.length) return null;
+  return (
+    <div className="mt-1.5 space-y-1 text-xs text-warn-fg">
+      {notes.map((n) => <p key={n}>{n}</p>)}
+      {open.length > 0 && (
+        <div className="flex items-center gap-2">
+          <p className="min-w-0 flex-1">
+            {open.length === 1 ? `"${open[0]}" is` : `${open.length} books are`} open in another program. Close
+            {open.length === 1 ? " it" : " them"}, then finish: nothing is downloaded again.
+          </p>
+          <Button variant="outline" size="sm" className="h-7 shrink-0 text-xs" disabled={sent} onClick={() => { setSent(true); onFinish(dl); }}>
+            {p.novel?.waiting ? `Put ${p.novel.waiting} in the book` : "Finish"}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function QueueTab({
   activeDownloads,
   queue,
@@ -114,6 +157,8 @@ export default function QueueTab({
   paused,
   pausedReason,
   onSetPaused,
+  onStartDownload,
+  onRetry,
 }) {
   const [pauseBusy, setPauseBusy] = useState(false);
   const alongside = hasCap("startAlongside"); // false on Android: one download at a time
@@ -127,6 +172,10 @@ export default function QueueTab({
       setPauseBusy(false);
     }
   };
+  const finishNovel = (dl) => onStartDownload?.(Array.isArray(dl.url) ? dl.url[0] : dl.url, {
+    recipe: localRecipe({ hid: dl.progress.hid, folderPath: dl.args?.seriesDir, title: dl.progress.title }),
+  });
+
   const running = [];
   const completed = [];
 
@@ -210,12 +259,14 @@ export default function QueueTab({
                   {dl.progress?.processedChapters > 0 && !dl.progress?.batchCurrent && (
                     <span className="ml-1">
                       {dl.progress.totalChapters > 0
-                        ? `— ${itemAbbr(dl)} ${dl.progress.processedChapters}/${dl.progress.totalChapters}`
+                        ? `— ${isNovel(dl) ? "" : `${itemAbbr(dl)} `}${dl.progress.processedChapters}/${dl.progress.totalChapters}`
                         : `— ${dl.progress.processedChapters} ${itemAbbr(dl).toLowerCase()} processed`}
                     </span>
                   )}
                   {/* Show current chapter number */}
-                  {dl.progress?.currentChapter > 0 && !dl.progress?.processedChapters && (
+                  {/* A novel's chapters have names, not numbers. */}
+                  {isNovel(dl) && dl.progress?.chapterLabel && <span className="ml-1">· {dl.progress.chapterLabel}</span>}
+                  {dl.progress?.currentChapter > 0 && !dl.progress?.processedChapters && !isNovel(dl) && (
                     <span className="ml-1">— {itemAbbr(dl)} {dl.progress.currentChapter}</span>
                   )}
                 </p>
@@ -248,6 +299,7 @@ export default function QueueTab({
             <div className="flex gap-1.5 mt-2 flex-wrap">
               {dl.args?.format && <Badge variant="secondary">{dl.args.format.toUpperCase()}</Badge>}
               {dl.args?.quality && <Badge variant="secondary">Q{dl.args.quality}</Badge>}
+              <NovelBadges novel={dl.args?.novel} />
               {dl.progress?.itemKind === "volume"
                 ? <Badge variant="secondary">Volumes</Badge>
                 : dl.args?.keepChapters && <Badge variant="secondary">Chapters</Badge>}
@@ -326,6 +378,7 @@ export default function QueueTab({
                     ? item.format && <Badge variant="secondary">{item.format.toUpperCase()}</Badge>
                     : item.args?.format && <Badge variant="secondary">{item.args.format.toUpperCase()}</Badge>}
                   {item.args?.quality && <Badge variant="secondary">Q{item.args.quality}</Badge>}
+                  <NovelBadges novel={item.args?.novel} />
                 </div>
               </Card>
             );
@@ -380,6 +433,10 @@ export default function QueueTab({
                   {dl.result?.failureReason || dl.progress?.failureReason}
                 </p>
               )}
+              {dl.result?.canRetry && onRetry && (
+                <Button variant="outline" size="sm" className="mt-1.5 h-7 text-xs" onClick={() => onRetry(dl.id)}>Retry</Button>
+              )}
+              <NovelOutcome dl={dl} onFinish={finishNovel} />
             </Card>
           ))}
         </div>

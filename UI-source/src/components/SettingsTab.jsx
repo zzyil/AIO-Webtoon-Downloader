@@ -6,7 +6,7 @@ import {
   Save, RotateCcw, FolderOpen, FileText, Package, Terminal, RefreshCw,
   Check, AlertTriangle, Gauge, Cpu, Network, Lock, X,
   // Category-nav icons (2026-07-05 two-pane redesign) — one per CATEGORIES group.
-  Settings, Image as ImageIcon, Tags, Search, Library, FolderSync,
+  BookOpen, Settings, Image as ImageIcon, Tags, Search, Library, FolderSync,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { LANGUAGES } from "@/lib/constants";
@@ -25,6 +25,8 @@ import { syncSettingsSections, useConfigOps } from "@/components/sync/SyncSettin
 import { Dialog } from "@/components/ui/overlay";
 // Android: the library folder + permissions card that replaces "Paths & Python".
 import AndroidLibrarySettings from "@/components/AndroidLibrarySettings";
+import { NOVEL_FILES, novelFiles, sameFiles } from "@/lib/novel";
+import NovelFiles from "./novels/NovelFiles";
 import { hasCap } from "@/lib/platform";
 
 // Default values for settings.searchOpts. Mirrors DEFAULT_OPTS in
@@ -35,6 +37,7 @@ import { hasCap } from "@/lib/platform";
 // settings.collapseSplits in 2026-05-08 because the same toggle now affects
 // download behavior, not just search-display diagnostics.
 const DEFAULT_SEARCH_OPTS = {
+  searchKind: "comics",
   searchLanguage: "en",
   seededOnly: true,
   multiSource: false,
@@ -254,6 +257,9 @@ export const DEFAULT_SETTINGS = {
   // How often the UI refreshes logs & progress (in milliseconds).
   // Lower = more responsive. Default: 100ms (10 updates/sec).
   logUpdateInterval: 100,
+  // How a novel without a layout of its own is cut into files (lib/novel.js; the core's
+  // copy: aio_core/recipe.py NOVEL_FILES). Not in `defaults`: those are the comics'.
+  novelFiles: { ...NOVEL_FILES },
   // When true, update checks scan actual files on disk instead of
   // trusting .aio_series.json. Saved as a top-level setting.
   useFileBasedChapterCheck: false,
@@ -428,6 +434,8 @@ const CATEGORIES = [
     folderPickerDesc: "Library folder, permissions, logging and app updates." },
   { id: "output", label: "Output", icon: FileText,
     desc: "File format, image quality, and per-chapter packaging." },
+  { id: "novels", label: "Light novels", navLabel: "Novels", icon: BookOpen,
+    desc: "How light novels and web novels are saved." },
   { id: "compression", label: "Compression", icon: ImageIcon,
     desc: "Optional re-encoding to shrink archives." },
   // navLabel: compact single-word label for the narrow left nav (the pane-head
@@ -502,6 +510,10 @@ function countDirtySettings(local, settings) {
 
   for (const k of Object.keys(local)) {
     if (SKIP_TOP.has(k) || NESTED.includes(k)) continue;
+    if (k === "novelFiles") { // an object, so by value; absent = the default
+      if (!sameFiles(novelFiles(local), novelFiles(settings))) count++;
+      continue;
+    }
     if (local[k] !== settings[k]) count++;
   }
 
@@ -837,6 +849,8 @@ export default function SettingsTab({ settings, settingsLoaded = true, onSave, o
         const next = { ...prev };
         for (const k of Object.keys(migrated)) {
           if (k === "defaults" || k === "searchOpts") continue;
+          // A new object on every load: only another value is a change.
+          if (k === "novelFiles" && sameFiles(novelFiles(migrated), novelFiles(prevHydrated))) continue;
           if (migrated[k] !== prevHydrated[k]) next[k] = migrated[k];
         }
         const md = migrated.defaults || {};
@@ -2441,6 +2455,20 @@ export default function SettingsTab({ settings, settingsLoaded = true, onSave, o
   // Opt-in global setting — when on, every download spawn injects
   // --metadata-source anilist. The two sub-options only emit on spawn when
   // source !== "none" AND the value differs from Python argparse defaults.
+  const renderNovels = () => (
+    <div className="space-y-3">
+      <p className="text-[11px] text-muted-foreground leading-snug">
+        For novels you have not downloaded yet. A saved novel keeps its own files; change them on its page in the Library. Volumes
+        of light novels are always one book each.
+      </p>
+      <NovelFiles value={novelFiles(local)} onChange={(v) => set("novelFiles", v)} idPrefix="settings-novel" />
+      <p className="text-[11px] text-muted-foreground leading-snug">
+        Novels are saved as EPUB, whatever the comic format and Komikku settings say. Tsundoku and e-book readers show them;
+        Komikku cannot show the text.
+      </p>
+    </div>
+  );
+
   const renderMetadata = () => (
     <>
       <p className="text-[10px] text-muted-foreground -mt-1 mb-2 leading-snug">
@@ -2891,6 +2919,7 @@ export default function SettingsTab({ settings, settingsLoaded = true, onSave, o
     { group: "output",      title: "Komikku Output",                render: renderKomikku },
     { group: "output",      title: "Chapter Behavior",              render: renderChapters },
     { group: "output",      title: "Processing Toggles",            render: renderToggles },
+    { group: "novels",      title: "Files",                         render: renderNovels },
     ...(hasCap("modernize") ? [{ group: "compression", title: "Modernize (JXL / AVIF)", render: renderModernize }] : []),
     { group: "compression", title: "LINE Webtoon Recompress",       render: renderWebtoon },
     { group: "network",     title: "Resource Limits",               render: renderResourceLimits },

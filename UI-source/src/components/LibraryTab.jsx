@@ -30,6 +30,8 @@ import {
 } from "lucide-react";
 import { cn, chapterSpec, getInitials, naturalCompare } from "@/lib/utils";
 import { libraryRecipe } from "@/lib/queueRecipe";
+import { count, isNovelEntry, isVolumes, localRecipe, novelRecipe } from "@/lib/novel";
+import NovelUpdates from "./novels/NovelUpdates";
 import { KOMIKKU_VOLUMES_MESSAGE } from "@/lib/downloadArgs";
 import { useSiteCapabilities, volumesSupportedForSite } from "@/lib/siteCapabilities";
 import UpdatesCenter from "./UpdatesCenter";
@@ -97,10 +99,19 @@ const SORT_OPTIONS = [
 //
 // Group order/icons/accents + the singleValued flag live in
 // LibraryFilterPanel.jsx:FACET_GROUPS.
-const FACET_KEYS = ["genres", "tags", "status", "sites"];
+//   type   → novelType() below                Comic | Novel | Light novel
+const FACET_KEYS = ["type", "genres", "tags", "status", "sites"];
+
+// "Light novel" for a site that lists volumes, "Novel" for one that lists chapters;
+// null for a comic.
+function novelType(entry) {
+  if (!isNovelEntry(entry)) return null;
+  return isVolumes(entry.seriesMeta?.novel?.form) ? "Light novel" : "Novel";
+}
 
 function makeEmptyFilters() {
   return {
+    type: new Set(),
     genres: new Set(),
     tags: new Set(),
     status: new Set(),
@@ -128,6 +139,7 @@ function filtersFromJson(raw) {
 
 function filtersToJson(f) {
   return {
+    type: [...f.type],
     genres: [...f.genres],
     tags: [...f.tags],
     status: [...f.status],
@@ -138,7 +150,7 @@ function filtersToJson(f) {
 }
 
 function countActiveFilters(f) {
-  return f.genres.size + f.tags.size + f.status.size + f.sites.size;
+  return f.type.size + f.genres.size + f.tags.size + f.status.size + f.sites.size;
 }
 
 // AND across groups; within a group `matchMode` decides.
@@ -394,6 +406,7 @@ function DuplicateBadge({ duplicate, onClick }) {
 }
 
 function MangaCard({ entry, newCount, onClick, onShowDuplicate, syncChip }) {
+  const novel = novelType(entry);
   const formats = getEntryFormats(entry);
   const status = entry.seriesMeta?.status;
 
@@ -447,14 +460,17 @@ function MangaCard({ entry, newCount, onClick, onShowDuplicate, syncChip }) {
           {entry.title}
         </h3>
         <div className="flex gap-1 flex-wrap">
+          {novel && <Badge variant="token-info" className="text-[9px] px-1.5 py-0 leading-[14px]">{novel}</Badge>}
           {formats.map((fmt) => (
             <FormatBadge key={fmt} fmt={fmt} className="text-[8px] px-1.5 py-0.5" />
           ))}
         </div>
         <div className="flex items-center gap-2 text-[10px] text-muted-foreground mt-0.5">
-          <span>{formatSize(entry.totalSize)}</span>
-          <span>&middot;</span>
-          {entry.isImageOnly ? (
+          <span>{entry.noBook ? "No book yet" : formatSize(entry.totalSize)}</span>
+          {!entry.noBook && <span>&middot;</span>}
+          {entry.noBook ? null : novel ? (
+            <span>{count(entry.seriesMeta?.novel?.units, entry.seriesMeta?.novel?.form)}</span>
+          ) : entry.isImageOnly ? (
             <span>{entry.imageCount} image{entry.imageCount !== 1 ? "s" : ""}</span>
           ) : (
             <span>{entry.files.length} file{entry.files.length !== 1 ? "s" : ""}</span>
@@ -1447,6 +1463,8 @@ function MetadataEditorPanel({ entry, onClose, onSaved }) {
   );
 }
 
+const FILES_SHOWN = 200;
+
 function DetailView({
   entry, onBack, onRefresh, onStartDownload, onSwitchTab, settings,
   // (groupKey, facetKey) → add that value to the grid's facet filter and
@@ -1541,6 +1559,10 @@ function DetailView({
 
   const formats = getEntryFormats(entry);
   const meta = entry.seriesMeta;
+  const novel = novelType(entry);
+  // A novel kept as one file per chapter can be thousands of rows.
+  const [allFiles, setAllFiles] = useState(false);
+  const files = allFiles || !novel ? entry.files : entry.files.slice(0, FILES_SHOWN);
 
   return (
     <div className="flex flex-col h-full">
@@ -1607,6 +1629,7 @@ function DetailView({
               {meta?.chapters_downloaded?.length > 0 && (
                 <div>{meta.chapters_downloaded.length} chapters</div>
               )}
+              {novel && meta?.novel?.units > 0 && <div>{count(meta.novel.units, meta.novel.form)}</div>}
               {entry.volumeCount > 0 && (
                 <div>{entry.volumeCount} volume{entry.volumeCount === 1 ? "" : "s"}</div>
               )}
@@ -1623,6 +1646,7 @@ function DetailView({
 
             {/* Format badges */}
             <div className="flex gap-1.5">
+              {novel && <Badge variant="token-info">{novel}</Badge>}
               {formats.map((fmt) => (
                 <FormatBadge key={fmt} fmt={fmt} className="text-[10px] px-2 py-1" />
               ))}
@@ -1700,13 +1724,23 @@ function DetailView({
           <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">
             Updates
           </h3>
-          <UpdateSection
-            entry={entry}
-            onStartDownload={onStartDownload}
-            onSwitchTab={onSwitchTab}
-            settings={settings}
-            onSetChaptersIgnored={onSetChaptersIgnored}
-          />
+          {novel ? (
+            <NovelUpdates
+              entry={entry}
+              onStartDownload={onStartDownload}
+              onSwitchTab={onSwitchTab}
+              settings={settings}
+              onSetChaptersIgnored={onSetChaptersIgnored}
+            />
+          ) : (
+            <UpdateSection
+              entry={entry}
+              onStartDownload={onStartDownload}
+              onSwitchTab={onSwitchTab}
+              settings={settings}
+              onSetChaptersIgnored={onSetChaptersIgnored}
+            />
+          )}
         </div>
 
         {/* File list (archives) — or per-chapter image folders for image-only
@@ -1744,7 +1778,7 @@ function DetailView({
                     <FolderOpen className="w-3.5 h-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 nohover:opacity-100 transition-opacity shrink-0" />
                   </button>
                 ))
-              : entry.files.map((file) => (
+              : files.map((file) => (
                   <button
                     key={file.path}
                     onClick={() => handleOpenFile(file.path)}
@@ -1763,6 +1797,11 @@ function DetailView({
                     <ExternalLink className="w-3.5 h-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 nohover:opacity-100 transition-opacity shrink-0" />
                   </button>
                 ))}
+            {files.length < entry.files.length && !entry.isImageOnly && (
+              <Button variant="ghost" size="sm" className="w-full text-xs" onClick={() => setAllFiles(true)}>
+                Show all {entry.files.length.toLocaleString("en-US")} files
+              </Button>
+            )}
           </div>
         </div>
       </div>
@@ -1779,9 +1818,9 @@ function EmptyState() {
       <div className="w-16 h-16 rounded-full bg-muted/50 flex items-center justify-center mb-4">
         <BookOpen className="w-7 h-7 text-muted-foreground/50" />
       </div>
-      <h3 className="text-sm font-semibold mb-1">No manga yet</h3>
+      <h3 className="text-sm font-semibold mb-1">Nothing here yet</h3>
       <p className="text-xs text-muted-foreground max-w-xs">
-        Downloaded manga will appear here. Go to the{" "}
+        Downloaded comics and novels will appear here. Go to the{" "}
         <span className="inline-flex items-center gap-0.5 text-primary">
           <Download className="w-3 h-3" /> New
         </span>{" "}
@@ -2055,11 +2094,28 @@ export default function LibraryTab({
   // over then, and this guards the same rule for the queue paths below.
   const komikkuOn = settings?.defaults?.komikku === true;
 
+  // One novel row. `plan`: lib/novel.js rowPlan (the panel's ticks).
+  const queueNovel = useCallback((row, entry, plan) => {
+    const meta = entry.seriesMeta;
+    const where = { site: meta.site, folderPath: row.folderPath, title: row.title || entry.title };
+    onStartDownload(meta.url, {
+      recipe: plan.finish
+        ? localRecipe({ hid: meta.hid, ...where })
+        : novelRecipe({ job: { units: plan.units }, ...where, editionName: row.novel?.edition?.name }),
+    });
+  }, [onStartDownload]);
+
   // `volumes` (optional): the row's ticked VOLUMES, queued as a separate
   // volume download after the chapter one. A row can carry both kinds.
-  const handleQueueRow = useCallback((row, chapters, volumes) => {
+  // `novel` (optional): the plan of a novel's row, which has neither.
+  const handleQueueRow = useCallback((row, chapters, volumes, novel) => {
     const entry = entries.find((e) => e.folderPath === row.folderPath);
     if (!entry?.seriesMeta?.url) return;
+    if (novel) {
+      queueNovel(row, entry, novel);
+      resolveUpdateRows([row.folderPath]);
+      return;
+    }
     const wanted = Array.isArray(chapters) ? chapters : row.newChapters || [];
     const wantedVolumes = komikkuOn || !Array.isArray(volumes) ? [] : volumes;
     if (wanted.length === 0 && wantedVolumes.length === 0) return;
@@ -2075,21 +2131,25 @@ export default function LibraryTab({
     // "uptodate" — it stays visible in the panel as feedback rather than
     // vanishing. If a later scan finds more, the count repopulates.
     resolveUpdateRows([row.folderPath]);
-  }, [entries, buildDownloadArgsForRow, onStartDownload, resolveUpdateRows, komikkuOn]);
+  }, [entries, buildDownloadArgsForRow, onStartDownload, resolveUpdateRows, komikkuOn, queueNovel]);
 
-  // `plan` is [{ row, chapters, volumes? }] built by the panel, which owns the ticks —
+  // `plan` is [{ row, chapters, volumes?, novel? }] built by the panel, which owns the ticks —
   // this no longer re-derives the found set from seriesStates, because that
   // would silently queue every new chapter of a row the user had partly
   // unticked.
   const handleQueueAll = useCallback((plan) => {
     const volsOf = (item) => (komikkuOn ? [] : item.volumes || []);
     const items = (Array.isArray(plan) ? plan : []).filter(
-      (item) => item?.row && ((item.chapters?.length || 0) + volsOf(item).length) > 0
+      (item) => item?.row && (item.novel || (item.chapters?.length || 0) + volsOf(item).length > 0)
     );
     for (const item of items) {
       const { row, chapters } = item;
       const entry = entries.find((e) => e.folderPath === row.folderPath);
       if (!entry?.seriesMeta?.url) continue;
+      if (item.novel) {
+        queueNovel(row, entry, item.novel);
+        continue;
+      }
       if (chapters?.length > 0) {
         const { url, args } = buildDownloadArgsForRow(row, entry, chapters);
         onStartDownload(url, args);
@@ -2103,7 +2163,7 @@ export default function LibraryTab({
     resolveUpdateRows(items.map(({ row }) => row.folderPath));
     onSwitchTab("queue");
     setUpdatesPanelOpen(false);
-  }, [entries, buildDownloadArgsForRow, onStartDownload, onSwitchTab, resolveUpdateRows, komikkuOn]);
+  }, [entries, buildDownloadArgsForRow, onStartDownload, onSwitchTab, resolveUpdateRows, komikkuOn, queueNovel]);
 
   // Clear badges for the given folderPaths without queueing anything.
   // Used by the "Dismiss" buttons (per-row + bulk). The row itself stays in
@@ -2144,6 +2204,7 @@ export default function LibraryTab({
   // would tie this memo to `filters`.
   const facetIndex = useMemo(() => {
     const groups = {
+      type: new Map(),
       genres: new Map(),
       tags: new Map(),
       status: new Map(),
@@ -2175,14 +2236,20 @@ export default function LibraryTab({
       meta.count += 1;
     };
 
+    const anyNovel = entries.some(isNovelEntry);
     const perEntry = entries.map((e) => {
       const meta = e.seriesMeta || {};
       const facets = {
+        type: new Set(),
         genres: new Set(),
         tags: new Set(),
         status: new Set(),
         sites: new Set(),
       };
+      // The group is shown only beside a novel; a saved filter on it still has to match
+      // after the last one is gone.
+      if (anyNovel) bump("type", novelType(e) || "Comic", facets.type);
+      else facets.type.add("comic");
       for (const g of meta.genres || []) bump("genres", g, facets.genres);
       // anilist_tags / anilist_spoiler_tags are arrays of OBJECTS, and the
       // split is already spoiler-vs-not on the Python side
@@ -2297,11 +2364,22 @@ export default function LibraryTab({
   // aio_core/library/scan.py; a folder with no identity counts alone (folderPath
   // here), which is exactly how the sweep buckets those too.
   const includeCompletedInCheck = settings?.checkAllIncludeCompleted !== false;
+  // Novels with chapters whose place nobody could prove (seriesMeta.novel.unproven,
+  // written by every run). From the entries, so dismissing a row cannot hide one.
+  const unproven = useMemo(
+    () => entries
+      .filter((e) => e.seriesMeta?.novel?.unproven > 0)
+      .map((e) => ({ folderPath: e.folderPath, title: e.title, count: e.seriesMeta.novel.unproven }))
+      .sort((a, b) => b.count - a.count),
+    [entries]
+  );
+
   const ongoingCount = useMemo(() => {
     const keys = new Set();
     for (const e of entries) {
       if (!e.seriesMeta?.url) continue;
-      if (!includeCompletedInCheck) {
+      const n = e.seriesMeta.novel;
+      if (!includeCompletedInCheck && !(n && (n.locked || n.missing || n.unproven))) {
         const s = e.seriesMeta.status;
         if (!(!s || s === "Ongoing" || s === "Releasing")) continue;
       }
@@ -2361,7 +2439,7 @@ export default function LibraryTab({
           <Input
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search manga…"
+            placeholder="Search library…"
             className="pl-8 h-8 text-xs"
           />
         </div>
@@ -2491,6 +2569,19 @@ export default function LibraryTab({
           </Button>
         )}
 
+        {unproven.length > 0 && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleOpenPanel}
+            className="gap-1.5 border-warning/40 text-xs text-warn-fg"
+            title={`${unproven.length} novel${unproven.length === 1 ? " has" : "s have"} chapters that are not proven`}
+          >
+            <AlertTriangle className="w-3.5 h-3.5" />
+            {unproven.length} unproven
+          </Button>
+        )}
+
         <Button
           variant="ghost"
           size="sm"
@@ -2508,7 +2599,7 @@ export default function LibraryTab({
           {loading
             ? "…"
             : sorted.length === entries.length
-            ? `${sorted.length} manga${sorted.length !== 1 ? "s" : ""}`
+            ? `${sorted.length} series`
             : `${sorted.length} of ${entries.length}`}
         </Badge>
       </div>
@@ -2574,7 +2665,7 @@ export default function LibraryTab({
             <div className="flex flex-col items-center justify-center py-20 text-center">
               <Search className="w-8 h-8 text-muted-foreground/30 mb-3" />
               <p className="text-xs text-muted-foreground">
-                No manga matching &ldquo;{searchQuery}&rdquo;
+                Nothing matching &ldquo;{searchQuery}&rdquo;
               </p>
             </div>
           ) : (
@@ -2623,6 +2714,11 @@ export default function LibraryTab({
         onDismiss={handleDismiss}
         onSetChaptersIgnored={setRowIgnored}
         hasCheckableSeries={ongoingCount > 0}
+        unproven={unproven}
+        onOpenSeries={(folderPath) => {
+          setUpdatesPanelOpen(false);
+          setSelectedEntry(entries.find((e) => e.folderPath === folderPath) || null);
+        }}
         komikku={komikkuOn}
       />
 

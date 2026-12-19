@@ -67,6 +67,16 @@ class Busy(Exception):
     """A file could not be read or kept changing. No text was lost; try later."""
 
 
+class IndexUnusable(Exception):
+    """set_ignored: there is no index, or it is broken or of a newer version. The next
+    run writes a new one."""
+
+
+class Newer(Exception):
+    """The books were written by a later version, in a way this one would get wrong:
+    such a version sets settings["needs"] to the SCHEMA a reader must know."""
+
+
 class Stale(Exception):
     """codec.write: a book the index vouched for is not what it says (bad sectors
     change neither size nor time). The next attempt reads every book instead of
@@ -261,6 +271,7 @@ class Store:
                  ledger: Callable[[State], None] = lambda s: None, hid: Optional[str] = None) -> None:
         self.folder, self.codec, self.disk, self.ledger, self.hid = folder, codec, disk or Disk(), ledger, hid
         self._trust_index = True
+        self._by_size = False
 
     def _p(self, *parts: str) -> str:
         return os.path.join(self.folder, *parts)
@@ -284,7 +295,9 @@ class Store:
     def _cached(self, path: str, stamp: Any, idx: dict) -> Optional[Book]:
         """The book as the index remembers it, when neither has changed since."""
         e = (idx.get("files") or {}).get(self._rel(path))
-        if not self._trust_index or not e or e["stamp"] != list(stamp) or "extra" not in e:
+        if not self._trust_index or not e or "extra" not in e:
+            return None
+        if e["stamp"] != list(stamp) and not (self._by_size and e["stamp"][0] == stamp[0]):
             return None
         units = {}
         for uid, rev in e["units"].items():
@@ -329,7 +342,17 @@ class Store:
         us = whose(mine) if mine.get("hid") else max(votes, key=lambda k: (votes[k], str(k))) if votes else (self.hid, None)
         return [p for p, b in files.items() if b.settings.get("hid") and us[0] and whose(b.settings) != us]
 
-    def load(self) -> State:
+    def load(self, by_size: bool = False) -> State:
+        """`by_size`: a book of the recorded size counts as unchanged although its time
+        differs. For update checks, which must not read 3,000 books because the library
+        was copied; a run reads them, since an edit can keep the size."""
+        self._by_size = by_size
+        try:
+            return self._load()
+        finally:
+            self._by_size = False
+
+    def _load(self) -> State:
         idx = self._load_index()
         listed = idx.get("files") or {}
         files: Dict[str, Book] = {}
@@ -376,6 +399,8 @@ class Store:
         books = [*files.values(), *(b for s in stages.values() for b in s.values())]
         settings = max([idx.get("settings") or DEFAULT_SETTINGS, *(b.settings for b in books)],
                        key=lambda s: s["rev"])
+        if settings.get("needs", 0) > SCHEMA:
+            raise Newer()
         # Such a copy stays the user's after a regrouping, when it is the only file of
         # the old layout: the index lists every old file of ours that is still to go.
         holders: Dict[str, int] = {}
@@ -535,7 +560,7 @@ class Store:
                 if new.get("trans") == "own":
                     mark(uid, placed=True)
             elif have.hash == p["hash"]:
-                if have.rec.get("trans") != "own":
+                if have.rec.get("trans") != "own" or not have.rec.get("placed"):
                     mark(uid, trans=new.get("trans"), fill=new.get("fill"),
                          placed=bool(new.get("placed") or have.rec.get("placed")))
             elif p.get("correction") or (new.get("trans") == "own" and have.rec.get("trans") != "own"):
@@ -883,6 +908,40 @@ class Store:
         self.disk.rmdir(d)
         self.disk.rmdir(self._p(STAGE))
 
+    def set_ignored(self, uids: Iterable[str], on: bool) -> None:
+        """Crosses chapters out, or takes that back. Only the index changes and no book
+        is opened, so the app can do it between two downloads; a run that is fetching
+        sees it when it writes. Raises IndexUnusable rather than start a new index:
+        that one would hide what the books have."""
+        raw = self.disk.read(self._p(INDEX))
+        idx = self._load_index()
+        if not raw or not idx:
+            raise IndexUnusable("missing" if raw is None else "unreadable")
+        notes = idx.setdefault("notes", {})
+        for uid in uids:
+            note = {k: v for k, v in (notes.get(uid) or {}).items() if k != "ignored"}
+            if on:
+                note["ignored"] = True
+            if note:
+                notes[uid] = note
+            else:
+                notes.pop(uid, None)
+        self._save_index(idx)
+
+    def ignored(self) -> Optional[set]:
+        """What is crossed out right now; None without a readable index."""
+        idx = self._load_index()
+        return {u for u, n in (idx.get("notes") or {}).items() if n.get("ignored")} if idx else None
+
+    def _save_index(self, idx: dict) -> None:
+        tmp = self._p(".tmp_" + INDEX)
+        self.disk.write(tmp, json.dumps(idx, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "surrogatepass"))
+        try:
+            self.disk.move(tmp, self._p(INDEX))
+        except PermissionError:
+            self.disk.remove(tmp)
+            raise
+
     def _write_index(self, s: State) -> None:
         files = {}
         for p, b in s.files.items():
@@ -892,11 +951,8 @@ class Store:
                 "stamp": list(s.stamps[p]), "slot": b.slot, "layout": b.layout, "gen": b.gen, "settings": b.settings,
                 "units": {u: c.rec["rev"] for u, c in b.units.items()}, "dead": b.dead, "gaps": b.gaps,
                 "meta": b.meta, "written": b.written, "extra": b.extra}
-        data = {"schema": SCHEMA, "gen": s.gen, "settings": s.settings, "units": s.recs, "dead": s.dead,
-                "notes": s.notes, "files": files}
-        tmp = self._p(".tmp_" + INDEX)
-        self.disk.write(tmp, json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "surrogatepass"))
         try:
-            self.disk.move(tmp, self._p(INDEX))
+            self._save_index({"schema": SCHEMA, "gen": s.gen, "settings": s.settings, "units": s.recs, "dead": s.dead,
+                              "notes": s.notes, "files": files})
         except PermissionError:
-            self.disk.remove(tmp)  # it is a cache: the next run rebuilds it from the books
+            pass  # it is a cache: the next run rebuilds it from the books

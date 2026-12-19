@@ -145,6 +145,7 @@ RENDERER_METHODS: tuple[RendererMethod, ...] = (
         "Resume a tmp folder: {status: started|queued|duplicate|noop}.")),
     _c("removeQueued", "core.queue.remove", ["id"]),
     _c("startQueuedNow", "core.queue.startNow", ["id"], doc="Run a queued item alongside the current one."),
+    _c("retryDownload", "core.queue.retry", ["id"], doc="Queue a run again that could not start (its result says canRetry)."),
     _c("setQueuePaused", "core.queue.setPaused", ["paused", "reason"], doc=(
         "Pause: stop every live run (each goes back to the head of the queue as a resume job) "
         "and start nothing from the queue until resumed; new downloads queue. reason: omit (user); "
@@ -305,8 +306,17 @@ RENDERER_METHODS: tuple[RendererMethod, ...] = (
     _c("setChaptersIgnored", "core.library.setIgnored", ["folderPath", "chapters", "ignored", "kind"],
        or_defaults={"kind": "chapter"}, doc=(
         "Cross out (ignored:true) or restore chapter labels in .aio_series.json "
-        "chapters_ignored (kind \"volume\" writes volumes.ignored), as a delta on the ledger as "
+        "chapters_ignored (kind \"volume\" writes volumes.ignored; kind \"novel\" takes the "
+        "engine's chapter ids and writes the novel's own index), as a delta on the ledger as "
         "it is on disk. Returns {ok, kind, ignoredItems, chaptersIgnored?} or {ok:false, error}.")),
+    _c("previewNovel", "core.novel.preview", ["url", "folderPath", "edition", "acceptShorter"], long=True, doc=(
+        "The chapter list of a novel's link, with what is here already: {ok:true, novel:true, "
+        "listing} (novels/run.py list_json), {ok:true, novel:false} when the link is a comic, "
+        "{ok:false, error, message}. folderPath: the series' folder, when it has one. edition: a "
+        "translation's id, else the stored or best one. acceptShorter: read on although the site "
+        "lists less than half of before (error \"novel_list_shrank\"); the user confirmed it. A newer "
+        "call ends the older.")),
+    _c("cancelNovelPreview", "core.novel.cancelPreview", doc="The dialog closed: {ok:true}."),
     _c("siteCapabilities", "core.sites.capabilities", long=True, doc=(
         "{ok, sites:[{name, domains, volumes, …}]} or {ok:false, error}; one engine run per "
         "core session, a failure is not cached (src/lib/siteCapabilities.js).")),
@@ -388,6 +398,7 @@ CORE_METHODS: tuple[CoreMethod, ...] = (
     CoreMethod("core.queue.resume", ("item",), "Start or queue a resume job."),
     CoreMethod("core.queue.remove", ("id",), "Drop a queued item."),
     CoreMethod("core.queue.startNow", ("id",), "Start a queued item alongside the anchor."),
+    CoreMethod("core.queue.retry", ("id",), "Queue a refused run's item again."),
     CoreMethod("core.queue.setPaused", ("paused", "reason"),
                "Pause/resume the queue; reason (default user) words the renderer's banner."),
     CoreMethod("core.runs.clearFinished", (), "Drop finished cards from the view."),
@@ -435,6 +446,8 @@ CORE_METHODS: tuple[CoreMethod, ...] = (
     CoreMethod("core.engine.lines", ("opId", "lines"),
                "Notification from the host: filtered stderr lines [{line, level}] of a streaming op."),
     CoreMethod("core.sites.capabilities", ("opId",), "Long: site handler capabilities."),
+    CoreMethod("core.novel.preview", ("url", "folderPath", "edition", "acceptShorter", "opId"), "Long: a novel's chapter list (ops.py)."),
+    CoreMethod("core.novel.cancelPreview", (), "End the running preview."),
     CoreMethod("core.comix.login", ("opId",), "Long: interactive comix.to sign-in."),
     CoreMethod("core.metadata.read", ("filePath", "opId"), "Long: read one file's metadata."),
     CoreMethod("core.metadata.update", ("filePath", "data", "coverPath", "opId"), "Long: write one file's metadata."),
@@ -547,13 +560,17 @@ ANDROID_LOCALFILE_PATH = "/localfile/"
 # The WebMessageListener's JS object name (addWebMessageListener).
 ANDROID_BRIDGE_OBJECT = "aioBridge"
 
-# Remote cover hosts that refuse an image without their site's Referer (hotlink
-# protection): host suffix (subdomains only, as Electron's `*://*.<suffix>/*`
-# filter matches) → the Referer to send. Desktop: main.js onBeforeSendHeaders;
-# Android: UiPage's shouldInterceptRequest fetches those covers itself.
+# Remote cover hosts whose images only their own site's pages can show: host suffix
+# (subdomains only, as Electron's `*://*.<suffix>/*` filter matches) → the Referer to
+# send. All refuse the request without it (hotlink protection); atsu.moe also answers
+# with `Cross-Origin-Resource-Policy: same-site`, which makes the BROWSER drop the
+# image, so it needs both halves (either alone stays blank, measured in Electron).
+# Desktop: main.js onBeforeSendHeaders + onHeadersReceived; Android: UiPage's
+# shouldInterceptRequest fetches those covers itself (CoverFetch.kt), without that header.
 COVER_REFERERS: tuple[tuple[str, str], ...] = (
     ("pstatic.net", "https://www.webtoons.com/"),
     ("webtoons.com", "https://www.webtoons.com/"),
+    ("atsu.moe", "https://atsu.moe/"),
 )
 
 # Channels the generated preload allows beyond the renderer members above.

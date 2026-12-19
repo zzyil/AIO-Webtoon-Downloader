@@ -56,9 +56,10 @@ class Pending:
         d = self._load(path)
         return Body(d["blocks"], {k: base64.b64decode(v) for k, v in d["assets"].items()}, d["removed"])
 
-    def items(self) -> Iterator[Tuple[dict, str]]:
-        """(record, hash) of every usable chapter. A broken file is removed; one of
-        another series or of a newer version is left where it is."""
+    def items(self, tidy: bool = True) -> Iterator[Tuple[dict, str]]:
+        """(record, hash) of every usable chapter. A broken file is removed (not by an
+        update check, `tidy` False: a run may be writing it); one of another series
+        or of a newer version is left where it is."""
         try:
             names = sorted(os.listdir(self.dir))
         except OSError:
@@ -72,7 +73,12 @@ class Pending:
             except Foreign:
                 continue
             except (ValueError, KeyError, TypeError):
-                self._discard(path)
+                if tidy:
+                    self._discard(path)
+                continue
+            except OSError:  # gone, or held for a moment
+                if tidy:
+                    raise
                 continue
             yield d["rec"], d["hash"]
 
@@ -107,5 +113,5 @@ class Pending:
         except OSError:
             return 0
 
-    def left(self) -> Dict[str, dict]:
-        return {rec["uid"]: rec for rec, _h in self.items()}
+    def left(self, tidy: bool = True) -> Dict[str, dict]:
+        return {rec["uid"]: rec for rec, _h in self.items(tidy)}

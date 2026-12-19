@@ -23,6 +23,7 @@ import time
 from typing import Any, Callable, Iterable, Optional
 
 from item_kinds import NOVEL, parse_tmp_dir_name
+from novels.sources import is_novel_host
 
 QUEUE_PERSIST_LIMIT = 200  # was useDownloader.js QUEUE_PERSIST_LIMIT before P2
 
@@ -95,6 +96,23 @@ def scan(working_dir: str) -> list[dict]:
     return results
 
 
+def is_novel_item(item: Any) -> bool:
+    recipe = item.get("recipe") if isinstance(item, dict) else None
+    return isinstance(recipe, dict) and recipe.get("kind") == "novel"
+
+
+def is_local_novel(item: Any) -> bool:
+    """Finish or regroup: it works on the books and fetches nothing (novels/job.py local)."""
+    inp = item["recipe"].get("input") if is_novel_item(item) else None
+    job = inp.get("job") if isinstance(inp, dict) else None
+    return isinstance(job, dict) and job.get("local") is True
+
+
+def _maybe_novel(item: dict) -> bool:
+    """A novel's order, or a link pasted in the New tab that may lead to one."""
+    return is_novel_item(item) or (item.get("type") != "resume" and is_novel_host(item.get("url")))
+
+
 def backfill(items: list[dict], history: list[dict]) -> list[dict]:
     """Fill a folder's missing url/title from the newest history entry with the
     same hid (a run that died before ui_meta.json was written)."""
@@ -125,9 +143,19 @@ def restore_items(snap: Any, live: list[dict], mint: Callable[[], str],
             # titles it had not reached yet have no folder to find them by.
             revived.append({**item, "id": mint(), "queuedAt": now_ms(), "restored": True})
             continue
+        if is_novel_item(item) and (not r.get("hid") or is_local_novel(item)):
+            # The folder its link leads to holds an older run's selection, or a download
+            # that this finish or regroup is not.
+            revived.append({**item, "id": mint(), "queuedAt": now_ms(), "restored": True})
+            continue
         kind = r.get("kind") or "chapter"
         match = next((x for x in live if (x.get("kind") or "chapter") in (kind, NOVEL) and (
             (r.get("hid") and x.get("hid") == r.get("hid")) or (r.get("url") and x.get("url") == r.get("url")))), None)
+        if item.get("url") and _maybe_novel(item) and str(r.get("hid") or "novel~").startswith("novel~") and (
+                not match or (match.get("kind") == NOVEL and match.get("hid") != r.get("hid"))):
+            # Stopped before it had a folder; one that only the link leads to is an older run's.
+            revived.append({**item, "id": mint(), "queuedAt": now_ms(), "restored": True})
+            continue
         if not match or any(v.get("tmpDir") == match["tmpDir"] for v in revived):
             continue
         args = r.get("args") if isinstance(r.get("args"), dict) else {}
@@ -212,6 +240,29 @@ def write_ui_meta(tmp_dir: str, url: Any, title: str, fmt: str, started_at: int)
 def cache_dir() -> str:
     """~/.aio-dl/cache: the engine's own cache root (img_quality.json etc.)."""
     return os.path.join(os.path.expanduser("~"), ".aio-dl", "cache")
+
+
+def write_novel_job(download_id: str, text: str) -> str:
+    """A novel's order too long for a command line (novels/job.py): the @file's path."""
+    d = cache_dir()
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, f"novel_job_{download_id}.json")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    return path
+
+
+def drop_old_run_files(now: Optional[float] = None) -> None:
+    """Order and prefetch files whose run ended without the core (it crashed, the PC was
+    switched off). By age, not by name: a run reads its file when it starts, and another
+    copy of the app may use the same folder."""
+    try:
+        for e in os.scandir(cache_dir()):
+            if e.name.startswith(("ms_prefetched_", "novel_job_")) \
+                    and (now or time.time()) - e.stat().st_mtime > 7 * 86400:
+                remove_quietly(e.path)
+    except OSError:
+        pass
 
 
 def write_prefetched(download_id: str, payload: Any) -> str:

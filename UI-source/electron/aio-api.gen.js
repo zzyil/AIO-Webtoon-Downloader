@@ -135,6 +135,8 @@
     removeQueued: (id) => core("core.queue.remove", { id: id }),
     // Run a queued item alongside the current one.
     startQueuedNow: (id) => core("core.queue.startNow", { id: id }),
+    // Queue a run again that could not start (its result says canRetry).
+    retryDownload: (id) => core("core.queue.retry", { id: id }),
     // Pause: stop every live run (each goes back to the head of the queue as a resume job) and
     // start nothing from the queue until resumed; new downloads queue. reason: omit (user); the
     // Android host pauses with its own. {ok, paused}. The view carries `paused` /
@@ -354,9 +356,19 @@
     // unreadable_source (aio_core/library/merge.py).
     mergeSeriesFolders: (opts) => core("core.library.merge", { opts: opts }),
     // Cross out (ignored:true) or restore chapter labels in .aio_series.json chapters_ignored
-    // (kind "volume" writes volumes.ignored), as a delta on the ledger as it is on disk.
-    // Returns {ok, kind, ignoredItems, chaptersIgnored?} or {ok:false, error}.
+    // (kind "volume" writes volumes.ignored; kind "novel" takes the engine's chapter ids and
+    // writes the novel's own index), as a delta on the ledger as it is on disk. Returns {ok,
+    // kind, ignoredItems, chaptersIgnored?} or {ok:false, error}.
     setChaptersIgnored: (folderPath, chapters, ignored, kind) => core("core.library.setIgnored", { folderPath: folderPath, chapters: chapters, ignored: ignored, kind: (kind || "chapter") }),
+    // The chapter list of a novel's link, with what is here already: {ok:true, novel:true,
+    // listing} (novels/run.py list_json), {ok:true, novel:false} when the link is a comic,
+    // {ok:false, error, message}. folderPath: the series' folder, when it has one. edition: a
+    // translation's id, else the stored or best one. acceptShorter: read on although the site
+    // lists less than half of before (error "novel_list_shrank"); the user confirmed it. A
+    // newer call ends the older.
+    previewNovel: (url, folderPath, edition, acceptShorter) => coreLong("core.novel.preview", { url: url, folderPath: folderPath, edition: edition, acceptShorter: acceptShorter }),
+    // The dialog closed: {ok:true}.
+    cancelNovelPreview: () => core("core.novel.cancelPreview", {}),
     // {ok, sites:[{name, domains, volumes, …}]} or {ok:false, error}; one engine run per core
     // session, a failure is not cached (src/lib/siteCapabilities.js).
     siteCapabilities: () => coreLong("core.sites.capabilities", {}),

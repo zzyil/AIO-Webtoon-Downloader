@@ -8,6 +8,9 @@
 //   - live stderr feed during search
 //   - results: candidate list, each with source cards
 //   - chapter coverage map (multi-source only)
+//   - novels: their own list above the comics (payload `novels`), each opening
+//     novels/NovelDialog.jsx. What is searched is the Comics | Novels | Both
+//     switch (searchOpts.searchKind; aio_core/search.py --search-kind)
 //
 // Result cards push downloads into the existing queue via the
 // onStartDownload callback as a "search" queue recipe
@@ -18,7 +21,7 @@
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import {
   Button, Input, Label, Switch, Slider, Select, SectionHeader, Collapsible, Badge,
-  Checkbox,
+  Checkbox, SegmentedControl,
 } from "@/components/ui/primitives";
 import {
   Search,
@@ -41,6 +44,8 @@ import { searchDialogInitial } from "@/lib/downloadArgs";
 import { applyEdits } from "@/lib/downloadForm";
 import { useSiteCapabilities, volumesSupportedForUrl } from "@/lib/siteCapabilities";
 import ItemKindSwitch from "./ItemKindSwitch";
+import NovelCard from "./novels/NovelCard";
+import NovelDialog from "./novels/NovelDialog";
 import SearchSourceCard from "./SearchSourceCard";
 import { isLocalFileUrl } from "@/lib/fileUrl";
 import SearchChapterMap from "./SearchChapterMap";
@@ -78,6 +83,7 @@ function normalizeUrl(u) {
 // toggle below reads/writes settings.collapseSplits directly via
 // onSaveSettings, and the core merges it under the tab's opts (aio_core/search.py tab_options).
 const DEFAULT_OPTS = {
+  searchKind: "comics",     // "comics" | "novels" | "both"; remembered (user decision 2026-12-18)
   searchLanguage: "en",
   seededOnly: true,         // user-facing default ON: faster, cleaner results
   multiSource: false,       // user opts in for the chapter-fallback feature
@@ -86,6 +92,12 @@ const DEFAULT_OPTS = {
   searchMinMatch: 0.55,
   searchParallelism: 6,
 };
+
+const SEARCH_KINDS = [
+  { value: "comics", label: "Comics" },
+  { value: "novels", label: "Novels" },
+  { value: "both", label: "Both" },
+];
 
 const DOWNLOAD_FORMATS = [
   { value: "pdf", label: "PDF" },
@@ -181,6 +193,7 @@ export default function SearchTab({
     if (searchState?.query) setQuery((q) => q || searchState.query);
   }, [searchState?.query]);
   const [downloadDialog, setDownloadDialog] = useState(null);
+  const [novelHit, setNovelHit] = useState(null); // the novel result whose dialog is open
   // Session-only "don't recommend these again" set for the SlowSitesCallout.
   // Persists nothing — a chronically-bad site re-surfaces next session, which
   // is the intended nudge. Cleared implicitly on app restart (fresh state).
@@ -249,6 +262,8 @@ export default function SearchTab({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // A Device Sync find links a comic folder, so it never searches novels.
+  const kind = findFor ? "comics" : opts.searchKind;
   const isRunning = searchState?.status === "running";
   const hasResults = searchState?.status === "done" && searchState.results;
 
@@ -273,7 +288,7 @@ export default function SearchTab({
     }
     if (isRunning || ranFor.current === findToken) return;
     ranFor.current = findToken;
-    runSearch(findFor.query, opts);
+    runSearch(findFor.query, { ...opts, searchKind: "comics" });
     onFindSearched?.(findToken);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [findToken, isRunning]);
@@ -296,7 +311,7 @@ export default function SearchTab({
     e?.preventDefault();
     const q = query.trim();
     if (!q || isRunning) return;
-    runSearch(q, opts);
+    runSearch(q, { ...opts, searchKind: kind });
   };
 
   const handleClear = () => {
@@ -413,7 +428,7 @@ export default function SearchTab({
     const merged = Array.from(new Set([...cur, ...siteNames]));
     onSaveSettings?.({ disabledSites: merged });
     const q = (searchState?.query || query || "").trim();
-    if (q) runSearch(q, { ...opts, disabledSites: merged });
+    if (q) runSearch(q, { ...opts, searchKind: kind, disabledSites: merged });
   };
 
   // Dismiss = stop recommending the CURRENTLY-listed sites this session. A
@@ -433,15 +448,30 @@ export default function SearchTab({
         <FindBanner findFor={findFor} onDismiss={onDismissFind} />
         {/* ── Search bar ── */}
         <form onSubmit={handleSubmit}>
+          <div className="flex items-start justify-between gap-3">
           <Label htmlFor="search-query" className="text-sm font-semibold">
             {/* Hand-kept: the curated count = keys of sites/quality_seed.json that
                 are also registered handlers (a listed key with no handler isn't
                 searched, so it doesn't count). Update when that file changes. */}
-            Find a manga across {opts.seededOnly ? "29" : "280+"} sites
+            {kind === "novels"
+              ? "Find a light novel or web novel"
+              : `Find a ${kind === "both" ? "comic or novel" : "manga"} across ${opts.seededOnly ? "29" : "280+"} sites`}
           </Label>
+          {!findFor && (
+            <SegmentedControl
+              aria-label="What to search for"
+              options={SEARCH_KINDS}
+              value={kind}
+              onChange={(v) => set("searchKind", v)}
+              disabled={isRunning}
+              className="shrink-0"
+            />
+          )}
+          </div>
           <p className="text-xs text-muted-foreground mt-0.5 mb-2">
-            Cross-site search ranks results by title match, measured chapter
-            quality, and DMCA detection.
+            {kind === "novels"
+              ? "Searches the sites that have novels. AI translations come last."
+              : "Cross-site search ranks results by title match, measured chapter quality, and DMCA detection."}
           </p>
           <div className="relative flex gap-2">
             <div className="relative flex-1">
@@ -542,7 +572,8 @@ export default function SearchTab({
           </div>
         )}
 
-        {/* ── Inline filters ── */}
+        {/* ── Inline filters ── (about comic sites only, like the block below) */}
+        {kind !== "novels" && (
         <div className="grid grid-cols-2 gap-3 rounded-lg border bg-card/50 p-3">
           <div className="flex items-center justify-between gap-3">
             <Label htmlFor="opt-language" className="text-xs font-medium">
@@ -655,7 +686,10 @@ export default function SearchTab({
           )}
         </div>
 
+        )}
+
         {/* ── Advanced (collapsed) ── */}
+        {kind !== "novels" && (
         <Collapsible title="Advanced search options">
           <div className="space-y-3 pt-2">
             <div className="flex items-center justify-between gap-3">
@@ -723,6 +757,7 @@ export default function SearchTab({
             </div>
           </div>
         </Collapsible>
+        )}
 
         {/* ── Live progress feed during search ── */}
         {(isRunning || (searchLogs.length > 0 && !hasResults)) && (
@@ -820,9 +855,28 @@ export default function SearchTab({
             opts={searchState.opts}
             officialBySite={officialBySite}
             onQueue={openDownloadDialog}
+            onNovel={setNovelHit}
           />
         )}
       </div>
+      {novelHit && (
+        <NovelDialog
+          key={novelHit.url}
+          url={novelHit.url}
+          title={novelHit.title}
+          settings={settings}
+          onClose={() => setNovelHit(null)}
+          onQueue={(url, recipe) => {
+            onStartDownload?.(url, { recipe });
+            setNovelHit(null);
+          }}
+          onStartNow={() => {
+            // As the New tab would: it may be a comic after all (NovelDialog.jsx).
+            onStartDownload?.(novelHit.url, { recipe: { kind: "newTab", input: { formEdits: {}, urlCount: 1 } } });
+            setNovelHit(null);
+          }}
+        />
+      )}
       {downloadDialog && (
         <SearchDownloadOptionsDialog
           pending={downloadDialog}
@@ -1394,35 +1448,68 @@ function SearchDownloadOptionsDialog({ pending, settings, onClose, onConfirm }) 
 // Results renderer — the JSON payload from `aio-dl.py --search`.
 // Split out so SearchTab stays readable.
 // ────────────────────────────────────────────────────────────
-function SearchResults({ results, opts, officialBySite, onQueue }) {
+function SearchResults({ results, opts, officialBySite, onQueue, onNovel }) {
   const candidates = results?.candidates || [];
+  const novels = results?.novels || [];
+  const novelErrors = results?.novel_errors || [];
+  const comicsSearched = (opts?.searchKind || "comics") !== "novels";
+  // A site that did not answer is said, or "no novel" would read as a fact.
+  const silent = novelErrors.length > 0 && (
+    <SkippedLine title={novelErrors.map((e) => `${e.site}: ${e.message}`).join("\n")}>
+      No answer about novels from {shortList(novelErrors.map((e) => e.site))}. Search again to include{" "}
+      {novelErrors.length === 1 ? "it" : "them"}.
+    </SkippedLine>
+  );
 
-  if (candidates.length === 0) {
+  if (candidates.length === 0 && novels.length === 0) {
     return (
+      <div className="space-y-3">
+      {silent}
       <div className="flex flex-col items-center justify-center py-12 text-center animate-slide-up">
         <Sparkles className="w-12 h-12 text-muted-foreground/40 mb-3" />
         <p className="text-sm font-medium">No results for "{results.query}"</p>
         <p className="text-xs text-muted-foreground mt-1 max-w-md">
-          Try a shorter query, switch language, or turn off "Curated sites only"
-          to widen the search to the long-tail aggregators.
+          {comicsSearched
+            ? `Try a shorter query, switch language, or turn off "Curated sites only" to widen the search to the long-tail aggregators.`
+            : "Try a shorter query or another of the novel's titles."}
         </p>
+      </div>
       </div>
     );
   }
 
   return (
     <div className="space-y-5">
+      {silent}
+      {novels.length > 0 && (
+        <section className="space-y-2 animate-slide-up" aria-label="Novels">
+          <div>
+            <span className="text-sm font-semibold">
+              {novels.length} novel{novels.length !== 1 && "s"}
+            </span>
+            <span className="text-xs text-muted-foreground ml-2">for "{results.query}"</span>
+          </div>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-2.5">
+            {novels.map((hit) => (
+              <NovelCard key={`${hit.site} ${hit.url}`} hit={hit} onOpen={onNovel} />
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Header — count + chapter map (multi-source only) */}
+      {comicsSearched && (
       <div className="flex items-center justify-between">
         <div>
           <span className="text-sm font-semibold">
-            {candidates.length} result{candidates.length !== 1 && "s"}
+            {candidates.length} {novels.length > 0 ? "comic" : "result"}{candidates.length !== 1 && "s"}
           </span>
           <span className="text-xs text-muted-foreground ml-2">
             for "{results.query}"
           </span>
         </div>
       </div>
+      )}
 
       {results.winner_chapter_map && (
         <SearchChapterMap chapterMap={results.winner_chapter_map} />

@@ -70,8 +70,9 @@ def _run_line(run: dict) -> tuple[str, int, int]:
     done = int(p.get("processedChapters") or 0)
     phase = p.get("phase")
     if phase == "downloading" and total > 0:
-        noun = "Volume" if p.get("itemKind") == "volume" else "Chapter"
-        text = f"{noun} {min(done, total)}/{total}"
+        # A novel's parts are chapters on one site and volumes on another.
+        noun = {"volume": "Volume ", "novel": ""}.get(p.get("itemKind"), "Chapter ")
+        text = f"{noun}{min(done, total)}/{total}"
         eta = format_eta(p.get("etaMs")) if (p.get("etaSamples") or 0) >= 2 and (p.get("etaMs") or 0) > 0 else ""
         if eta:
             text += f" · ~{eta} left"

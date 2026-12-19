@@ -12,8 +12,22 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import urlsplit
 
 WEB, LIGHT, UNKNOWN = "web_novel", "light_novel", "unknown"
+
+# Host -> handler name of every site with a novel_source, for code that may not load the
+# handlers (aio_core/downloads.py). tests/test_novel_core.py holds it against them.
+HOSTS = {"atsu.moe": "atsumaru"}
+
+
+def is_novel_host(url: Any) -> bool:
+    """The link is on a site that has novels. It may still lead to a comic."""
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except (TypeError, ValueError, AttributeError):
+        return False
+    return host.removeprefix("www.") in HOSTS
 
 
 class SourceError(Exception):
@@ -35,6 +49,9 @@ class Edition:
     id: str
     name: str
     count: int
+    ai: bool = False        # machine translation: chosen only when there is nothing else
+    first: str = ""         # labels of its first and last chapter, for the user's choice
+    last: str = ""
 
 
 @dataclass
@@ -102,4 +119,9 @@ class Source:
 
     def text(self, series: Series, row: dict, net: Net) -> list:
         """The chapter as blocks (novels/text.py), picture addresses as src."""
+        raise NotImplementedError
+
+    def search(self, query: str, net: Net) -> list:
+        """novels/search.py Hits in the site's order, without entries that have nothing
+        to download."""
         raise NotImplementedError

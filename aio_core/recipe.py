@@ -13,6 +13,13 @@ builder the UI path used against the settings passed in.
   search        {searchArgs, dialogEdits, extraArgs}    Search tab dialog, App.startFoundDownload;
                                                         dialogEdits.downloadVolumes = volume run
   newTab        {formEdits, urlCount}                   New tab
+  novel         {job, site?, folderPath?, title?,       every novel download, finish and
+                 editionName?}                          regroup; job = novels/job.py's fields
+                                                        without v and default_layout
+
+A novel never reads settings.defaults' comic choices (format, Komikku mode, groups…):
+its files follow settings.novelFiles, and that only until the series has a layout of
+its own (novels/job.py default_layout).
 
 Ported from UI-source/src/lib/queueRecipe.js, downloadArgs.js and the args half
 of downloadForm.js (P2). The renderer still builds the recipe objects
@@ -33,7 +40,10 @@ Queue tab's badges, handed to queue.py as callbacks).
 
 from __future__ import annotations
 
+import json
 from typing import Any
+
+from novels import job as novel_job
 
 from . import jsval as js
 from .store.settings_schema import platform_default
@@ -390,6 +400,50 @@ def global_args(s: Any) -> dict:
     return out
 
 
+# ── Novels ──
+NOVEL_FILES = {"group": "book", "split": None, "keep": False}
+
+
+def novel_files(s: Any) -> dict:
+    """settings.novelFiles, checked: a broken saved value must not stop every download."""
+    saved = js.get(s, "novelFiles")
+    try:
+        return novel_job.layout({**NOVEL_FILES, **saved}) if isinstance(saved, dict) else dict(NOVEL_FILES)
+    except (ValueError, TypeError, KeyError):
+        return dict(NOVEL_FILES)
+
+
+def novel_args(inp: dict, s: Any) -> dict:
+    """The whole args of a novel run; global_args and the comic defaults stay out."""
+    d = _defaults(s)
+    job = {"v": novel_job.VERSION, **_obj(inp.get("job", U), "job"), "default_layout": novel_files(s)}
+    try:
+        novel_job.parse(json.dumps(job))
+    except ValueError as e:
+        raise RecipeError(f"queue recipe: {e}") from e
+    args: dict[str, Any] = {"format": "epub", "verbose": js.get(s, "verboseAlways") is not False,
+                            "site": js.or_(inp.get("site", U), U), "seriesDir": js.or_(inp.get("folderPath", U), U),
+                            "cookies": js.or_(d.get("cookies", U), U), "novelJob": job}
+    for key in ("httpTimeout", "httpMaxRetries", "httpBackoffBase", "httpBackoffCap", "netMinGap"):
+        if not js.nullish(d.get(key, U)):
+            args[key] = d[key]
+    return js.without_undefined(args)
+
+
+def novel_display_args(inp: dict, s: Any) -> dict:
+    """What cards and badges show. Not the job: its chapter list can be 3,000 long, and
+    this goes out with every change of the queue."""
+    job = novel_args(inp, s)["novelJob"]
+    units = job.get("units")
+    return js.without_undefined({"format": "epub", "seriesDir": js.or_(inp.get("folderPath", U), U), "novel": {
+        "local": bool(job.get("local")), "units": None if units is None else len(units),
+        "layout": job.get("layout"), "edition": inp.get("editionName") or None}})
+
+
+def is_novel(recipe: Any) -> bool:
+    return isinstance(recipe, dict) and recipe.get("kind") == "novel"
+
+
 def _obj(v: Any, what: str) -> dict:
     if js.nullish(v):
         return {}
@@ -446,4 +500,6 @@ def resolve(recipe: Any, s: Any) -> dict:
 
 def final_args(recipe: Any, s: Any) -> dict:
     """The args a recipe spawns with under settings `s` (JSON-clean)."""
+    if is_novel(recipe):
+        return novel_args(_obj(recipe.get("input", U), "input"), s)
     return js.without_undefined({**global_args(s), **resolve(recipe, s)})

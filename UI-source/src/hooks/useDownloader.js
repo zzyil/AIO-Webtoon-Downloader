@@ -353,6 +353,12 @@ export function useDownloader() {
     await window.electronAPI.startQueuedNow(id);
   }, []);
 
+  // A run that could not start (its result says canRetry): back into the queue.
+  const retryDownload = useCallback(async (id) => {
+    if (!hasAPI()) return;
+    await window.electronAPI.retryDownload(id);
+  }, []);
+
   // Pause queue (aio_core/queue.py set_paused): stops the running downloads,
   // which go back to the head of the queue, and starts nothing until resumed.
   const setQueuePaused = useCallback(async (paused) => {
@@ -426,6 +432,7 @@ export function useDownloader() {
     deleteTemp,
     removeFromQueue,
     startQueuedNow,
+    retryDownload,
     setQueuePaused,
     clearCompleted,
     clearLogs,

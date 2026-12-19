@@ -1,5 +1,5 @@
 """Library writes the renderer asks for (were main.js handlers until P3 S3):
-cross-outs (set-chapters-ignored), save-meta (save-series-meta), delete
+cross-outs (set-chapters-ignored; a novel's go to its own index), save-meta (save-series-meta), delete
 (delete-series) and merge (merge-series-folders → merge.py).
 
 Every write runs on the library service's ONE writer thread, in call order.
@@ -23,6 +23,7 @@ acquire_lease/release_lease (aio_core/downloads.py).
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import stat as _stat
@@ -31,7 +32,7 @@ from typing import Any, Callable, Optional
 import series_ledger
 
 from .. import jsval
-from .ledger_view import CHAPTER, VOLUME, apply_ignored
+from .ledger_view import CHAPTER, NOVEL, VOLUME, apply_ignored
 from .merge import merge_series_folders
 from .root import inside
 from .scan import _kind
@@ -102,6 +103,8 @@ class LibraryWrites:
         refused = self._in_library(folder)
         if refused:
             return {"ok": False, "error": refused}
+        if kind == NOVEL:
+            return self._set_ignored_novel(folder, p.get("chapters"), jsval.truthy(p.get("ignored")))
         if kind not in (CHAPTER, VOLUME):
             return {"ok": False, "error": "bad_kind"}
         out: dict = {}
@@ -120,6 +123,24 @@ class LibraryWrites:
         if kind == CHAPTER:
             res["chaptersIgnored"] = out["list"]
         return res
+
+    def _set_ignored_novel(self, folder: str, uids: Any, on: bool) -> dict:
+        """By the engine's chapter ids, in the novel's own index: its numbers repeat."""
+        from novels.locks import Locked, book_lock  # noqa: PLC0415 - only novels need the package
+        from novels.store import IndexUnusable, Store  # noqa: PLC0415
+        uids = [u for u in (uids if isinstance(uids, list) else [uids]) if isinstance(u, str) and u]
+        try:
+            with book_lock(folder, timeout=3.0):
+                Store(folder, None).set_ignored(uids, on)
+        except Locked:
+            return {"ok": False, "error": "This novel is being written right now. Try again in a moment."}
+        except IndexUnusable:
+            return {"ok": False, "error": "The chapter list of this folder is missing or cannot be read. "
+                                          "Download the novel once more; its books are kept."}
+        except OSError as e:
+            return {"ok": False, "error": f"The chapter list could not be saved: {e.strerror or e}"}
+        self._notify("library.changed", {"reason": "cross-out"})
+        return {"ok": True, "kind": NOVEL, "ignoredItems": uids}
 
     # ── save-meta (adopt a folder: manual URL) ──
     def save_meta(self, p: dict) -> dict:
@@ -207,13 +228,41 @@ class LibraryWrites:
         if not lease.get("ok"):
             return {"ok": False, "error": _busy_text(lease)}
         try:
-            errors = _rmtree(folder)
+            with _novel_lock(folder):
+                errors = _rmtree(folder)
+        except _NovelRunning:
+            return {"ok": False, "error": "this novel is being downloaded; stop it first"}
         finally:
             self._downloads.release_lease(lease["lease"])
         self._notify("library.changed", {"reason": "delete"})
         if errors:
             return {"ok": False, "error": f"{len(errors)} item(s) could not be deleted; first: {errors[0]}"}
         return {"ok": True}
+
+
+class _NovelRunning(Exception):
+    pass
+
+
+@contextlib.contextmanager
+def _novel_lock(folder: str) -> Any:
+    """Held while a novel's folder is deleted. The lease knows a download by its folder
+    or link, and a novel started from another link of the same series has neither yet."""
+    # The ledger comes with the first book; until then the folder has only its marker.
+    hid = jsval.string(series_ledger.load_series_meta(folder).get("hid") or read_hid_marker(folder) or "")
+    if not hid.startswith("novel~"):
+        yield
+        return
+    from novels.locks import Locked, run_lock  # noqa: PLC0415 - only novels need the package
+    lock = run_lock(hid.split("~")[1], hid)
+    try:
+        lock.__enter__()
+    except Locked as e:
+        raise _NovelRunning from e
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
 
 
 def _kind_of(path: str) -> str:

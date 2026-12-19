@@ -14,6 +14,9 @@ Owns:
   checkMode, status, title, updatedMeta} or {error, message?};
 - result_row() and the row patches: the Updates panel rows the sweep record
   (aio_core/updates.py) stores and the renderer shows verbatim;
+- diff_novel() and the `novel` block of a row: a novel's chapters have no numbers to
+  compare, so the engine itself says what each one is (novels/plan.py), and this only
+  counts. newChapters stays empty for a novel: everything that reads it takes numbers;
 - group_entries_by_series(): one sweep job per SERIES, not per folder.
 
 Exact on purpose (the S4 proof folds recorded listings through the old JS and
@@ -42,12 +45,15 @@ from item_kinds import is_below_first_chapter
 
 from .. import jsval
 from .chapters import get_chapters_on_device, get_image_chapters_on_device
-from .ledger_view import (item_label, kind_view, parse_raw_volume_dir, parse_volume_number_from_name,
+from .ledger_view import (item_label, kind_view, novel_block, parse_raw_volume_dir, parse_volume_number_from_name,
                           tracked_kinds, volume_file_base)
 from .scan import NATURAL, _readdir, series_identity_key
 
 LEDGER = ".aio_series.json"
 LIST_TIMEOUT_MS = 60_000  # main.js: "chapter listing should be fast"
+# A novel's check also reads the folder, and opens a book that another program changed.
+NOVEL_LIST_TIMEOUT_MS = 180_000
+NOVEL_ITEMS = 50  # chapters named in a row; the dialog that shows them all asks the site
 _OUTPUT_EXTS = frozenset({"pdf", "epub", "cbz"})
 
 
@@ -163,10 +169,14 @@ def prepare(folder_path: str, *, peer_folders: Any = None, include_volumes: bool
         on_disk = _volume_labels_on_disk(m["folderPath"], title)
         for k in tracked_kinds(m["meta"], volume_files_present=len(on_disk) > 0):
             kinds.setdefault(k, None)
-    if "novel" in kinds:
-        # A chapter run would answer with an empty list, which reads as "up to date".
-        return {"error": "novel_unsupported",
-                "message": "Novels can't be checked for new chapters yet. Download it again to get them."}
+    if novel_block(meta) is not None:
+        try:
+            args: Any = list_argv(meta, ["--series-dir", folder_path], None, False)
+        except TypeError as e:
+            args = e
+        return {"meta": meta, "members": members[:1], "kinds": ["novel"], "runs": [("novel", args)], "plan": "novel",
+                "wantChapters": False, "wantVolumes": False, "timeoutMs": NOVEL_LIST_TIMEOUT_MS}
+    kinds.pop("novel", None)
     if include_volumes:
         kinds.setdefault("volume", None)
     want_chapters = "chapter" in kinds
@@ -260,7 +270,8 @@ def needs_check(host: Any) -> dict:
 def listing_needs_check(reply: dict) -> Optional[dict]:
     """The check result when the run ended because the site could not be read: its
     last JSON line is {"error": "needs_check", "host"} or {"error": "unreadable",
-    "host", "reason"}, and it exits 1 (aio-dl.py _exit_if_check_pending)."""
+    "host", "reason"}, and it exits 1 (aio-dl.py _exit_if_check_pending). A novel's
+    list ends with {"error": "novel_…", "message"} (aio-dl.py _run_novel)."""
     if reply.get("cancelled"):
         return None
     parsed = parse_listing(reply.get("stdout") or "")
@@ -269,10 +280,12 @@ def listing_needs_check(reply: dict) -> Optional[dict]:
     if isinstance(parsed, dict) and parsed.get("error") == "unreadable":
         return {"error": "check_failed",
                 "message": f"{jsval.string(parsed.get('host'))} could not be read: {jsval.string(parsed.get('reason'))}"}
+    if isinstance(parsed, dict) and str(parsed.get("error") or "").startswith("novel_"):
+        return {"error": parsed["error"], "message": jsval.string(parsed.get("message"))}
     return None
 
 
-def run_error(reply: dict) -> Optional[str]:
+def run_error(reply: dict, timeout_ms: int = LIST_TIMEOUT_MS) -> Optional[str]:
     """The message main.js's runList rejected with, or None for a clean exit
     (the caller then parses stdout). "aborted" for a cancelled run."""
     if reply.get("cancelled"):
@@ -280,7 +293,7 @@ def run_error(reply: dict) -> Optional[str]:
     if reply.get("spawnError"):
         return reply["spawnError"]
     if reply.get("timedOut"):
-        return f"Timed out after {LIST_TIMEOUT_MS // 1000} seconds"
+        return f"Timed out after {timeout_ms // 1000} seconds"
     code = reply.get("exitCode")
     if code != 0:
         tail = jsval.trim(reply.get("stderrTail") or "")
@@ -397,6 +410,91 @@ def diff(prepared: dict, result: Any, volume_list: Optional[list], volumes_error
     return jsval.without_undefined(out)
 
 
+# ── novels ──
+
+def _offered(u: dict) -> bool:
+    """A download would fetch it (novels/plan.py todo)."""
+    return u.get("is") in ("new", "recheck") and not u.get("ignored")
+
+
+def _counted(u: dict) -> Optional[str]:
+    """The number of a row's novel block that this chapter is part of."""
+    if u.get("is") not in ("new", "recheck"):
+        return u.get("is") if u.get("is") in ("locked", "waiting") else None
+    return "ignored" if u.get("ignored") else u["is"]
+
+
+def _named(units: list) -> list:
+    """The chapters a row names: what would be fetched, then what is crossed out."""
+    offered = [u for u in units if _offered(u)][:NOVEL_ITEMS]
+    return offered + [u for u in units if _counted(u) == "ignored"][:NOVEL_ITEMS]
+
+
+def diff_novel(prepared: dict, listing: Any) -> tuple:
+    """(check result, the chapters that are in no book: for patch_novel_ignored).
+
+    An engine that did not take this folder for this novel's looked at nothing of
+    it, so "everything is new" would be false: an error."""
+    meta = prepared["meta"]
+    folder = prepared["members"][0]["folderPath"]
+    if _get(listing, "kind") != "novel" or not isinstance(_get(listing, "units"), list):
+        return {"error": "check_failed", "message": "The link of this novel does not lead to a novel any more."}, []
+    found = _get(listing, "folder")
+    if not isinstance(found, str) or os.path.normcase(os.path.realpath(found)) != os.path.normcase(os.path.realpath(folder)):
+        return {"error": "novel_other_folder",
+                "message": "This folder is not the one its downloads go to. Is there a second folder of this novel?"}, []
+    # Read again after the listing, as diff() does: a chapter crossed out meanwhile counts.
+    from novels.store import Store  # noqa: PLC0415 - only novels need the package
+    crossed = Store(folder, None).ignored()
+    units = [u if crossed is None else {**u, "ignored": u.get("uid") in crossed} for u in listing["units"]]
+    units = [u for u in units if _counted(u)]
+    counts = {k: sum(1 for u in units if _counted(u) == k) for k in ("new", "recheck", "locked", "waiting", "ignored")}
+    edition = next((e for e in listing.get("editions") or [] if e.get("id") == listing.get("edition")), {})
+    novel = {
+        **counts,
+        # Of `new`: chapters that were locked on the site at the last download.
+        "opened": sum(1 for u in units if _offered(u) and u.get("why") == "unlocked"),
+        "held": int(listing.get("held") or 0), "unproven": int(listing.get("unproven") or 0),
+        "unfinished": bool(listing.get("unfinished")), "busy": bool(listing.get("busy")),
+        "form": listing.get("form"), "edition": {k: edition.get(k) for k in ("id", "name", "ai")},
+        "items": _named(units),
+    }
+    updated = {k: _get(listing, k) for k in ("status", "authors", "cover", "genres")}
+    return jsval.without_undefined({
+        "ok": True, "trackedKinds": ["novel"], "newChapters": [], "ignoredChapters": [], "novel": novel,
+        "total": int(listing.get("units_total") or 0), "downloaded": novel["held"], "checkMode": "novel",
+        "status": jsval.or_(_get(listing, "status"), _get(meta, "status")),
+        "title": jsval.or_(_get(listing, "title"), _get(meta, "title")),
+        "updatedMeta": jsval.without_undefined(updated),
+    }), units
+
+
+def _novel_state(n: dict) -> str:
+    """Something to do here: fetch chapters, or put waiting ones into the book. Not
+    while a download of this novel runs, which is doing it."""
+    return "found" if not n["busy"] and (n["new"] or n["recheck"] or n["waiting"] or n["unfinished"]) else "uptodate"
+
+
+def patch_novel_ignored(row: dict, units: Optional[list], uids: Any, on: bool) -> Optional[dict]:
+    """patch_row_ignored for a novel. `units`: diff_novel's second value, changed here;
+    None after a restart of the core, and then only the chapters the row names move."""
+    novel = row.get("novel") if isinstance(row, dict) else None
+    if not isinstance(novel, dict) or row.get("state") not in ("found", "uptodate"):
+        return None
+    if units is None:
+        units = [dict(u) for u in novel["items"]]
+    novel, wanted = dict(novel), set(uids)
+    for u in units:
+        if u["uid"] in wanted and bool(u.get("ignored")) != on and u.get("is") in ("new", "recheck"):
+            novel[_counted(u)] -= 1
+            u["ignored"] = on
+            novel[_counted(u)] += 1
+            if u.get("why") == "unlocked":
+                novel["opened"] += -1 if on else 1
+    novel["items"] = _named(units)
+    return {**row, "novel": novel, "state": _novel_state(novel)}
+
+
 # ── panel rows (update-check-record.js resultRow) ──
 
 def result_row(base: dict, r: Any) -> dict:
@@ -426,6 +524,8 @@ def result_row(base: dict, r: Any) -> dict:
         if jsval.truthy(result.get("volumesError")):
             volumes["volumesError"] = result["volumesError"]
     total = {"total": result["total"]} if "total" in result else {}
+    if isinstance(result.get("novel"), dict):
+        return {**base, "state": _novel_state(result["novel"]), "trackedKinds": kinds, "novel": result["novel"], **total}
     if new_ch or has_new_volumes:
         return {**base, "state": "found", **({"newChapters": new_ch} if new_ch else {}),
                 **ignored, **volumes, **total}
@@ -467,6 +567,13 @@ def resolve_row(row: dict) -> Optional[dict]:
     Was useUpdateCheck.js resolveRows (renderer-only before S4)."""
     if not isinstance(row, dict) or row.get("state") != "found":
         return None
+    novel = row.get("novel")
+    if isinstance(novel, dict):
+        # What is doubtful, locked or crossed out stays true of it.
+        return {**row, "state": "uptodate", "novel": {
+            **novel, "new": 0, "opened": 0, "recheck": 0, "waiting": 0, "unfinished": False,
+            "partial": True,  # a chapter restored here later is not "everything new" (lib/novel.js rowPlan)
+            "items": [u for u in novel["items"] if not _offered(u)]}}
     return {**{k: v for k, v in row.items() if k not in ("newChapters", "newVolumes")}, "state": "uptodate"}
 
 

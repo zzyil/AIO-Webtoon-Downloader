@@ -49,6 +49,28 @@ def test_an_atsu_novel_link_is_refused_and_a_comic_is_not():
         "https://atsu.moe/manga/ZYOP", scraper("Comic"), None).title == "Shadow Slave"
 
 
+@pytest.mark.parametrize("pages,more,everywhere,novel", [
+    ([11, 5], False, None, False),
+    ([11, 5], True, [11, 5, 8], False),
+    ([11, 5], True, [11, 5, 0], True),   # the list on the page is only its newest part
+    ([11, 0], False, None, True),
+    ([0, 0], False, None, True),
+])
+def test_an_atsu_novel_of_scanned_pages_is_a_comic(pages, more, everywhere, novel):
+    def get(url, **_k):
+        if "allChapters" in url:
+            return _json({"chapters": [{"pageCount": n} for n in everywhere]})
+        return _json({"mangaPage": {"title": "A Tale", "medium": "Novel", "hasMoreChapters": more,
+                                    "chapters": [{"pageCount": n} for n in pages]}})
+    def read():
+        return AtsumaruSiteHandler().fetch_comic_context("https://atsu.moe/manga/-7i_", SimpleNamespace(get=get), None)
+    if novel:
+        with pytest.raises(NovelNotSupportedError):
+            read()
+    else:
+        assert read().title == "A Tale"
+
+
 @pytest.mark.parametrize("path", ["/novels/shadow-slave", "/novels/shadow-slave/chapter/1-abc"])
 def test_an_asura_novel_link_is_refused_without_a_request(path):
     with pytest.raises(NovelNotSupportedError, match="Shadow Slave is a novel"):

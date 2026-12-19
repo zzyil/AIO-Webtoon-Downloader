@@ -22,6 +22,7 @@ so inside the host's handshake) and a paused run's chapter count.
 
 from __future__ import annotations
 
+import json
 import os
 import queue as _q
 import sys
@@ -32,6 +33,8 @@ from concurrent.futures import Future
 from typing import Any, Callable, Optional
 
 from item_kinds import parse_tmp_dir_name, tmp_prefix
+from novels.job import VERSION as JOB_VERSION
+from novels.sources import is_novel_host
 
 from . import argv as A
 from . import recipe as R
@@ -40,13 +43,14 @@ from .queue import QueueModel, StartPlan
 from .run_log import RunLog
 from .store.settings_schema import platform_default
 
+JOB_INLINE = 4000  # a novel's order longer than this goes in a file (novels/job.py)
 PERSIST_DEBOUNCE_S = 0.3  # was useDownloader.js QUEUE_PERSIST_DEBOUNCE_MS before P2
 
 # Methods rpc.Peer runs on its reader thread (order-preserving); each only
 # posts a job and returns a Future.
 INLINE_METHODS = frozenset({
     "core.downloads.view", "core.queue.enqueue", "core.queue.resume", "core.queue.remove",
-    "core.queue.startNow", "core.runs.clearFinished", "core.runs.adopt", "core.runs.records",
+    "core.queue.startNow", "core.queue.retry", "core.runs.clearFinished", "core.runs.adopt", "core.runs.records",
     "core.runs.exited", "core.runs.cancelled", "core.runs.quitting", "core.queue.setPaused",
     # Not an actor job: added to the log at once, so a run's last lines are
     # kept before its exit (read next on the same thread) ends it with a divider.
@@ -133,6 +137,8 @@ class Downloads:
 
     # ── start building (called by the model inside actor jobs) ──
     def _display_args(self, item: dict) -> Any:
+        if R.is_novel(item["recipe"]):
+            return R.novel_display_args(item["recipe"].get("input") or {}, self._s())
         return self._supported(R.final_args(item["recipe"], self._s()))
 
     def _supported(self, args: dict) -> dict:
@@ -151,6 +157,8 @@ class Downloads:
             # ui_meta.json's format for a resume: the old downloader.js wrote its
             # fallback ("pdf") here, not the resumed format; kept, per platform.
             return StartPlan(argv, kind, args=None, fmt=platform_default(s, "format"))
+        if R.is_novel(item.get("recipe")):
+            return self._build_novel(item, run_id, s)
         args = R.final_args(item["recipe"], s) if item.get("recipe") is not None else dict(item.get("args") or {})
         args = self._supported(args)
         download_args = args
@@ -163,11 +171,31 @@ class Downloads:
                 download_args = {**rest, "multiSourcePrefetched": prefetched}
             except (OSError, TypeError, ValueError) as e:
                 self.model.effects.append(("log", run_id, f"[!] Failed to write prefetched alts: {e}; falling back to search", "warning"))
+        if (item.get("recipe") or {}).get("kind") == "newTab" and is_novel_host(item.get("url")):
+            # It may lead to a novel, which then is saved as novels are. A comic's run
+            # ignores it.
+            download_args = {**download_args, "novelJob": json.dumps({
+                "v": JOB_VERSION, "default_layout": R.novel_files(s),
+                **({"places": False} if (item["recipe"].get("input") or {}).get("fromBatch") else {})})}
         argv = A.build_engine_argv(download_args, item.get("url"), s)
         kind = "volume" if download_args.get("downloadVolumes") is True else "chapter"
         return StartPlan(argv, kind, args=args, series_dir=download_args.get("seriesDir") or None,
                          prefetched_path=prefetched,
                          fmt=download_args.get("format") or platform_default(s, "format"))
+
+    def _build_novel(self, item: dict, run_id: str, s: dict) -> StartPlan:
+        args = R.final_args(item["recipe"], s)
+        order, path, error = json.dumps(args["novelJob"], separators=(",", ":")), None, None
+        if len(order) > JOB_INLINE:
+            try:
+                path = resumable.write_novel_job(run_id, order)
+                order = "@" + path
+            except OSError as e:
+                # Never started without it: that would download chapters nobody chose.
+                error = f"The chosen chapters could not be written down for the download: {e}"
+        shown = self._display_args(item)
+        return StartPlan(A.build_engine_argv({**args, "novelJob": order}, item.get("url"), s), "novel", args=shown,
+                         series_dir=args.get("seriesDir"), prefetched_path=path, fmt="epub", error=error)
 
     # ── effects ──
     def _run_effects(self) -> None:
@@ -300,6 +328,7 @@ class Downloads:
             "core.queue.resume": lambda p: self.submit(lambda: m.resume(p.get("item") or {})),
             "core.queue.remove": lambda p: self.submit(lambda: m.remove(p.get("id")) or {"ok": True}),
             "core.queue.startNow": lambda p: self.submit(lambda: m.start_now(p.get("id")) or {"ok": True}),
+            "core.queue.retry": lambda p: self.submit(lambda: m.retry(p.get("id"))),
             "core.queue.setPaused": lambda p: self.submit(
                 lambda: m.set_paused(bool(p.get("paused")), str(p.get("reason") or "user"))),
             "core.runs.clearFinished": lambda p: self.submit(lambda: m.clear_finished() or {"ok": True}),
@@ -323,6 +352,12 @@ class Downloads:
         if isinstance(url, list) and len(url) > 1 and not self._batch_urls:
             return self._enqueue_each(url, p)
         recipe = p.get("recipe")
+        if isinstance(url, list) and len(url) > 1 and any(map(is_novel_host, url)):
+            # One batch process cannot hold a novel's order and its pause. What is
+            # left over stays one batch.
+            comics = [u for u in url if not is_novel_host(u)]
+            parts = ([comics if len(comics) > 1 else comics[0]] if comics else []) + [u for u in url if is_novel_host(u)]
+            return self._enqueue_parts(parts, p, len(url))
         if recipe is not None:
             return self.model.enqueue(url, recipe=recipe)
         frozen = {**R.global_args(self._s()), **(p.get("args") or {})}
@@ -336,17 +371,23 @@ class Downloads:
         drives --jobs, so it becomes 1). Answers the first item's result plus
         `count`. One actor job, so nothing starts between two of them except
         the first, which may start at once as a single URL would."""
+        return self._enqueue_parts(urls, p, len(urls))
+
+    def _enqueue_parts(self, parts: list, p: dict, count: int) -> dict:
+        """Each part (a URL or a list of them) as an item of its own."""
         recipe = p.get("recipe")
-        if isinstance(recipe, dict) and recipe.get("kind") == "newTab" and isinstance(recipe.get("input"), dict):
-            recipe = {**recipe, "input": {**recipe["input"], "urlCount": 1}}
         first = None
-        for one in urls:
-            sub = {**p, "url": one}
-            if recipe is not None:
-                sub["recipe"] = recipe
+        for part in parts:
+            sub = {**p, "url": part}
+            if isinstance(recipe, dict) and recipe.get("kind") == "newTab" and isinstance(recipe.get("input"), dict):
+                sub["recipe"] = {**recipe, "input": {
+                    **recipe["input"], "urlCount": len(part) if isinstance(part, list) else 1,
+                    # Chapters typed for a batch are numbers of comics; a novel takes
+                    # them as places in its list (_build, novels/job.py places).
+                    **({"fromBatch": True} if is_novel_host(part) else {})}}
             res = self._enqueue(sub)
             first = first or res
-        return {**first, "count": len(urls)}
+        return {**first, "count": count}
 
     def _adopt(self, p: dict) -> dict:
         paths = p.get("paths") or {}
@@ -358,6 +399,7 @@ class Downloads:
             live=p.get("live") or [], finished=p.get("finished") or [], snap=self._store.get(),
             scan=lambda: resumable.backfill(resumable.scan(self.working_dir()), self._history.list()),
             held=bool(p.get("held")))
+        resumable.drop_old_run_files()
         # Other session state keyed by the host session (aio_core/updates.py adopted);
         # each listener only posts to its own thread.
         for cb in self.on_adopt:

@@ -37,16 +37,18 @@ def _title(s: str) -> str:
     return re.sub(r"[\W_]+", " ", unicodedata.normalize("NFKC", s or "")).strip().casefold()
 
 
-def _between(a: str, b: str) -> str:
-    """A key after `a` and before `b` ("" = open end). Grows past WIDTH only when
-    the gap is used up."""
+def _between(a: str, b: str, many: int = 1) -> List[str]:
+    """`many` keys in order, after `a` and before `b` ("" = open end). Grows past
+    WIDTH only when the gap is used up. Spread evenly: each in the middle of what is
+    left would grow by a digit every three rows, and keys are part of file names."""
     if not b:
-        return f"{(int(a[:WIDTH]) // STEP + 1) * STEP:0{WIDTH}d}" if a else f"{STEP:0{WIDTH}d}"
+        first = int(a[:WIDTH]) // STEP + 1 if a else 1
+        return [f"{(first + i) * STEP:0{WIDTH}d}" for i in range(many)]
     n = max(len(a), len(b), WIDTH)
     lo, hi = int((a or "0").ljust(n, "0")), int(b.ljust(n, "0"))
-    while hi - lo < 2:
+    while hi - lo <= many:
         lo, hi, n = lo * 10, hi * 10, n + 1
-    return f"{(lo + hi) // 2:0{n}d}"
+    return [f"{lo + (hi - lo) * (i + 1) // (many + 1):0{n}d}" for i in range(many)]
 
 
 def _in_order(items: List[Tuple[str, object]]) -> list:
@@ -65,14 +67,15 @@ def _in_order(items: List[Tuple[str, object]]) -> list:
     return out[::-1]
 
 
-def sync(known: Dict[str, dict], listed: List[dict], site: str, last: int = 0) -> Synced:
+def sync(known: Dict[str, dict], listed: List[dict], site: str, last: int = 0, accept: bool = False) -> Synced:
     """`known`: the store's records. `listed`: in the site's order, each
     {"sid", "label", "state", ...}; all but the state becomes the unit's info.
-    `last`: how many rows the site listed at the last run (0: not known)."""
+    `last`: how many rows the site listed at the last run (0: not known). `accept`:
+    the user says that the list really did get that short."""
     have = {r["info"]["sid"]: u for u, r in known.items()
             if not r.get("retired") and (r.get("info") or {}).get("sid")}
     before = last or len(have)
-    if have and (not listed or (before >= 10 and len(listed) < before / 2)):
+    if have and (not listed or (before >= 10 and len(listed) < before / 2 and not accept)):
         raise ListingShrank(f"the site lists {len(listed)} chapters, before it were {before}")
     for row in listed:  # known only from the markers in a converted book
         uid = new_uid(site, row["sid"], ())
@@ -117,27 +120,32 @@ def sync(known: Dict[str, dict], listed: List[dict], site: str, last: int = 0) -
     records: Dict[str, dict] = {}
     order: List[str] = []
     still = {n for _k, n in fixed}
-    end = max(still, default=-1)
     prev, moved = "", 0
+    fresh: List[str] = []  # new ones in a row, since `prev`
+
+    def place_fresh() -> None:
+        i = bisect.bisect_right(keys, prev)
+        for uid, key in zip(fresh, _between(prev, keys[i] if i < len(keys) else "", len(fresh))):
+            records[uid]["key"] = key
+        fresh.clear()
     for n, row in enumerate(listed):
         uid = have.get(row["sid"])
         key = known[uid].get("key") if uid else None
-        if key and n not in still:
-            moved += 1  # it stays where it is, and is nobody's neighbour here
-        elif not key:
-            if not uid:
-                uid = new_uid(site, row["sid"], taken)
-                taken.add(uid)
-            # What follows the last known row goes to the very end, also past chapters
-            # that moved or that the site has dropped.
-            if n > end and keys:
-                prev = max(prev, keys[-1])
-            i = bisect.bisect_right(keys, prev)
-            key = _between(prev, keys[i] if i < len(keys) else "")
-            keys.insert(i, key)
-            prev = key
-        else:
-            prev = key
+        if not uid:
+            uid = new_uid(site, row["sid"], taken)
+            taken.add(uid)
         records[uid] = {"key": key, "info": {k: v for k, v in row.items() if k != "state"}}
         order.append(uid)
+        if not key:
+            fresh.append(uid)
+        elif n in still:
+            place_fresh()
+            prev = key
+        else:
+            moved += 1  # it stays where it is, and is nobody's neighbour here
+    # What follows the last known row goes to the very end, also past chapters that
+    # moved or that the site has dropped.
+    if keys:
+        prev = max(prev, keys[-1])
+    place_fresh()
     return Synced(records, order, sorted(lost), moved, {u for u, row in zip(order, listed) if row.get("state") == "locked"})

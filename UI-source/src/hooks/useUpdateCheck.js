@@ -48,6 +48,7 @@
 // ============================================================
 
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { novelNew } from "../lib/novel";
 
 const hasAPI = () => typeof window !== "undefined" && !!window.electronAPI;
 
@@ -59,9 +60,9 @@ const IDLE_STATS = Object.freeze({ completed: 0, total: 0, durationMs: 0, aborte
 // series that tracks volumes reports them as row.newVolumes; aio_core/library/
 // update_check.py result_row). One definition so the sweep, the snapshot and a
 // cross-out can't disagree.
-function rowNewCount(row) {
+export function rowNewCount(row) {
   return row && row.state === "found"
-    ? (row.newChapters?.length || 0) + (row.newVolumes?.length || 0)
+    ? (row.newChapters?.length || 0) + (row.newVolumes?.length || 0) + novelNew(row.novel)
     : 0;
 }
 
@@ -348,7 +349,8 @@ export function useUpdateCheck({ setLibraryEntries }) {
   //
   // `kind` "volume" crosses out VOLUMES: it writes volumes.ignored and the row's
   // newVolumes / ignoredVolumes move instead. The chapter lists are never
-  // touched by a volume call, and vice versa.
+  // touched by a volume call, and vice versa. `kind` "novel": the items are chapter
+  // uids, kept in the novel's own index; its library entry holds nothing to mirror.
   const setRowIgnored = useCallback(async (folderPath, chapters, ignored, kind = "chapter") => {
     if (!hasAPI() || !window.electronAPI.setChaptersIgnored) return { ok: false };
     const list = (Array.isArray(chapters) ? chapters : [chapters]).map(String);

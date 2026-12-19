@@ -165,6 +165,17 @@ def test_keys_stay_unique_and_in_order_however_lists_grow():
         assert keys == sorted(keys) and len(set(keys)) == len(keys) and s.moved == 0
 
 
+@pytest.mark.parametrize("gap", [(1485, None), (1, 1485)])
+def test_many_chapters_put_in_one_place_keep_short_keys(gap):
+    """Keys are part of file names, and Windows ends a path at 260 characters."""
+    first, last = gap
+    here = [first, *range(last, last + 5)] if last else [*range(first, first + 5)]
+    a = identity.sync({}, rows(*here), "x")
+    b = identity.sync(known(a), rows(*range(1, 1500)), "x")
+    keys = [b.records[u]["key"] for u in b.order]
+    assert keys == sorted(set(keys)) and b.moved == 0 and max(map(len, keys)) <= 11
+
+
 def test_a_second_interlude_is_not_the_lost_first_one():
     def named(*labels):
         return [{"sid": s, "label": t, "volume": "", "state": "open"} for s, t in labels]

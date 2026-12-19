@@ -34,6 +34,12 @@
 // .aio_series.json, so it rides back on the row itself as `ignoredChapters`;
 // this file only renders it and fires the write.
 //
+// NOVELS: a novel's row carries `novel` (aio_core/library/update_check.py diff_novel)
+// and no chapter lists. Its chapters are known by uid, so it expands into UnitPicker,
+// ticks are uids in the same `deselections` map, and what its button does is
+// lib/novel.js rowPlan. A row names at most 50 new chapters: with more, all or nothing
+// here, and the series page has the whole list.
+//
 // Cross-file:
 //   - aio_core/updates.py runs the sweep and emits the events;
 //     aio_core/library/writes.py set_ignored persists a cross-out
@@ -64,12 +70,17 @@ import { cn, chaptersToRangeString, getInitials, naturalCompare } from "@/lib/ut
 import ChapterChips, { ChapterChipsLegend, selectedChapters } from "./ChapterChips";
 import { KOMIKKU_VOLUMES_MESSAGE } from "@/lib/downloadArgs";
 import { useBackHandler } from "@/hooks/useBackHandler";
+import { rowNewCount } from "@/hooks/useUpdateCheck";
+import { novelFacts, offered, rowPlan } from "@/lib/novel";
+import UnitPicker from "./novels/UnitPicker";
 
 // Volume ticks share the panel's `deselections` Map under a second key per
 // series. NUL can't occur in a path, so it can't collide with a folderPath.
 function volumeKey(folderPath) {
   return `${folderPath}\u0000vol`;
 }
+
+const NONE = new Set();
 
 // ── Section state → presentational metadata ──
 // Single source for the per-section accent so the chip, the section header,
@@ -186,6 +197,7 @@ function SeriesRow({
   onSetIgnored,
   onSelectAll,
   busy,
+  crossError,
   // Volume half (series that track MangaFire volumes): its own deselections,
   // tick, cross-out (kind "volume") and select-all. `komikku` blocks queueing
   // volumes and says why (lib/downloadArgs.js KOMIKKU_VOLUMES_MESSAGE).
@@ -194,6 +206,7 @@ function SeriesRow({
   onSetVolumesIgnored,
   onSelectAllVolumes,
   komikku = false,
+  onDeselect, // (Set of uids): a novel's picker hands back the whole set
 }) {
   const isRunning = row.state === "running";
   const isQueued = row.state === "queued";
@@ -208,10 +221,13 @@ function SeriesRow({
   const ignoredVolumes = row.ignoredVolumes || [];
   // Volumes can't be queued under Komikku, so none count as selected then.
   const selectedVolumes = komikku ? [] : selectedChapters(newVolumes, volumeDeselected);
-  const selectedTotal = selected.length + selectedVolumes.length;
+  const novel = row.novel || null;
+  const plan = novel && rowPlan(novel, deselected);
+  const selectedTotal = selected.length + selectedVolumes.length + (plan ? plan.count : 0);
   const crossedOut = ignoredChapters.length + ignoredVolumes.length;
   const expandable =
-    (isFound || isUpToDate) && newChapters.length + newVolumes.length + crossedOut > 0;
+    (isFound || isUpToDate) &&
+    (newChapters.length + newVolumes.length + crossedOut > 0 || (novel?.items || []).length > 0);
   const isOpen = expandable && expanded;
 
   // "3 crossed out" tail, shared by the found and up-to-date sublines — it is
@@ -227,7 +243,17 @@ function SeriesRow({
 
   // Build the subline text — one of "site · 12 new (1-3, 5)" etc.
   let subline;
-  if (isFound) {
+  if (novel && (isFound || isUpToDate)) {
+    const facts = novel.busy ? ["downloading now"] : novelFacts(novel);
+    const text = facts.length ? facts.join(" · ") : row.total ? `${row.total} on site` : "up to date";
+    subline = (
+      <>
+        <span>{siteLabel(row.site)}</span>
+        <span className="text-zinc-600">·</span>
+        <span className={cn("truncate", isFound ? "text-orange-300/90" : "text-emerald-300/80")} title={text}>{text}</span>
+      </>
+    );
+  } else if (isFound) {
     const range = chaptersToRangeString(newChapters);
     subline = (
       <>
@@ -367,19 +393,21 @@ function SeriesRow({
             <span
               className={cn(
                 "text-[10px] font-bold font-mono px-1.5 py-0.5 rounded-sm border",
-                selectedTotal > 0
+                selectedTotal > 0 || plan?.finish
                   ? "bg-orange-500/15 text-orange-300 border-orange-500/30"
                   : "bg-zinc-700/30 text-zinc-500 border-zinc-600/40"
               )}
               title={
-                newVolumes.length > 0
+                novel
+                  ? novelFacts(novel).join(" · ")
+                  : newVolumes.length > 0
                   ? `${selected.length} of ${newChapters.length} chapters, ${selectedVolumes.length} of ${newVolumes.length} volumes selected`
                   : selected.length === newChapters.length
                   ? `${newChapters.length} new chapter${newChapters.length === 1 ? "" : "s"}`
                   : `${selected.length} of ${newChapters.length} selected`
               }
             >
-              +{selectedTotal}
+              {plan?.finish ? "finish" : `+${selectedTotal}`}
             </span>
           )}
           {isRunning && (
@@ -403,11 +431,15 @@ function SeriesRow({
               variant="ghost"
               size="sm"
               onClick={() => onQueue(row)}
-              disabled={selectedTotal === 0}
+              disabled={selectedTotal === 0 && !plan?.finish}
               className="h-7 w-7 p-0 hover:bg-orange-500/15 hover:text-orange-300 disabled:opacity-40"
               title={
-                selectedTotal === 0
+                plan?.finish
+                  ? "Put the downloaded chapters into the book"
+                  : selectedTotal === 0
                   ? "Nothing selected to queue"
+                  : novel
+                  ? `Queue ${selectedTotal}`
                   : [
                       selected.length > 0 && `${selected.length} chapter${selected.length === 1 ? "" : "s"}`,
                       selectedVolumes.length > 0 && `${selectedVolumes.length} volume${selectedVolumes.length === 1 ? "" : "s"}`,
@@ -434,8 +466,29 @@ function SeriesRow({
         </div>
       </div>
 
+      {isOpen && crossError && <p className="relative px-4 pb-2 pl-[58px] text-[11px] text-red-400">{crossError}</p>}
+      {isOpen && novel && (
+        <div className="relative px-4 pb-3 pl-[58px] space-y-2">
+          {!plan.named && (
+            <p className="text-[10px] text-zinc-400 leading-snug">
+              Too many new chapters to choose from here: these are the first {novel.items.filter(offered).length}, and the button
+              takes all of them. Open the series in the Library to pick.
+            </p>
+          )}
+          {/* With only some of them named, a tick could not say what it leaves out. */}
+          <UnitPicker
+            units={novel.items}
+            off={plan.named ? deselected || NONE : NONE}
+            onOff={plan.named ? onDeselect : undefined}
+            onCross={(uids, on) => onSetIgnored(uids, on, "novel")}
+            busy={busy}
+            height={180}
+          />
+        </div>
+      )}
+
       {/* ── Expanded per-chapter controls ── */}
-      {isOpen && (
+      {isOpen && !novel && (
         <div className="relative px-4 pb-3 pl-[58px] space-y-2">
           {/* Wording lives in ChapterChipsLegend so this and the detail view
               explain the same two buttons the same way. It drops the tick line
@@ -591,11 +644,13 @@ function Section({
               onToggleExpand={() => chapterCtl?.toggleExpand(row.folderPath)}
               deselected={chapterCtl?.deselectedFor(row.folderPath)}
               onToggleChapter={(ch) => chapterCtl?.toggleChapter(row.folderPath, ch)}
-              onSetIgnored={(chs, ignored) =>
-                chapterCtl?.setIgnored(row.folderPath, chs, ignored)
+              onSetIgnored={(chs, ignored, kind) =>
+                chapterCtl?.setIgnored(row.folderPath, chs, ignored, kind)
               }
+              onDeselect={(set) => chapterCtl?.deselect(row.folderPath, set)}
               onSelectAll={(on) => chapterCtl?.selectAll(row, on)}
               busy={chapterCtl?.isBusy(row.folderPath)}
+              crossError={chapterCtl?.crossError(row.folderPath)}
               volumeDeselected={chapterCtl?.deselectedFor(volumeKey(row.folderPath))}
               onToggleVolume={(v) => chapterCtl?.toggleChapter(volumeKey(row.folderPath), v)}
               onSetVolumesIgnored={(vs, ignored) =>
@@ -665,6 +720,8 @@ export default function UpdatesCenter({
   onSetChaptersIgnored,
   // True iff there are checkable series (parent computes from libraryEntries)
   hasCheckableSeries,
+  unproven = [], // [{folderPath, title, count}], from the library, not from the rows
+  onOpenSeries,
   // settings.defaults.komikku: volumes are shown but can't be queued.
   komikku = false,
 }) {
@@ -700,6 +757,7 @@ export default function UpdatesCenter({
   // ticked by default without needing to re-seed anything.
   const [deselections, setDeselections] = useState(() => new Map());
   const [busyRows, setBusyRows] = useState(() => new Set());
+  const [crossErrors, setCrossErrors] = useState(() => new Map()); // folderPath -> why the last cross-out was not saved
 
   const toggleExpand = useCallback((folderPath) => {
     setExpandedRows((prev) => {
@@ -718,6 +776,15 @@ export default function UpdatesCenter({
       else set.add(chapter);
       if (set.size === 0) next.delete(folderPath);
       else next.set(folderPath, set);
+      return next;
+    });
+  }, []);
+
+  const deselect = useCallback((folderPath, set) => {
+    setDeselections((prev) => {
+      const next = new Map(prev);
+      if (set.size) next.set(folderPath, set);
+      else next.delete(folderPath);
       return next;
     });
   }, []);
@@ -753,7 +820,16 @@ export default function UpdatesCenter({
       if (!onSetChaptersIgnored) return;
       setBusyRows((prev) => new Set(prev).add(folderPath));
       try {
-        await onSetChaptersIgnored(folderPath, chapters, ignored, kind);
+        const r = await onSetChaptersIgnored(folderPath, chapters, ignored, kind);
+        const error = r?.ok ? null : r?.error || "The change could not be saved.";
+        setCrossErrors((prev) => {
+          if ((prev.get(folderPath) ?? null) === error) return prev;
+          const next = new Map(prev);
+          if (error) next.set(folderPath, error);
+          else next.delete(folderPath);
+          return next;
+        });
+        if (error) return; // the ticks stay as they were
       } finally {
         setBusyRows((prev) => {
           const next = new Set(prev);
@@ -787,12 +863,14 @@ export default function UpdatesCenter({
       toggleExpand,
       deselectedFor: (folderPath) => deselections.get(folderPath),
       toggleChapter,
+      deselect,
       selectAll,
       selectAllVolumes,
       setIgnored,
       isBusy: (folderPath) => busyRows.has(folderPath),
+      crossError: (folderPath) => crossErrors.get(folderPath),
     }),
-    [expandedRows, deselections, busyRows, toggleExpand, toggleChapter, selectAll, selectAllVolumes, setIgnored]
+    [expandedRows, deselections, busyRows, crossErrors, toggleExpand, toggleChapter, deselect, selectAll, selectAllVolumes, setIgnored]
   );
 
   // The row's ticked volumes ([] under Komikku: they can't be queued then).
@@ -807,6 +885,11 @@ export default function UpdatesCenter({
   // about what a click will download.
   const queueRow = useCallback(
     (row) => {
+      if (row.novel) {
+        const plan = rowPlan(row.novel, deselections.get(row.folderPath));
+        if (plan.count || plan.finish) onQueueRow(row, [], [], plan);
+        return;
+      }
       const chapters = selectedChapters(row.newChapters || [], deselections.get(row.folderPath));
       const volumes = volumesFor(row);
       if (chapters.length === 0 && volumes.length === 0) return;
@@ -830,11 +913,7 @@ export default function UpdatesCenter({
       else if (row.state === "error") errors.push(row);
     }
     // Found: most chapters first (most "noticeable")
-    found.sort(
-      (a, b) =>
-        (b.newChapters?.length || 0) + (b.newVolumes?.length || 0)
-        - ((a.newChapters?.length || 0) + (a.newVolumes?.length || 0))
-    );
+    found.sort((a, b) => rowNewCount(b) - rowNewCount(a));
     // Active: running before queued, then enqueue order
     active.sort((a, b) => {
       if (a.state === b.state) return (a.enqueuedAt || 0) - (b.enqueuedAt || 0);
@@ -861,12 +940,13 @@ export default function UpdatesCenter({
           row,
           chapters: selectedChapters(row.newChapters || [], deselections.get(row.folderPath)),
           volumes: volumesFor(row),
+          novel: row.novel ? rowPlan(row.novel, deselections.get(row.folderPath)) : undefined,
         }))
-        .filter((item) => item.chapters.length + item.volumes.length > 0),
+        .filter(({ chapters, volumes, novel }) => (novel ? novel.count || novel.finish : chapters.length + volumes.length > 0)),
     [groups.found, deselections, volumesFor]
   );
   const queueAllChapterCount = useMemo(
-    () => queueAllPlan.reduce((n, item) => n + item.chapters.length, 0),
+    () => queueAllPlan.reduce((n, item) => n + item.chapters.length + (item.novel?.count || 0), 0),
     [queueAllPlan]
   );
   const queueAllVolumeCount = useMemo(
@@ -910,6 +990,8 @@ export default function UpdatesCenter({
             ? "CHECK FAILED"
             : cancelledClean
             ? "CANCELLED"
+            : unproven.length > 0
+            ? "NOTHING NEW"
             : "ALL CLEAR"}
         </span>
         {scanStats.durationMs > 0 && (
@@ -987,7 +1069,9 @@ export default function UpdatesCenter({
                 {statusLine}
               </div>
               <div className="mt-0.5 text-[10px] text-zinc-500 font-mono">
-                {hasCheckableSeries
+                {hasCheckableSeries && seriesStates.size === 0 && !isScanning && !isDone
+                  ? "nothing checked yet"
+                  : hasCheckableSeries
                   ? `${scanStats.total || groups.uptodate.length + groups.found.length + groups.errors.length + groups.active.length} ongoing series`
                   : "no ongoing series to check"}
               </div>
@@ -1038,6 +1122,25 @@ export default function UpdatesCenter({
         </div>
 
         {/* ── Body ── */}
+        {/* In every state of the panel, and nothing dismisses it (user decision): a
+            chapter nobody could check stays a question until the site has it. */}
+        {unproven.length > 0 && (
+          <div className="mx-4 mt-3 max-h-32 shrink-0 overflow-y-auto rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-[11px] text-warn-fg">
+            <p className="font-semibold">Chapters that are not proven</p>
+            {unproven.map((s) => (
+              <button
+                key={s.folderPath}
+                type="button"
+                onClick={() => onOpenSeries(s.folderPath)}
+                className="flex w-full gap-2 text-left hover:underline"
+                title={`Open ${s.title}`}
+              >
+                <span className="truncate">{s.title}</span>
+                <span className="ml-auto tabular-nums">{s.count}</span>
+              </button>
+            ))}
+          </div>
+        )}
         <div className="flex-1 overflow-y-auto">
           {!hasCheckableSeries ? (
             <div className="flex flex-col items-center justify-center text-center h-full py-16 px-8 gap-3">
@@ -1058,6 +1161,10 @@ export default function UpdatesCenter({
                   ? "Cancelled before any series was checked."
                   : "No series to check."}
               </p>
+            </div>
+          ) : seriesStates.size === 0 && !isScanning ? (
+            <div className="flex flex-col items-center justify-center text-center h-full py-16 px-8 gap-3">
+              <p className="text-xs text-zinc-400">Not checked yet. Rescan looks for new chapters.</p>
             </div>
           ) : seriesStates.size === 0 ? (
             <div className="flex flex-col items-center justify-center text-center h-full py-16 px-8 gap-3">
@@ -1114,7 +1221,7 @@ export default function UpdatesCenter({
                   "disabled:opacity-50 disabled:shadow-none"
                 )}
                 title={
-                  queueAllChapterCount + queueAllVolumeCount === 0
+                  queueAllPlan.length === 0
                     ? "Every new chapter is unticked or crossed out"
                     : `${[
                         queueAllChapterCount > 0 && `${queueAllChapterCount} chapter${queueAllChapterCount === 1 ? "" : "s"}`,

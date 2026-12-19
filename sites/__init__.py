@@ -272,6 +272,14 @@ def iter_search_capable_handlers() -> Iterable[BaseSiteHandler]:
             yield handler
 
 
+def novel_sources() -> Iterable[tuple]:
+    """(handler, its novel_source()) of every site that has novels."""
+    for handler in _REGISTERED_HANDLERS:
+        source = handler.novel_source()
+        if source is not None:
+            yield handler, source
+
+
 def handler_capabilities() -> List[Dict[str, Any]]:
     """What each registered handler can do, for UIs that adapt to the site.
 
@@ -280,6 +288,7 @@ def handler_capabilities() -> List[Dict[str, Any]]:
       search:  overrides BaseSiteHandler.search
       volumes: overrides get_volumes (native volume releases; see
                BaseSiteHandler.supports_volumes)
+      novels:  overrides novel_source; a link there may lead to a novel
     Every flag is DERIVED from the code by an override check, never declared,
     so a UI can't offer something a handler doesn't implement.
 
@@ -297,6 +306,7 @@ def handler_capabilities() -> List[Dict[str, Any]]:
                 "domains": list(getattr(handler, "domains", ()) or ()),
                 "search": cls.search is not base_search,
                 "volumes": cls.supports_volumes(),
+                "novels": cls.novel_source is not BaseSiteHandler.novel_source,
             }
         )
     return rows
@@ -307,5 +317,6 @@ __all__ = [
     "get_handler_for_url",
     "handler_capabilities",
     "iter_search_capable_handlers",
+    "novel_sources",
     "BaseSiteHandler",
 ]

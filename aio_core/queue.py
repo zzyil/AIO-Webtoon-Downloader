@@ -105,12 +105,15 @@ class StartPlan:
     resume jobs, which replay run_params.json."""
 
     def __init__(self, argv: list, kind: str, args: Optional[dict] = None, series_dir: Any = None,
-                 prefetched_path: Optional[str] = None, fmt: str = "pdf"):
+                 prefetched_path: Optional[str] = None, fmt: str = "pdf", error: Optional[str] = None):
+        """prefetched_path: a file made for this run, deleted when it ends (also a
+        novel's order). error: it cannot run; its card fails with this text."""
         self.argv = argv
         self.kind = kind
         self.args = args
         self.series_dir = series_dir
         self.prefetched_path = prefetched_path
+        self.error = error
         self.fmt = fmt  # ui_meta.json's format (as the old downloader.js: meta.args?.format || "pdf")
 
 
@@ -226,7 +229,10 @@ class QueueModel:
         # Written BEFORE the host hears of it: a core crash between the two must
         # not leave the item queued while its process runs (double start).
         self._fx("persist_now")
-        self._fx("start", run_id)
+        if plan.error:
+            self.exited(run_id, None, refused=plan.error)
+        else:
+            self._fx("start", run_id)
         return run_id
 
     def host_start_payload(self, run_id: str, cwd: str) -> dict:
@@ -321,6 +327,18 @@ class QueueModel:
         if len(self.items) != before:
             self._changed()
 
+    def retry(self, run_id: Any) -> dict:
+        """Queue a finished run's item again (result.canRetry) and take its card away."""
+        r = self.runs.get(run_id)
+        if r is None or not (r["result"] or {}).get("canRetry") or r.get("cleared"):
+            return {"ok": False}
+        r["cleared"] = True
+        self.items.append({**{k: v for k, v in r["item"].items() if k != "restored"}, "id": self.mint_q(), "queuedAt": self._now()})
+        self._changed()
+        if self.anchor is None and self.mode == "active":
+            self._arm(0)
+        return {"ok": True}
+
     def start_now(self, item_id: Any) -> None:
         item = next((q for q in self.items if q.get("id") == item_id), None)
         if item is None or self.mode != "active" or self.held:
@@ -409,7 +427,7 @@ class QueueModel:
         item = r["item"] if isinstance(r["item"], dict) else {}
         url = r["url"]
         tmp = item.get("tmpDir") if item.get("type") == "resume" else None
-        if tmp is None and r["hid"] and not isinstance(url, list):
+        if tmp is None and r["hid"] and not isinstance(url, list) and not resumable.is_local_novel(item):
             # A batch (list url) re-runs whole: one tmp folder per title, not one per run.
             tmp = self._tmp_for(r["kind"], r["hid"])
         title = (r["merged"] or {}).get("title") or item.get("title") or ""
@@ -495,9 +513,11 @@ class QueueModel:
             self._fx("progress", run_id)
 
     def exited(self, run_id: str, exit_code: Any, spawn_error: Optional[str] = None,
-               final: Optional[list] = None, ended_at: Optional[int] = None) -> Optional[dict]:
+               final: Optional[list] = None, ended_at: Optional[int] = None, refused: Optional[str] = None) -> Optional[dict]:
         """The process is gone. Builds the history result, then (effects) writes
-        history and the snapshot BEFORE the host's exit report is acknowledged."""
+        history and the snapshot BEFORE the host's exit report is acknowledged.
+        `refused`: it never started (StartPlan.error); the card says why and offers
+        `retry`."""
         r = self.runs.get(run_id)
         if r is None or r["exited"]:
             return None
@@ -521,7 +541,9 @@ class QueueModel:
             self._changed()
             self._fx("persist_now")
             return None
-        if spawn_error:
+        if refused:
+            result = {"exitCode": -1, "status": "failed", "failureReason": refused, "canRetry": True, "duration": duration}
+        elif spawn_error:
             result = {"exitCode": -1, "status": "error", "error": spawn_error, "duration": duration}
         else:
             # A run the quit killed was interrupted, not failed (the host kills
@@ -698,6 +720,9 @@ class QueueModel:
                 args = self._display_args(item)
             except ValueError:
                 args = None
+            if resumable.is_novel_item(item):
+                # Without the chosen chapters (recipe.py novel_display_args).
+                item = {**item, "recipe": {"kind": "novel"}}
             queue.append({**item, "args": args} if args is not None else item)
         return {"seq": self.seq, "epoch": self.epoch, "anchorId": self.anchor, "paused": self.paused,
                 "pausedReason": self.paused_reason, "queue": copy.deepcopy(queue),

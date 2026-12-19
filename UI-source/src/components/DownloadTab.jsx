@@ -22,6 +22,11 @@
 // scanlation groups. The format choice is shared with chapters (user decision
 // 2026-11-06).
 //
+// NOVELS. Whether a link leads to a novel is known only once the site is read, so
+// Start on a single link of a site that has novels opens novels/NovelDialog.jsx,
+// which reads it and waits for the choices (user decision 2026-12-18). A comic link
+// there is queued as the normal download it would have been.
+//
 // SCROLL FIX: The form area uses flex-1 + overflow-y-auto so
 // it scrolls when content is taller than the window. The Start
 // button stays pinned at the bottom with flex-shrink-0.
@@ -32,7 +37,7 @@ import {
   Button, Input, Textarea, Label, Switch, Slider, Select,
   Checkbox, SectionHeader, Collapsible, Badge,
 } from "@/components/ui/primitives";
-import { Download, Lock, Sparkles, MonitorPlay, LogIn } from "lucide-react";
+import { BookOpen, Download, Lock, Sparkles, MonitorPlay, LogIn } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { LANGUAGES } from "@/lib/constants";
 import {
@@ -40,8 +45,9 @@ import {
   applyEdits,
   recompressAllowed as isRecompressAllowed,
 } from "@/lib/downloadForm";
-import { useSiteCapabilities, volumesSupportedForUrl } from "@/lib/siteCapabilities";
+import { siteForUrl, useSiteCapabilities, volumesSupportedForUrl } from "@/lib/siteCapabilities";
 import ItemKindSwitch from "./ItemKindSwitch";
+import NovelDialog from "./novels/NovelDialog";
 import { hasCap } from "@/lib/platform";
 
 const FORMATS = [
@@ -306,6 +312,10 @@ export default function DownloadTab({
   const volumesOffered = urlList.length === 1 && volumesSupportedForUrl(urlList[0], sites);
   const volumeMode = volumesOffered && !!form.downloadVolumes && !form.komikku;
 
+  const novelSite = urlList.length === 1 && !!siteForUrl(urlList[0], sites)?.novels;
+  // {url, recipe}: Start was pressed on such a link; `recipe` is the plain download.
+  const [asking, setAsking] = useState(null);
+
   // Queue a "newTab" recipe: the args are built when the download starts
   // (lib/queueRecipe.js), from these edits over the settings at that moment.
   const handleStart = () => {
@@ -322,8 +332,18 @@ export default function DownloadTab({
     // --jobs N (the builder sets it); Python handles the parallelism. Where the
     // platform cannot run that batch (caps.batchUrls false: Android), the core
     // queues one download per URL instead (aio_core/downloads.py _enqueue_each).
-    onStartDownload(urls.length === 1 ? urls[0] : urls, { recipe });
+    if (novelSite) {
+      setAsking({ url: urls[0], recipe });
+      return;
+    }
+    send(urls.length === 1 ? urls[0] : urls, recipe);
+  };
 
+  // The form is emptied only when something was queued: Cancel in the novel dialog
+  // leaves it as it was.
+  const send = (url, recipe) => {
+    onStartDownload(url, { recipe });
+    setAsking(null);
     onDraftConsumed?.();
     setEdits({});
   };
@@ -332,6 +352,16 @@ export default function DownloadTab({
     // This outer flex container fills the tab content area.
     // flex-col makes the scrollable area and the sticky button stack vertically.
     <div className="flex flex-col h-full">
+      {asking && (
+        <NovelDialog
+          url={asking.url}
+          settings={settings}
+          onClose={() => setAsking(null)}
+          onQueue={send}
+          onStartNow={() => send(asking.url, asking.recipe)}
+          onComic={() => send(asking.url, asking.recipe)}
+        />
+      )}
 
       {/* ── Scrollable form area ──
           flex-1: takes all available space
@@ -343,10 +373,10 @@ export default function DownloadTab({
         {/* URL Input */}
         <div>
           <Label htmlFor="urls" className="text-sm font-semibold">
-            Manga URL(s)
+            Series URL(s)
           </Label>
           <p className="text-xs text-muted-foreground mt-0.5 mb-2">
-            Paste one or more MangaFire URLs, one per line
+            Paste one or more links from a supported site, one per line
           </p>
           <Textarea
             id="urls"
@@ -376,6 +406,15 @@ export default function DownloadTab({
               onEnable={() => update({ multiSource: true, multiSourceLazy: true })}
               onLogin={() => window.electronAPI?.comixLogin?.()}
             />
+          )}
+          {novelSite && (
+            <p className="mt-2 flex items-start gap-2 rounded-md border border-info/25 bg-info/10 px-3 py-2 text-[11px] leading-snug text-info-fg animate-slide-up">
+              <BookOpen className="mt-px h-3.5 w-3.5 shrink-0" />
+              <span>
+                This site also has novels. If the link leads to one, Start asks for the translation and the files first. The
+                options below are for comics.
+              </span>
+            </p>
           )}
           {volumesOffered && (
             <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 animate-slide-up">

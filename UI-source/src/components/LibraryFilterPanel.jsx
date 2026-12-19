@@ -25,7 +25,7 @@
 // ============================================================
 
 import React, { useEffect, useMemo, useState } from "react";
-import { Search, X, Tag, Globe, CircleDot, Sparkles, FilterX } from "lucide-react";
+import { Search, X, Tag, Globe, CircleDot, Sparkles, FilterX, BookOpen } from "lucide-react";
 import { Input, Switch } from "@/components/ui/primitives";
 import { cn, naturalCompare } from "@/lib/utils";
 import { useBackHandler } from "@/hooks/useBackHandler";
@@ -48,6 +48,8 @@ import { useBackHandler } from "@/hooks/useBackHandler";
 // Only the section icon+label is tinted; selected chips are uniformly
 // `primary` so "selected" reads identically in every group.
 export const FACET_GROUPS = [
+  // Empty, and so not drawn, until the library has a novel (LibraryTab facetIndex).
+  { key: "type", label: "Type", icon: BookOpen, accent: "text-primary", singleValued: true },
   { key: "status", label: "Status", icon: CircleDot, accent: "text-emerald-400", singleValued: true },
   { key: "sites", label: "Source", icon: Globe, accent: "text-sky-400", singleValued: true },
   { key: "genres", label: "Genres", icon: Tag, accent: "text-primary", singleValued: false },
@@ -119,9 +121,9 @@ export default function LibraryFilterPanel({
   // click-outside boundary.
   anchorRef,
   onClose,
-  // { genres|tags|status|sites: Map<lowercaseKey, {label,count,category,spoiler,search}> }
+  // { type|genres|tags|status|sites: Map<lowercaseKey, {label,count,category,spoiler,search}> }
   groups,
-  // { genres:Set, tags:Set, status:Set, sites:Set, matchMode, showSpoilerTags }
+  // { type:Set, genres:Set, tags:Set, status:Set, sites:Set, matchMode, showSpoilerTags }
   filters,
   activeCount,
   matchedCount,

@@ -301,6 +301,7 @@ def _walk_folder(root: str, name: str) -> Optional[dict]:
         # every page is too slow to run on archive series).
         "tree": _walk_images(images_dir) if not files else None,
         "meta": _read_ledger(jsval.path_join(folder_path, ".aio_series.json")),
+        "novelIndex": os.path.exists(jsval.path_join(folder_path, ".aio_novel.json")),
         "covers": [c for c in COVER_NAMES if os.path.exists(jsval.path_join(folder_path, c))],
     }
 
@@ -402,7 +403,9 @@ def _image_tree(raw_tree: Optional[list], ranks: _Ranks, gids: dict) -> dict:
 
 def _entry(raw: dict, meta: Any, thumb_cache_dir: Optional[str], ranks: _Ranks, gids: dict) -> Optional[dict]:
     files = raw["files"]
-    is_image_only = len(files) == 0
+    # A novel's folder before its first book: shown, so that it can be resumed or deleted.
+    no_book = len(files) == 0 and raw["novelIndex"]
+    is_image_only = len(files) == 0 and not no_book
     cover_pdf_path = next((f["path"] for f in files if f["ext"] == "pdf"), None)
     raw_volume_labels = raw["rawVolumeLabels"]
     image_count, cover_image_path, image_chapters = 0, None, None
@@ -470,7 +473,8 @@ def _entry(raw: dict, meta: Any, thumb_cache_dir: Optional[str], ranks: _Ranks, 
         "imageChapters": image_chapters,
         "volumeNumbers": volume_numbers,
         "volumeCount": len(volume_numbers),
-        "trackedKinds": kinds,
+        "trackedKinds": ["novel"] if no_book else kinds,
+        **({"noBook": True} if no_book else {}),
     }
     archive = cover_archive(entry) if not thumb_path and thumb_cache_dir else None
     if archive:
