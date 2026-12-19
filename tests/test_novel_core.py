@@ -254,7 +254,7 @@ def test_a_long_order_travels_in_a_file_that_goes_with_the_run(tmp_path, monkeyp
     monkeypatch.setattr(resumable, "cache_dir", lambda: str(tmp_path / "cache"))
     svc, host, *_ = make(tmp_path, settings={"defaults": COMIC})
     core_call(svc, "core.runs.adopt", {"hostSession": "h", "paths": {"workingDirDefault": str(tmp_path)}})
-    units = [{"uid": f"u{n}", "sid": f"s{n}"} for n in range(500)]
+    units = [{"uid": f"u{n}", "sid": f"s{n}", "label": f"Chapter {n}"} for n in range(500)]
     s = start(svc, host, NOVEL, recipe(units=units))
     o, text = order_of(s["argv"])
     assert text.startswith("@") and o.units == units and s["kind"] == "novel" and s["argv"][-1] == NOVEL

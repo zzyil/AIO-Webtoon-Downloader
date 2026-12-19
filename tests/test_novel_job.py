@@ -181,6 +181,18 @@ def test_waiting_chapters_are_known_again_after_a_new_import(env, capsys):
     assert env.src.asked == chapters(1, 2, 3) and env.labels() == chapters(1, 2, 3)
 
 
+def test_a_chosen_chapter_with_a_new_id_is_found_by_its_name(env):
+    chosen = [{"uid": "x", "sid": f"old-{n}", "label": f"Chapter {n}"} for n in (2, 4)]
+    env.run(order(units=[*chosen, {"uid": "y", "sid": "old-9", "label": "Chapter 9"}, {"uid": "z", "sid": "old", "label": ""}]))
+    assert env.labels() == chapters(2, 4) and env.events[-1]["ok"]
+    assert next(e for e in env.events if e["kind"] == "novel_result")["vanished"] == 2
+
+
+def test_a_name_that_two_chapters_have_finds_none(env):
+    env.src.units = lambda *a: [{"sid": s, "label": "Interlude", "volume": "", "state": "open"} for s in "ab"]
+    assert "None of the chosen chapters" in env.stop(order(units=[{"uid": "x", "sid": "c", "label": "Interlude"}]))
+
+
 def test_errors_of_a_check_are_for_the_app_too(env, capsys):
     env.src.lists["g1"] = chapters(*range(1, 21))
     env.run()

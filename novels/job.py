@@ -25,7 +25,7 @@ class Job:
     # an open book held up, and with a `layout` rearrange the books.
     local: bool = False
     hid: str = ""                        # required when local: no page is read to learn it
-    units: Optional[List[dict]] = None   # [{"uid", "sid"}]; None: everything wanted at the start of the run
+    units: Optional[List[dict]] = None   # [{"uid", "sid", "label"}]; None: everything wanted at the start of the run
     edition: Optional[str] = None        # the site's id; "" is a real one
     # {"group", "split", "keep"}; None: as the series has it. split: ["ch", chapters] or
     # ["size", BYTES]: every stored and sent layout counts bytes, only the screens say MB
@@ -63,7 +63,7 @@ def parse(text: str) -> Job:
             raise ValueError("another version")
         job = Job(**d)
         if job.units is not None:
-            job.units = [{"uid": str(u.get("uid") or ""), "sid": str(u.get("sid") or "")} for u in job.units]
+            job.units = [{k: str(u.get(k) or "") for k in ("uid", "sid", "label")} for u in job.units]
         for k in ("layout", "default_layout"):
             if getattr(job, k) is not None:
                 setattr(job, k, layout(getattr(job, k)))

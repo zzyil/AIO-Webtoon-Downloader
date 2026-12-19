@@ -152,20 +152,7 @@ def test_a_lock_holds_against_another_process(tmp_path):
     assert other() == "got"
 
 
-# -- --chapters and names ------------------------------------------------------------------
-
-@pytest.mark.parametrize("spec,want", [
-    ("all", [0, 1, 2, 3, 4]), ("", [0, 1, 2, 3, 4]), ("2", [1]), ("2-3, 5", [1, 2, 4]), ("4-", [3, 4]), ("-2", [3, 4]),
-    ("1-99", [0, 1, 2, 3, 4]), ("0", []), ("9", []), ("3-2", []), ("-0", []), ("1.0-2.0", [0, 1])])
-def test_chapters_are_places_in_the_list(spec, want):
-    assert run.pick(spec, 5) == want
-
-
-@pytest.mark.parametrize("spec", ["1.5", "abc", "1-2-3"])
-def test_a_place_that_cannot_be_is_refused(spec):
-    with pytest.raises(run.Stop):
-        run.pick(spec, 5)
-
+# -- names ------------------------------------------------------------------
 
 def test_ids_that_differ_in_case_get_folders_windows_can_tell_apart():
     a, b, c = run.hid_for("atsumaru", "aB"), run.hid_for("atsumaru", "Ab"), run.hid_for("atsumaru", "ab")

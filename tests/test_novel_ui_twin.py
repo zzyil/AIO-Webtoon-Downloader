@@ -99,7 +99,7 @@ def test_the_core_accepts_every_recipe(out):
     jobs = {k: R.novel_args(r["input"], {})["novelJob"] for k, r in out["recipes"].items()}
     assert all(R.is_novel(r) for r in out["recipes"].values())
     assert jobs["all"]["edition"] == "g1" and jobs["all"]["layout"]["split"] == ["ch", 50] and "units" not in jobs["all"]
-    assert jobs["some"]["units"] == [{"uid": "d", "sid": "sd"}, {"uid": "f", "sid": "sf"}]
+    assert jobs["some"]["units"] == [{"uid": "d", "sid": "sd", "label": "same"}, {"uid": "f", "sid": "sf", "label": "same"}]
     assert jobs["start"] == {"v": 1, "default_layout": R.NOVEL_FILES}
     assert jobs["finish"]["local"] is True and "layout" not in jobs["finish"]
     assert jobs["regroup"]["layout"]["group"] == "chapter"
@@ -128,7 +128,7 @@ def test_a_restored_chapter_does_not_bring_back_what_was_dismissed(out):
                                        "busy": False, "items": [{"uid": "b", "sid": "sb", "is": "new", "ignored": True}]}}
     row = update_check.patch_novel_ignored(update_check.resolve_row(row), None, ["b"], False)
     assert row["state"] == "found" and row["novel"]["new"] == 1 and row["novel"]["partial"]
-    assert out["plans"]["restored"]["units"] == [{"uid": "b", "sid": "sb"}] and out["plans"]["restored"]["count"] == 1
+    assert out["plans"]["restored"]["units"] == [{"uid": "b", "sid": "sb", "label": "same"}] and out["plans"]["restored"]["count"] == 1
 
 
 # -- chapters that are asked for only when they are named ------------------------------

@@ -220,7 +220,7 @@ def test_chapters_that_moved_are_followed(env, capsys):
 
 def test_a_choice_follows_its_chapter_and_not_its_place(env, capsys):
     site_of(env, 1, 2, 3, 4, kind="names", positional=True)
-    env.run("--chapters", "1-3")
+    env.run("--chapters", "name 1 - name 3")
     two = look(env, capsys)["units"][1]
     site_of(env, 1, 9, 2, 3, 4, kind="names", positional=True)
     env.run(order(units=[{"uid": two["uid"], "sid": two["sid"]}]))
@@ -303,7 +303,7 @@ def test_a_chapter_that_cannot_say_which_it_is_disproves_nothing(env, now):
     if now == "a mark only":
         env.src.text = lambda *a: [["p", "", "Panda Novel", []]]
     env.src.units = lambda *a: rows(["g1-One", "n"], ["One, renamed", "Two"])
-    env.run("--chapters", "1")
+    env.run("--chapters", "One, renamed")
     assert env.labels() == ["One, renamed"]
 
 
@@ -417,7 +417,7 @@ def test_a_waiting_lock_is_asked_for_when_it_is_named(env, capsys, clock):
     two = units[1]
     assert js("a[0].map(N.askable)", units) == [False, True, False, False, False]
     picked = js("N.jobUnits(a[0], new Set(), new Set([a[1]]))", units, two["uid"])
-    assert picked == [{"uid": two["uid"], "sid": two["sid"]}]
+    assert picked == [{"uid": two["uid"], "sid": two["sid"], "label": two["label"]}]
     assert js("N.unitTag(a[0])", {**two, "met": 1797768000}) == {"text": "looked locked on 20 Dec", "tone": "muted"}
     assert js("N.unitTag(a[0])", {"is": "new", "why": "again"})["text"] == "looked locked before"
     env.src.fail = {}
@@ -631,6 +631,24 @@ def test_a_volume_comes_from_its_source_cleaned_and_is_one_book(env, volumes, mo
     assert sorted(r["parts"] for r in units) == [3, 8]
     assert all("parts" not in r["info"] for r in units), "a listed row that changes would rewrite the book"
     assert "an ad" in json.dumps([json.loads(zipfile.ZipFile(env.folder / b).read("META-INF/aio-novel.json")) for b in env.books()])
+
+
+def test_volumes_are_chosen_by_number_or_name_through_the_program(env, volumes, capsys):
+    names = ["Part 1: Dawn Volume 1", "Part 1: Dawn Volume 2", "Part 2: Dusk Volume 1"]
+    volumes.v = {f"v{n}": [name, name, 3, prose(50, f"t{n}x")] for n, name in enumerate(names)}
+    env.stop("--chapters", "1")
+    error = next(e for e in env.events if e["kind"] == "error")
+    assert error["code"] == "novel_selection_unclear" and names[0] in error["message"] and names[2] in error["message"]
+    assert env.src.asked == [] and not env.root.exists()
+    env.run("--chapters", "2, part 2 volume 1")
+    assert env.src.asked == ["v1", "v2"]
+
+
+def test_a_volume_the_site_does_not_have_is_said_and_nothing_is_taken(env, volumes):
+    volumes.v = {f"v{n}": [f"Volume {n}", f"Volume {n}", 3, prose(50, "a")] for n in range(2, 5)}
+    env.stop("--chapters", "1")
+    assert "the site has volumes 2 to 4" in next(e for e in env.events if e["kind"] == "error")["message"]
+    assert env.src.asked == [] and not env.root.exists()
 
 
 def test_what_a_source_took_out_of_a_chapter_is_in_the_books_record(env):

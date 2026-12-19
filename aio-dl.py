@@ -9838,7 +9838,8 @@ def main():
         "--chapters",
         default="all",
         help="Which items to download: 'all', ranges like '1-10,15', or '-3' for the "
-        "last three. With --download-volumes these are VOLUME numbers.",
+        "last three. With --download-volumes, and for a light novel that a site has volume by volume, "
+        "these are VOLUME numbers. Novels also take names, or enough of one: 'part 5 volume 6'.",
     )
     p.add_argument(
         "--list-chapters",

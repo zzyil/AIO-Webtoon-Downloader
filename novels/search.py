@@ -164,21 +164,21 @@ def _open(h: Hit) -> int:
 def _arrange(query: str, found: List[Tuple[Source, List[Hit]]]) -> List[Hit]:
     """The hits worth showing, in display order and with everything about their place filled
     in. Rows: by fit, those with nothing but machine translations after others of the same
-    fit; then published volumes, or the many fan works whose names begin like a famous one
-    push it out of sight; then by how many sites have them."""
+    fit; then by how many sites have them, then by their place on the site. Whole volumes
+    and chapters count the same (user decision 2026-12-19)."""
     rows: Dict[Tuple[str, str], List[Tuple[int, Hit]]] = {}  # title and version -> (place on its site, hit)
     keeps = {source.site: source.keeps for source, _hits in found}
     for _source, hits in found:
         for at, h in enumerate(hits):
             h.fit = max(_fit(query, h), 1 if at < TRUSTED else 0)
-        best = sorted(enumerate(hits), key=lambda x: (x[0] >= TRUSTED, -x[1].fit, x[1].ai, x[1].form != LIGHT, x[0]))[:PER_SITE]
+        best = sorted(enumerate(hits), key=lambda x: (x[0] >= TRUSTED, -x[1].fit, x[1].ai, x[0]))[:PER_SITE]
         loose = [x for x in best if not x[1].fit]
         for at, h in best:
             if h.fit or (at, h) in loose[:LOOSE]:
                 rows.setdefault(_version(h), []).append((at, h))
     out: List[Hit] = []
     for n, row in enumerate(sorted(rows.values(), key=lambda r: (
-            -max(h.fit for _at, h in r), all(h.ai for _at, h in r), all(h.form != LIGHT for _at, h in r),
+            -max(h.fit for _at, h in r), all(h.ai for _at, h in r),
             -len({h.site for _at, h in r}), min(at for at, _h in r))), 1):
         for h in _best_first([h for _at, h in row], keeps):
             h.story = n

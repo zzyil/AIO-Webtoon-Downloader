@@ -143,7 +143,7 @@ export function jobUnits(units, off, on = new Set()) {
   const all = units.every((u) => (offered(u) ? !off.has(u.uid) : !(askable(u) && on.has(u.uid))));
   return all ? undefined : named(chosen(units, off, on));
 }
-const named = (units) => units.map((u) => ({ uid: u.uid, sid: u.sid }));
+const named = (units) => units.map((u) => ({ uid: u.uid, sid: u.sid, label: u.label }));
 
 // A "novel" recipe (aio_core/recipe.py novel_args); undefined fields are left out.
 export function novelRecipe({ job = {}, site, folderPath, title, editionName }) {

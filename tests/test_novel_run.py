@@ -247,6 +247,34 @@ def test_waiting_chapters_survive_a_run_with_other_settings(env):
     assert sum((env.labels(b) for b in env.books()), []) == chapters(1, 2, 5)
 
 
+@pytest.mark.parametrize("ids", ["kept", "new"])
+def test_a_resume_takes_the_chapters_that_were_chosen_though_the_list_has_changed(env, ids):
+    """The numbers have moved and "-3" would mean others by now."""
+    kill_at(env, "Chapter 4", "--chapters", "-3")
+    env.src.lists["g1"] = ["Prologue", *chapters(*range(1, 8))]
+    if ids == "new":
+        real = env.src.units
+        env.src.units = lambda *a: [{**r, "sid": "new-" + r["sid"]} for r in real(*a)]
+    env.run("--restore-parameters")
+    assert env.labels() == chapters(3, 4, 5) and "Chapter 5" in env.src.asked
+
+
+def test_a_new_run_forgets_what_an_interrupted_one_had_chosen(env):
+    kill_at(env, "Chapter 2", "--chapters", "2")
+    env.src.hook = lambda row: (_ for _ in ()).throw(KeyboardInterrupt)
+    with pytest.raises(KeyboardInterrupt):
+        env.run("--chapters", "4-5")
+    env.src.hook = None
+    env.run("--restore-parameters")
+    assert env.labels() == chapters(4, 5)
+
+
+def test_typed_chapters_count_also_in_a_resume(env):
+    kill_at(env, "Chapter 2", "--chapters", "2")
+    env.run("--restore-parameters", "--chapters", "4")
+    assert env.labels() == chapters(4)
+
+
 def test_a_resume_with_nothing_to_resume_says_so(env):
     assert "nothing to resume" in env.stop("--restore-parameters")
 
@@ -541,7 +569,7 @@ def test_the_folder_with_the_most_chapters_is_updated(env):
 
 @pytest.mark.parametrize("spec", ["90-99", "5-3", "90-"])
 def test_a_selection_outside_the_list_is_an_error(env, spec):
-    assert "has 5 chapters" in env.stop("--chapters", spec)
+    assert "has chapters 1 to 5" in env.stop("--chapters", spec)
     assert not env.root.exists()
 
 

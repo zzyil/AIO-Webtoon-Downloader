@@ -102,12 +102,10 @@ def test_a_title_among_a_sites_first_two_stays_in_sight():
 
 
 def test_one_site_cannot_flood_the_results():
-    flood = [hit("a", "Harem Overlord"), hit("a", "Omnipotent Overlord"), *(hit("a", f"Overlord {n}") for n in range(40)), hit("a", "Overlord"),
-             hit("a", "Overlord: Its Books", form=LIGHT)]
+    flood = [hit("a", "Harem Overlord"), hit("a", "Omnipotent Overlord"), *(hit("a", f"Overlord {n}") for n in range(40)), hit("a", "Overlord")]
     hits = look("overlord", Site("a", *flood), Site("b", hit("b", "Overlord")))
     assert len([h for h in hits if h["site"] == "a"]) == S.PER_SITE
     assert rows(hits)[0] == [("a", "Overlord"), ("b", "Overlord")]
-    assert rows(hits)[1] == [("a", "Overlord: Its Books")], "not buried under names that begin like it"
     assert {"Harem Overlord", "Omnipotent Overlord"} < {h["title"] for h in hits}
 
 
@@ -129,6 +127,14 @@ def test_rows_come_by_fit_and_then_by_how_many_sites_have_them():
     assert [r[0][1] for r in rows(look("re:zero", a, b))] == ["Re:Zero", "Re:Zero Duo", "Re:Zero All Sins", "Guts x Re:Zero"]
     a = Site("a", hit("a", "Tale: One", ai=True), hit("a", "Tale: Two"))
     assert [r[0][1] for r in rows(look("tale", a))] == ["Tale: Two", "Tale: One"]
+
+
+@pytest.mark.parametrize("forms", [("unknown", LIGHT), (LIGHT, "unknown")])
+def test_whole_volumes_rank_like_chapters(forms):
+    a = Site("a", *(hit("a", f"Tale: {n}", form=f) for n, f in zip(("One", "Two"), forms)))
+    assert [r[0][1] for r in rows(look("tale", a))] == ["Tale: One", "Tale: Two"]
+    b = Site("b", hit("b", "Tale: Two", form=forms[1]))
+    assert [r[0][1] for r in rows(look("tale", a, b))] == ["Tale: Two", "Tale: One"]
 
 
 @pytest.mark.parametrize("plain, first", [(1000, "rich"), (1110, "rich"), (1112, "plain"), (2000, "plain")])

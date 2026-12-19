@@ -382,8 +382,8 @@ class Downloads:
             if isinstance(recipe, dict) and recipe.get("kind") == "newTab" and isinstance(recipe.get("input"), dict):
                 sub["recipe"] = {**recipe, "input": {
                     **recipe["input"], "urlCount": len(part) if isinstance(part, list) else 1,
-                    # Chapters typed for a batch are numbers of comics; a novel takes
-                    # them as places in its list (_build, novels/job.py places).
+                    # Chapters typed for a batch are numbers of comics, not
+                    # of a novel beside them (_build, novels/job.py places).
                     **({"fromBatch": True} if is_novel_link(part) else {})}}
             res = self._enqueue(sub)
             first = first or res

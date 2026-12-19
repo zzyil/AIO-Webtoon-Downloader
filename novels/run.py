@@ -20,8 +20,9 @@ update, and those must not merge a split series or scatter a single book. The ap
 sends a job instead (novels/job.py), and then no comic flag counts at all.
 
 The tmp folder (tmpnovel_<hid>) holds units/ (novels/pending.py), run_params.json (what
-was asked, for a resume) and run_meta.json: for the app's lists, and under "novel" what
-a local run needs to make good books without the site. Its "fetched" says that the run
+was asked, for a resume) and run_meta.json: for the app's lists, under "chosen" the chapters
+that a typed --chapters meant, and under "novel" what a local run needs to make good books
+without the site. Its "fetched" says that the run
 got to the end of its list; only then may a local run delete the folder, or finishing an
 interrupted download would end it.
 """
@@ -45,7 +46,7 @@ from urllib.parse import urlsplit
 import atomic_io
 import series_ledger
 from item_kinds import NOVEL_TMP_PREFIX
-from novels import clean, epub, identity, locks, plan
+from novels import choose, clean, epub, identity, locks, plan
 from novels.job import Job, parse
 from novels.pending import CHOICE, Pending
 from novels.sources import LIGHT, UNKNOWN, BadBody, Empty, Gone, Locked, Net, Page, Series, Source, SourceError, best_edition
@@ -116,25 +117,6 @@ def hid_for(site: str, sid: str) -> str:
 # --------------------------------------------------------------------------
 # What was asked for
 # --------------------------------------------------------------------------
-
-def pick(spec: str, n: int) -> List[int]:
-    """--chapters as positions in the site's list (0-based). A novel's numbers repeat
-    across books and some rows have none, so a row is named by its place."""
-    spec = (spec or "all").strip().lower()
-    if spec in ("", "all"):
-        return list(range(n))
-    if re.fullmatch(r"-\d+", spec):
-        return list(range(n))[int(spec):] if int(spec) else []
-    out = set()
-    for part in filter(None, (p.strip() for p in spec.split(","))):
-        m = re.fullmatch(r"(\d+)(?:\.0)?(?:\s*(-)\s*(\d+)?(?:\.0)?)?", part)
-        if not m:
-            raise Stop(f"--chapters '{part}': use places in the chapter list, such as 1-10,15 or 20-")
-        a = int(m[1])
-        b = int(m[3]) if m[3] else n if m[2] else a
-        out.update(range(max(a, 1) - 1, min(b, n)))
-    return sorted(out)
-
 
 def layout_from(args: Any, form: str, parse_size: Callable[[str], int]) -> dict:
     """The layout this command line asks for (a new series, or --regroup)."""
@@ -301,6 +283,9 @@ class Run:
         self.vanished = 0                      # chosen chapters the site does not list any more
         self.picture: Optional[bytes] = None   # the cover, until a book has it
         self.local = False
+        # What a typed --chapters meant, [{uid, sid, label}]: kept in run_meta.json, so that a
+        # resume takes the same chapters though the list has changed, or "-3" moved on.
+        self.chosen: Optional[List[dict]] = None
         self._read_job()
 
     def _read_job(self) -> None:
@@ -554,9 +539,12 @@ class Run:
         a, h, s = self.args, self.h, self.series
         tmp = self._tmp()
         if getattr(a, "restore_parameters", False):
+            anew = "chapters" in getattr(a, "_user_set_dests", ())
             if not h.restore_params(os.path.join(tmp, "run_params.json")):
                 raise Stop("There is nothing to resume for this novel. Start it as a normal download.")
             self._read_job()
+            if not anew:
+                self.chosen = _read_json(os.path.join(tmp, "run_meta.json")).get("chosen")
         job = self.job
         # Every run leaves its own selection for a resume, and before the app learns
         # the hid (the "series" event): stopped a moment later, it looks for this
@@ -617,13 +605,18 @@ class Run:
         typed = (a.chapters or "all").strip().lower() != "all" and (not job or job.places)
         # The app sends --chapters beside a job only for a pasted link started at once,
         # before anyone knew that it is a novel.
-        places = typed and job.units is None if job else True
-        named = typed or bool(job and job.units is not None)
-        if not places:
+        picks = job.units if job and job.units is not None else self.chosen if typed else None
+        named = typed or picks is not None
+        if picks is not None or not typed:
             # By our id when it is known: the site's may name another chapter since the choice.
+            # The name last, when the site has given the chapter a new id and nobody else its name.
             there = {r["sid"]: u for u, r in zip(synced.order, rows)}
-            ours = set(synced.order)
-            chosen = [u["uid"] if u["uid"] in ours else there.get(u["sid"]) for u in job.units or ()]
+            ours, called = set(synced.order), {}
+            for u, r in zip(synced.order, rows):
+                name = tuple(choose.tokens(r["label"]))
+                called[name] = None if name in called or not name else u
+            chosen = [p["uid"] if p["uid"] in ours else there.get(p["sid"]) or called.get(tuple(choose.tokens(p.get("label") or "")))
+                      for p in picks or ()]
             picked = set(chosen)
             wanted = [u for u in synced.order if not named or u in picked]
             self.vanished = chosen.count(None)
@@ -632,12 +625,20 @@ class Run:
             if self.vanished and not wanted and not waiting:
                 raise Stop("None of the chosen chapters is on the site any more. Nothing was changed.", "novel_selection_gone")
         else:
-            wanted = [synced.order[i] for i in pick(a.chapters, len(rows))]
-        if not wanted and places:
-            if live and re.search(r"\d\s*-\s*$", a.chapters or ""):
-                print(f"The list has {len(rows)} chapters, nothing from there on yet.")
-            else:
-                raise Stop(f"--chapters {a.chapters}: the list has {len(rows)} chapters. Nothing was changed.")
+            try:
+                at, lacking = choose.choose(a.chapters, rows)
+            except choose.Unclear as e:
+                raise Stop(f"--chapters: {e}\nNothing was downloaded.", "novel_selection_unclear") from e
+            wanted = [synced.order[i] for i in at]
+            real = [x for x in map(choose.number, rows) if x is not None]
+            has = f"the site has {'volumes' if rows[0]['volume'] else 'chapters'} {min(real):g} to {max(real):g}" if real else f"the list has {len(rows)} chapters"
+            if not wanted and live and re.search(r"\d\s*-\s*$", a.chapters):
+                print(f"Nothing from there on yet: {has}.")
+            elif not wanted:
+                raise Stop(f"--chapters {a.chapters}: {has}. Nothing was changed.")
+            elif lacking:
+                print(f"[i] Not on the site: {', '.join(lacking)}. For the rest: {has}.")
+            self.chosen = [{"uid": synced.order[i], "sid": rows[i]["sid"], "label": rows[i]["label"]} for i in at]
         row_of = dict(zip(synced.order, rows))
         todo = plan.todo(units, wanted, named)
         self.locked = sum(units[u].cls == plan.LOCKED and not units[u].ignored for u in set(wanted) - set(todo))
@@ -711,7 +712,8 @@ class Run:
         details = self.details or _read_json(path).get("novel")
         atomic_io.write_json(path, {
             "url": self.url, "format": "epub", "title": self.series.title, "hid": self.hid, "kind": "novel",
-            **({"novel": details} if details else {}), **({"fetched": True} if fetched else {})}, indent=4)
+            **({"novel": details} if details else {}), **({"chosen": self.chosen} if self.chosen else {}),
+            **({"fetched": True} if fetched else {})}, indent=4)
 
     def _fetch_cover(self, tmp: str, state: Optional[State]) -> None:
         """Once per series, and before any chapter: a local run may have to make the
