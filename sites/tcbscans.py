@@ -14,8 +14,7 @@ class TCBScansSiteHandler(BaseSiteHandler):
     # details.json for tcbscans-sourced series will populate `description`
     # only — the other four fields stay empty (Komikku falls back to
     # status=0/Unknown). This is a site-side limitation, not a parser bug.
-    # See dry_run_komikku_findings.md §C and bench/probe_komikku_metadata.py's
-    # EXPECTED_MISSING entry (~line 124).
+    # Local probe: bench/probe_komikku_metadata.py, grep EXPECTED_MISSING.
     name = "tcbscans"
     domains = ("tcbonepiecechapters.com", "www.tcbonepiecechapters.com", "tcbscans.com", "www.tcbscans.com")
     _BASE_URL = "https://tcbonepiecechapters.com"

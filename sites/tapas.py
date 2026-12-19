@@ -14,8 +14,8 @@ What this module owns:
     query (expires ~1h) — preserved verbatim; aio-dl.py:dl_image downloads it
     promptly and sniffs the real extension from magic bytes, so animated GIF
     panels land as `.gif` and survive the CBZ byte-passthrough fast-path.
-  - Auxiliary-asset capture (faithful-archival feature — see
-    ~/.claude/plans/i-want-to-add-rustling-penguin.md): Tapas episodes can
+  - Auxiliary-asset capture (faithful-archival feature — see AssetSpec in
+    sites/base.py): Tapas episodes can
     carry a background music track (`bgm_url` in the episodes API — a REAL
     downloadable URL, unlike webtoons which only exposes a flag) and/or a
     SoundCloud embed (`iframe[src*=soundcloud]`). The handler stashes these as

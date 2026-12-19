@@ -6,13 +6,13 @@ import {
   Save, RotateCcw, FolderOpen, FileText, Package, Terminal, RefreshCw,
   Check, AlertTriangle, Gauge, Cpu, Network, Lock, X,
   // Category-nav icons (2026-07-05 two-pane redesign) — one per CATEGORIES group.
-  Settings, Image as ImageIcon, Tags, Search, Library, FolderSync,
+  BookOpen, Settings, Image as ImageIcon, Tags, Search, Library, FolderSync,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { LANGUAGES } from "@/lib/constants";
 // Resource Limits (Max network / Max CPU usage) — presets + display helpers.
-// KEEP IN SYNC: the canonical copy that drives the actual spawn is
-// electron/resource-limits.js (resolved in main.js). This mirror is display-only.
+// KEEP IN SYNC: the copy that drives downloads and searches is
+// aio_core/argv.py. This mirror is display-only.
 import {
   NETWORK_LEVELS, CPU_LEVELS, isNetworkManaged, networkEffective,
   networkPreviewText, cpuPreviewText, levelLabel,
@@ -23,6 +23,11 @@ import { SYNC_DEFAULTS } from "@/lib/syncSettings";
 // Settings → Sync's sections (draft keys + immediate config-op sections).
 import { syncSettingsSections, useConfigOps } from "@/components/sync/SyncSettings";
 import { Dialog } from "@/components/ui/overlay";
+// Android: the library folder + permissions card that replaces "Paths & Python".
+import AndroidLibrarySettings from "@/components/AndroidLibrarySettings";
+import { NOVEL_FILES, novelFiles, sameFiles } from "@/lib/novel";
+import NovelFiles from "./novels/NovelFiles";
+import { hasCap } from "@/lib/platform";
 
 // Default values for settings.searchOpts. Mirrors DEFAULT_OPTS in
 // SearchTab.jsx. Both surfaces (Settings + Search) read/write this
@@ -30,9 +35,9 @@ import { Dialog } from "@/components/ui/overlay";
 //
 // `collapseSplits` was here historically (Phase 3) but moved to the top-level
 // settings.collapseSplits in 2026-05-08 because the same toggle now affects
-// download behavior, not just search-display diagnostics. See section 8 of
-// snappy-forging-waffle.md.
+// download behavior, not just search-display diagnostics.
 const DEFAULT_SEARCH_OPTS = {
+  searchKind: "comics",
   searchLanguage: "en",
   seededOnly: true,
   multiSource: false,
@@ -94,8 +99,9 @@ function IntInput({ value, onChange, min, max, fallback, clampLow = true, ...pro
 // value while the stored manual value is preserved. ManagedLock marks such an
 // input inline; ManagedBanner explains it once at the top of the all-overridden
 // "Image Prefetch & Concurrency" section. Amber = "governed elsewhere, heads up"
-// (the app's existing advisory accent). See lib/resourceLimits.js + the resolver
-// that actually enforces this at spawn time in electron/resource-limits.js.
+// (the app's existing advisory accent). See lib/resourceLimits.js; the core
+// enforces it at start (aio_core/argv.py apply_resource_limits, aio_core/search.py
+// capped_parallelism).
 function ManagedLock() {
   return (
     <Lock
@@ -158,8 +164,9 @@ const DEV_DEFAULTS = {
 // nested objects. Reset overrides only `isPackaged` (kept from prev, since
 // main.js owns it) — see handleReset.
 //
-// This IS the UI architectural triad's owner of the download defaults
-// (electron/main.js and useDownloader.js carry NO defaults dict). Keep it here.
+// The Settings tab's own defaults. The New tab's form defaults are
+// lib/downloadForm.js DEFAULT_FORM (twin: aio_core/recipe.py DEFAULT_FORM); a
+// platform's own defaults are aio_core/store/settings_schema.py PLATFORM_DEFAULTS.
 //
 // The comments below are the field-level rationale that used to live inline in
 // the useState initializer — preserved because they're load-bearing for the
@@ -179,11 +186,11 @@ export const DEFAULT_SETTINGS = {
   // defaults.*) — an app preference, not a per-download flag. NOT related to
   // the Library chapter update checks.
   //
-  // main.js RESOLVES the default (get-settings returns
-  // `saved.appAutoUpdate !== false`), so this value only shows for the ~50ms
+  // The core RESOLVES the default (aio_core/store/settings_schema.py
+  // resolve_for_renderer: absent = on), so this value only shows for the ~50ms
   // before the first IPC lands; the reads below still use `!== false` so a
-  // user with no saved key sees the switch ON either way. history.js's v1
-  // settings migration clears the explicit `false` that the old opt-in
+  // user with no saved key sees the switch ON either way. The v1 settings
+  // migration (aio_core/store/settings_schema.py) clears the explicit `false` that the old opt-in
   // default wrote for every user who ever pressed Save.
   appAutoUpdate: true,
   // Update maturity delay: only install a release once it's this many
@@ -202,9 +209,9 @@ export const DEFAULT_SETTINGS = {
   //   - Actual download behavior — split clusters (e.g. 1.1/1.2/1.3/1.4)
   //     merge into one combined chapter file; redundant duplicate uploads
   //     of the same chapter are pruned. See sites/chapter_merger.py
-  //     :group_chapters_for_download for the full 6-rule cluster table.
-  // Persisted as settings.collapseSplits; lib/queueRecipe.js globalArgs and
-  // hooks/useSearch.js runSearch inject this into args/opts before IPC.
+  //     :group_chapters_for_download for the full cluster table.
+  // Persisted as settings.collapseSplits; the core adds it to downloads
+  // (aio_core/recipe.py global_args) and searches (aio_core/search.py tab_options).
   // Default OFF (opt-in, documented 2026-05-27) to MATCH the spawn sites,
   // which all read `settings.collapseSplits === true` (absent → OFF): with a
   // `true` default here the toggle showed ON while downloads ran OFF until the
@@ -231,8 +238,8 @@ export const DEFAULT_SETTINGS = {
   //   - imagePrefetchParallel: concurrent prefetch worker threads. =2
   //     means up to 2 chapters in flight while main processes a third.
   //   - noFastDownload: escape hatch — force-disable curl_cffi path.
-  // queueDownload (useDownloader.js) injects each into args only when
-  // not at default. Pre-2026-05-13 setting `mangafireImageConcurrency`
+  // The app core (aio_core/recipe.py global_args) injects each into a
+  // download's args at start, only when not at default. Pre-2026-05-13 setting `mangafireImageConcurrency`
   // is migrated to `imageConcurrency` at settings-load time below.
   imageConcurrency: 8,
   imagePrefetchDepth: 2,
@@ -241,8 +248,8 @@ export const DEFAULT_SETTINGS = {
   // ── Resource Limits (Max network / Max CPU usage) ──
   // Discrete presets: "unlimited" (default no-op) | "high" | "balanced" | "low".
   // HARD OVERRIDE: an active networkLimit REPLACES the image-concurrency family
-  // + search-parallelism; cpuLimit → --max-cpu-percent. Resolved at spawn in
-  // main.js (electron/resource-limits.js), NOT here. "unlimited" leaves the
+  // + search-parallelism; cpuLimit → --max-cpu-percent. Resolved at start by the
+  // core (aio_core/argv.py, aio_core/search.py), NOT here. "unlimited" leaves the
   // manual knobs above / search Parallel-sites untouched. Absent → "unlimited"
   // via the `?? "unlimited"` reads at the Selects, so old settings dicts are safe.
   networkLimit: "unlimited",
@@ -250,6 +257,9 @@ export const DEFAULT_SETTINGS = {
   // How often the UI refreshes logs & progress (in milliseconds).
   // Lower = more responsive. Default: 100ms (10 updates/sec).
   logUpdateInterval: 100,
+  // How a novel without a layout of its own is cut into files (lib/novel.js; the core's
+  // copy: aio_core/recipe.py NOVEL_FILES). Not in `defaults`: those are the comics'.
+  novelFiles: { ...NOVEL_FILES },
   // When true, update checks scan actual files on disk instead of
   // trusting .aio_series.json. Saved as a top-level setting.
   useFileBasedChapterCheck: false,
@@ -262,20 +272,20 @@ export const DEFAULT_SETTINGS = {
   // completed series is ~one Python proc (handled by the parallel pool
   // in <1 ms of wall-time per slot saturation), vs. the cost of missing
   // weeks of releases by trusting the bad metadata. Cross-file: the
-  // filter lives in UI-source/electron/main.js:check-all-updates handler;
+  // filter lives in aio_core/updates.py (grep "def checkable");
   // LibraryTab.jsx mirrors the filter for the toolbar's ongoingCount.
   checkAllIncludeCompleted: true,
-  // Parallel "Check All" worker count. Clamped to [1, 8] by main.js. 4 is
+  // Parallel "Check All" worker count. Clamped to [1, 8] by aio_core/updates.py. 4 is
   // the safe sweet spot — finishes 30 series in 30-60s while keeping any
   // single site from getting hit with 4+ concurrent --list-chapters calls
-  // (the provider-aware scheduler in main.js further fans across distinct
+  // (the site-aware sweep lane in aio_core/engine.py further fans across distinct
   // sites when possible).
   checkAllConcurrency: 4,
   // ── External metadata enrichment (--metadata-source family) ──
   // Top-level "global setting" semantic: applies to EVERY download
   // regardless of which tab spawned it (New / Search / Library / queue).
-  // useDownloader.queueDownload injects these into args for every
-  // electronAPI.startDownload, so it's a true app-wide preference rather
+  // The app core injects these into every download's args when it starts
+  // (aio_core/recipe.py global_args), so it's a true app-wide preference rather
   // than a per-download form value. Defaults match the Python argparse
   // defaults so a Save with the section untouched is a no-op for the
   // spawn line. Python side: aio-dl.py's "--metadata-source" (flag
@@ -288,8 +298,8 @@ export const DEFAULT_SETTINGS = {
   // Handler names the user opted out of (Settings → Search → "Search Sources"
   // or the SearchTab slow-sites callout). Excluded from the search fan-out/probe
   // AND multi-source download alternatives. Persisted top-level (mirrors
-  // collapseSplits). hooks/useSearch.js runSearch and lib/queueRecipe.js
-  // globalArgs inject it (→ --disable-sites). IMMEDIATE-PERSIST from the Settings
+  // collapseSplits). aio_core/search.py and aio_core/recipe.py
+  // global_args inject it (→ --disable-sites). IMMEDIATE-PERSIST from the Settings
   // section (writes via onSave, not the Save button) — so it's in SKIP_TOP of
   // countDirtySettings (never a dirty-badge count) and the hydration effect is
   // diff-aware so an immediate write can't clobber unsaved draft edits.
@@ -300,17 +310,14 @@ export const DEFAULT_SETTINGS = {
   isPackaged: false,
   defaults: {
     format: "pdf",
-    // Global download language. DownloadTab.jsx:32 had its own per-form
-    // default of "en"; surfacing it here lets the user pick a different
-    // global default (e.g. "ja" for a Japanese-only library) without
-    // changing the dropdown on every download. DownloadTab's useEffect
-    // at line ~95-99 already spreads settings.defaults onto its form,
-    // so this propagates through automatically. Library-tab downloads
-    // override with the per-series saved language; Search-tab downloads
-    // inherit via App.jsx's defaults-spread.
+    // Global download language (e.g. "ja" for a Japanese-only library). The
+    // New tab shows it via lib/downloadForm.js formDefaults, the Search dialog
+    // via lib/downloadArgs.js searchDialogInitial, and the core applies it when a
+    // download starts (aio_core/recipe.py). Library-tab downloads override it
+    // with the per-series saved language.
     language: "en",
-    // 100 (not aio-dl.py's argparse default of 85): Phase G4 in aio-dl.py
-    // (~line 4272) sets _user_set_quality = (--quality on argv) AND
+    // 100 (not aio-dl.py's argparse default of 85): aio-dl.py
+    // (grep _user_set_quality) sets _user_set_quality = (--quality on argv) AND
     // (args.quality < 100). When True, the CBZ byte-preserving fast-path
     // (cbzPreserveOriginals) is bypassed in favor of decode/re-encode.
     // The UI always emits --quality from form state, so a default of 85
@@ -331,10 +338,8 @@ export const DEFAULT_SETTINGS = {
     httpTimeout: 30,
     httpMaxRetries: 6,
     jobs: 1,
-    // Multi-source fallback default (added 2026-05-07). DownloadTab's
-    // useEffect spreads settings.defaults into its form on mount, so
-    // setting these here makes them survive both tab switches and
-    // session restarts. Per-job overrides in DownloadTab don't save back.
+    // Multi-source fallback default. The New tab shows it via
+    // lib/downloadForm.js formDefaults; its per-job overrides don't save back.
     multiSource: false,
     multiSourceQualityMin: 0.65,
     // Lazy-discovery modifier for multi-source (2026-07-02): defer the
@@ -345,17 +350,17 @@ export const DEFAULT_SETTINGS = {
     // consumer treats ABSENT as on (`!== false`) so settings dicts saved
     // before this field existed stay lazy. Only an explicit false (user
     // unticked the nested toggle) reverts to eager discovery.
-    // downloader.js emits --multi-source-lazy from a dedicated
-    // chokepoint (grep multiSourceLazy there — NOT in boolMap, because
-    // boolMap's `=== true` test would break absent-means-on); Python
+    // aio_core/argv.py emits --multi-source-lazy from a dedicated
+    // chokepoint (grep multiSourceLazy there — NOT in _BOOL_FLAGS, because
+    // its `=== true` test would break absent-means-on); Python
     // side: aio-dl.py --multi-source-lazy + _ms_lazy_pending.
     multiSourceLazy: true,
     // CBZ byte-preservation default (added 2026-05-07). When ON (default),
     // CBZ output uses the original wire bytes from the CDN (lossless,
     // fastest, smallest archives). Setting this to false emits
     // --no-cbz-preserve-originals which forces decode/re-encode even at
-    // --scaling 100. The downloader.js boolMap handles the negative-form
-    // flag emission. Only meaningful for --format cbz.
+    // --scaling 100. aio_core/argv.py build_cli_args handles the
+    // negative-form flag emission. Only meaningful for --format cbz.
     cbzPreserveOriginals: true,
     // Komikku-compatible per-chapter CBZ output (2026-05-12, Komikku LocalSource format).
     // When ON, Python auto-coerces --format cbz --keep-chapters
@@ -364,13 +369,13 @@ export const DEFAULT_SETTINGS = {
     // above is effectively ignored when this is on (Python prints a
     // [Komikku] coercion notice in the log). The New tab shows it via
     // lib/downloadForm.js:formDefaults; search/library/Sync downloads get
-    // it when they start (lib/queueRecipe.js spreads settings.defaults).
+    // it when they start (aio_core/recipe.py spreads settings.defaults).
     komikku: false,
     // LINE Webtoon WebP recompression defaults (Phase 1, 2026-05-11).
     // When enabled here, BOTH the New tab AND search/library-initiated
     // downloads inherit these knobs: the New tab via
     // lib/downloadForm.js:formDefaults, and every queued download when it
-    // STARTS via lib/queueRecipe.js (so a save reaches waiting items too).
+    // STARTS via aio_core/recipe.py (so a save reaches waiting items too).
     // Master toggle is off by default so
     // existing user flows are unchanged; toggling on in Settings makes
     // every new webtoons.com download recompress without per-job UI.
@@ -385,12 +390,12 @@ export const DEFAULT_SETTINGS = {
     // with the fast-path conditions (format cbz/komikku, quality 100,
     // scaling 100, preserve-originals on, no-processing off); the toggle in
     // the Modernize section below auto-corrects those on enable, and
-    // downloader.js:buildCliArgs (modernizeBlocked) strips the flag if
-    // they're ever violated. DownloadTab's DEFAULT_FORM spread + App.jsx's
-    // search/library defaults spread propagate these to every download path.
+    // aio_core/argv.py build_cli_args (modernize_blocked) strips the flag if
+    // they're ever violated. aio_core/recipe.py applies these to every download
+    // path at start.
     modernize: false,
     // Fully-reversible archival preset. UI-level only — no dedicated CLI
-    // flag: downloader.js:buildCliArgs forces the PAIR --modernize-format
+    // flag: aio_core/argv.py build_cli_args forces the PAIR --modernize-format
     // jxl + --modernize-distance 0 while this is on and ignores the stored
     // routing/distance/AVIF values (kept, so switching the preset off
     // restores them). A PAIR because auto + distance 0 is NOT reversible —
@@ -403,7 +408,7 @@ export const DEFAULT_SETTINGS = {
     // CPU<->size knobs (no pixel change; NON-gating on the Python side).
     // INVERSE axes — higher JXL effort = slower/smaller, higher AVIF speed =
     // faster/larger. Defaults are the measured sweet spot (see the effort-9
-    // CPU-trap benchmark). downloader.js emits --modernize-effort /
+    // CPU-trap benchmark). aio_core/argv.py emits --modernize-effort /
     // --modernize-avif-speed only when they differ from these.
     modernizeEffort: 7,           // JXL effort 1-9
     modernizeAvifSpeed: 6,        // AVIF speed 0-10
@@ -425,11 +430,14 @@ export const DEFAULT_SETTINGS = {
 // render — mirrors the DEFAULT_SETTINGS placement.
 const CATEGORIES = [
   { id: "general", label: "General", icon: Settings,
-    desc: "Environment, Python, and logging behaviour." },
+    desc: "Environment, Python, and logging behaviour.",
+    folderPickerDesc: "Library folder, permissions, logging and app updates." },
   { id: "output", label: "Output", icon: FileText,
     desc: "File format, image quality, and per-chapter packaging." },
+  { id: "novels", label: "Light novels", navLabel: "Novels", icon: BookOpen,
+    desc: "How light novels and web novels are saved." },
   { id: "compression", label: "Compression", icon: ImageIcon,
-    desc: "Optional JXL / AVIF and WebP re-encoding to shrink archives." },
+    desc: "Optional re-encoding to shrink archives." },
   // navLabel: compact single-word label for the narrow left nav (the pane-head
   // still shows the full `label`). Network is the only multi-word group; keeping
   // it full-length would force the whole nav ~30px wider just to fit one item.
@@ -468,8 +476,8 @@ const SYNC_WRITING_PHASES = new Set(["apply", "prune", "rename"]);
 // resolves on mount.
 //
 // IMPORTANT: walks ONLY local's keys, not the union of local + settings.
-// history.js:saveSettings does a defensive merge (`{...this._settings,
-// ...filtered}`) so legacy or obsolete keys on disk (e.g. the
+// the core's settings save does a shallow merge over the stored keys
+// (aio_core/store/settings.py SettingsStore.save) so legacy or obsolete keys on disk (e.g. the
 // pre-2026-05-13 `mangafireImageConcurrency` left over after the rename
 // migration) survive every save indefinitely. Counting those in the
 // dirty diff would produce a phantom count the user can't act on —
@@ -486,7 +494,7 @@ const SYNC_WRITING_PHASES = new Set(["apply", "prune", "rename"]);
 // one-time inflations represent genuine on-disk work.
 // Cross-file: matches the shape of the initial useState below + the
 // migration logic in the settings-hydration useEffect + the merge in
-// electron/history.js:saveSettings.
+// aio_core/store/settings.py SettingsStore.save.
 function countDirtySettings(local, settings) {
   if (!settings) return 0;
   // isPackaged: read-only from main.js. disabledSites: an IMMEDIATE-PERSIST
@@ -494,12 +502,18 @@ function countDirtySettings(local, settings) {
   // it must never register as a pending change — and array `!==` is reference
   // equality, which a fresh-array hydration would otherwise trip into a phantom
   // permanent "1 changed".
-  const SKIP_TOP = new Set(["isPackaged", "disabledSites"]);
+  // libraryDirDefault / platformDefaults: read-only like isPackaged (the core
+  // drops all three on save, settings_schema.py HOST_READ_ONLY_KEYS).
+  const SKIP_TOP = new Set(["isPackaged", "disabledSites", "libraryDirDefault", "platformDefaults"]);
   const NESTED = ["defaults", "searchOpts"];
   let count = 0;
 
   for (const k of Object.keys(local)) {
     if (SKIP_TOP.has(k) || NESTED.includes(k)) continue;
+    if (k === "novelFiles") { // an object, so by value; absent = the default
+      if (!sameFiles(novelFiles(local), novelFiles(settings))) count++;
+      continue;
+    }
     if (local[k] !== settings[k]) count++;
   }
 
@@ -518,7 +532,7 @@ function countDirtySettings(local, settings) {
 // One-liner reason or worst measured latency for a rolling-health entry (the
 // same data the SearchTab callout renders, condensed). Kept local to this file
 // rather than shared with SearchTab.healthRowView to avoid coupling the two
-// components over a two-line formatter. Cross-file: useDownloader.setSearchSiteHealth
+// components over a two-line formatter. Cross-file: aio_core/search.py fold_site_health
 // shapes the entry ({ lastStatus, lastReason, lastFanoutS, lastProbeS, ... }).
 function healthDetailText(h) {
   if (!h) return "";
@@ -557,12 +571,12 @@ function healthDetailText(h) {
 // Cross-file coupling: `cn` from @/lib/utils (clsx + tailwind-merge).
 // Async onSave threads through SettingsTab.handleSave → useDownloader.
 // saveSettings (await window.electronAPI.saveSettings + setSettings) →
-// preload.js → electron/main.js's "save-settings" IPC handler →
-// history.js:saveSettings (volatile-path filter + atomic file write).
+// electronAPI → electron/main.js's "save-settings" IPC handler (volatile-path
+// filter, electron/core/host-settings.js) → the core's atomic file write.
 // IPC currently resolves in <50ms locally, so the sweep is the dominant
 // duration the user actually perceives — any "loading" spinner state
 // would flash by too fast to register and isn't worth wiring up.
-function SaveSettingsButton({ dirty, onSave }) {
+function SaveSettingsButton({ dirty, loading, onSave }) {
   const [phase, setPhase] = useState("idle"); // 'idle' | 'in' | 'out' | 'error'
   const timers = useRef([]);
 
@@ -574,7 +588,7 @@ function SaveSettingsButton({ dirty, onSave }) {
   };
 
   const handleClick = async () => {
-    if (phase !== "idle") return;
+    if (phase !== "idle" || loading) return;
 
     try {
       await onSave();
@@ -621,6 +635,12 @@ function SaveSettingsButton({ dirty, onSave }) {
     baseColor = "bg-primary text-white";
     showAmberDot = false;
     ring = "";
+  } else if (loading) {
+    icon = <Save className="w-4 h-4" />;
+    label = "Loading settings…";
+    baseColor = "bg-primary/60 text-primary-foreground/90";
+    showAmberDot = false;
+    ring = "";
   } else if (isClean) {
     icon = <Check className="w-4 h-4" />;
     label = "Up to date";
@@ -644,7 +664,8 @@ function SaveSettingsButton({ dirty, onSave }) {
       aria-live="polite"
       className={cn(
         "relative overflow-hidden inline-flex flex-1 items-center justify-center gap-2",
-        "h-9 px-4 py-2 text-sm rounded-md font-medium shadow-sm",
+        // A hand-rolled button (the sweep), so it takes Button's touch height itself.
+        "h-9 coarse:h-11 px-4 py-2 text-sm rounded-md font-medium shadow-sm",
         "transition-colors duration-200",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         baseColor,
@@ -677,7 +698,7 @@ function SaveSettingsButton({ dirty, onSave }) {
   );
 }
 
-export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, initialCategory, sync: syncProp, libraryEntries, libraryLoading, loadLibrary }) {
+export default function SettingsTab({ settings, settingsLoaded = true, onSave, onSaveNow = onSave, searchSiteHealth = {}, initialCategory, sync: syncProp, libraryEntries, libraryLoading, loadLibrary }) {
   // Device Sync (App.jsx mounts useDeviceSync once and passes it down).
   const sync = syncProp || NO_SYNC;
   const syncOps = useConfigOps(sync);
@@ -759,7 +780,7 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
 
   // Load settings when they arrive from Electron
   useEffect(() => {
-    if (settings) {
+    if (settings && settingsLoaded) { // before that it is a placeholder (useDownloader.js)
       // Migration: pre-2026-05-13 settings dicts carry
       // `mangafireImageConcurrency` (MangaFire-only); the flag was
       // generalized + renamed to `imageConcurrency` and now applies to
@@ -778,7 +799,7 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
       delete migrated.mangafireImageConcurrency;
 
       // Volatile-path filter on hydration — mirrors the write-side
-      // filter in history.js:saveSettings. Existing users may have
+      // filter in electron/core/host-settings.js. Existing users may have
       // pre-2026-05-13 settings.json files carrying stale AppImage /
       // macOS Gatekeeper-translocation paths that were auto-computed
       // and round-tripped before the fix. Without this filter, the
@@ -828,6 +849,8 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
         const next = { ...prev };
         for (const k of Object.keys(migrated)) {
           if (k === "defaults" || k === "searchOpts") continue;
+          // A new object on every load: only another value is a change.
+          if (k === "novelFiles" && sameFiles(novelFiles(migrated), novelFiles(prevHydrated))) continue;
           if (migrated[k] !== prevHydrated[k]) next[k] = migrated[k];
         }
         const md = migrated.defaults || {};
@@ -849,7 +872,7 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
         return next;
       });
     }
-  }, [settings]);
+  }, [settings, settingsLoaded]);
 
   const set = (key, value) => setLocal((prev) => ({ ...prev, [key]: value }));
   const setDefault = (key, value) =>
@@ -865,7 +888,7 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
 
   // ── Disabled-sites mutators (IMMEDIATE PERSIST) ──
   // A block-list should take effect the instant you click, matching the search
-  // callout — so these write straight through onSave (which persists + updates
+  // callout — so these write straight through onSaveNow (which persists + updates
   // the settings prop) rather than into the `local` draft / Save button. They
   // read the `settings` prop (on-disk truth), never `local`. Names are stored
   // lowercased to match handler.name (Python's parse_disable_sites lowercases
@@ -874,11 +897,11 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
   // round-trip without disturbing unsaved draft edits.
   const disabledSitesList = Array.isArray(settings?.disabledSites) ? settings.disabledSites : [];
   const enableSite = (name) =>
-    onSave?.({ disabledSites: disabledSitesList.filter((s) => s !== name) });
+    onSaveNow?.({ disabledSites: disabledSitesList.filter((s) => s !== name) });
   const disableSite = (name) => {
     const n = String(name || "").trim().toLowerCase();
     if (!n || disabledSitesList.includes(n)) return;
-    onSave?.({ disabledSites: [...disabledSitesList, n] });
+    onSaveNow?.({ disabledSites: [...disabledSitesList, n] });
   };
 
   // A Max-network preset (Resource Limits) hard-overrides the five concurrency
@@ -897,6 +920,9 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
     local.defaults.format === "cbz" ||
     local.defaults.format === "epub";
 
+  // How many "Check All" checks may run at once here (Android: two, whatever is saved).
+  const maxChecks = hasCap("manyChecks") ? 8 : 2;
+
   // Whether --modernize is valid for the current default config. Unlike
   // webtoon-recompress (which also allows epub), modernize is CBZ-ONLY: it
   // emits .jxl/.avif pages that only survive the CBZ byte-passthrough
@@ -910,9 +936,9 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
   // scaling 100, preserve-originals on, no-processing off). The enable handler
   // sets these, but the user can still break them afterward via the
   // sliders/toggles above — surface that as a warning instead of letting
-  // aio-dl.py hard-error mid-spawn. buildCliArgs (modernizeBlocked) also strips
-  // --modernize defensively in that case, so a broken combo just skips
-  // modernize rather than failing the whole download.
+  // aio-dl.py hard-error mid-spawn. aio_core/argv.py build_cli_args
+  // (modernize_blocked) also strips --modernize defensively in that case, so a
+  // broken combo just skips modernize rather than failing the whole download.
   const modernizeConflicts =
     !!local.defaults.modernize && modernizeAllowedDefault && (
       (local.defaults.quality ?? 100) < 100 ||
@@ -929,11 +955,9 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
   const dirty = useMemo(() => countDirtySettings(local, settings), [local, settings]);
 
   // Awaited (not fire-and-forget) so SaveSettingsButton can chain its
-  // sweep-in only after the IPC round-trip resolves successfully — and
-  // route to the 'error' branch if history.saveSettings throws (disk
-  // full, EACCES, etc.). Pre-change behavior dropped the promise; the
-  // failure was an unhandled rejection. `await onSave(saveable)`
-  // preserves the rejection so the button's try/catch sees it.
+  // sweep-in only after the round-trip resolves, and route to the 'error'
+  // branch when the call rejects (useDownloader.saveSettings rejects a write the
+  // host refused too).
   // Turning Device Sync off while a job writes to a target stops that job;
   // ask first (plan decision 6). The dialog resolves the pending save:
   // "Keep syncing" saves everything else with sync still on.
@@ -967,10 +991,29 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
     // flip). That's correct under an opt-out default — Reset means "back to
     // shipped defaults" — but it does silently undo a deliberate opt-out, so
     // don't be surprised by it.
-    setLocal((prev) => ({
-      ...structuredClone(DEFAULT_SETTINGS),
-      isPackaged: prev.isPackaged,
-    }));
+    //
+    // The platform's own defaults (the core's read-only `platformDefaults`,
+    // Android: format CBZ) go over DEFAULT_SETTINGS, one level deep, as the
+    // core merges them on read (aio_core/store/settings_schema.py).
+    setLocal((prev) => {
+      const next = {
+        ...structuredClone(DEFAULT_SETTINGS),
+        isPackaged: prev.isPackaged,
+        // Android's host-added read-only key: the app-storage path an empty libraryDir means.
+        libraryDirDefault: prev.libraryDirDefault,
+        platformDefaults: prev.platformDefaults,
+        // Reset does not move the library (Android's `libraryDir`): that is a
+        // folder choice with its own picker and re-scan (AndroidLibrarySettings),
+        // and DEFAULT_SETTINGS has no such key, so leaving it out made the card
+        // show app storage while Save kept the old folder (the save is a merge).
+        ...(prev.libraryDir !== undefined ? { libraryDir: prev.libraryDir } : {}),
+      };
+      for (const [k, v] of Object.entries(prev.platformDefaults || {})) {
+        const nested = v && typeof v === "object" && !Array.isArray(v);
+        next[k] = nested ? { ...next[k], ...structuredClone(v) } : v;
+      }
+      return next;
+    });
   };
 
   const browseScript = async () => {
@@ -1011,8 +1054,12 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
   // prefetch/concurrency knob, not a chapter-collapse one).
   // ══════════════════════════════════════════════════════════════════════
 
-  // ── General › Paths & Python ──
-  const renderPaths = () => (
+  // ── General › Paths & Python (Android: Library & permissions) ──
+  // Android has no Python paths to set and no folder dialog (pickFolder is
+  // desktop-only); its library root has its own picker and permissions.
+  const renderPaths = () => hasCap("libraryFolderPicker") ? (
+    <AndroidLibrarySettings local={local} set={set} saved={settings} />
+  ) : (
     <>
       {/* ── BUNDLED MODE: Show a simple info card instead of editable paths ── */}
       {local.isPackaged ? (
@@ -1038,7 +1085,7 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
                 placeholder={resolved.workingDir || ""}
                 className="flex-1 font-mono text-xs"
               />
-              <Button variant="outline" size="sm" onClick={browseWorkingDir}>
+              <Button variant="outline" size="sm" onClick={browseWorkingDir} title="Choose folder" aria-label="Choose folder">
                 <FolderOpen className="w-3.5 h-3.5" />
               </Button>
             </div>
@@ -1101,7 +1148,7 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
                 placeholder={resolved.scriptPath || ""}
                 className="flex-1 font-mono text-xs"
               />
-              <Button variant="outline" size="sm" onClick={browseScript}>
+              <Button variant="outline" size="sm" onClick={browseScript} title="Choose script" aria-label="Choose script">
                 <FileText className="w-3.5 h-3.5" />
               </Button>
             </div>
@@ -1122,7 +1169,7 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
                 placeholder={resolved.workingDir || ""}
                 className="flex-1 font-mono text-xs"
               />
-              <Button variant="outline" size="sm" onClick={browseWorkingDir}>
+              <Button variant="outline" size="sm" onClick={browseWorkingDir} title="Choose folder" aria-label="Choose folder">
                 <FolderOpen className="w-3.5 h-3.5" />
               </Button>
             </div>
@@ -1188,6 +1235,11 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
     const st = updStatus; // null pre-snapshot / in browser dev mode
     const supported = !!st?.supported;
     const busy = st?.state === "checking" || st?.state === "downloading";
+    // Android cannot install silently: a downloaded update waits for the user
+    // to confirm the system's install prompt (Kotlin core/AppUpdater.kt; the
+    // host maps its status onto updater.js's shape, plus awaiting-wifi and
+    // needsInstallPermission).
+    const prompted = hasCap("appUpdatePrompt");
 
     let statusNode = null;
     if (st) {
@@ -1195,7 +1247,9 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
         case "downloaded":
           statusNode = (
             <Badge variant="success" className="text-[10px]">
-              v{st.latestVersion} ready — installs when you exit
+              {prompted
+                ? <>v{st.latestVersion} ready to install</>
+                : <>v{st.latestVersion} ready — installs when you exit</>}
             </Badge>
           );
           break;
@@ -1213,6 +1267,10 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
                 : "soon"}
             </>
           );
+          break;
+        case "awaiting-wifi":
+          // Android: mature and wanted, but the connection is metered.
+          statusNode = <>v{st.latestVersion} available — downloads on Wi-Fi</>;
           break;
         case "checking":
           statusNode = <>Checking for updates…</>;
@@ -1253,11 +1311,23 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
               Keep the app up to date automatically
             </Label>
             <p className="text-[10px] text-muted-foreground mt-0.5">
-              On by default. Checks GitHub Releases in the background after
-              launch, downloads new versions silently, and applies them on the
-              next app exit — never interrupts, never prompts. Turn it off to
-              stay on this build and update by hand. Updates come from the repo
-              that built this install.
+              {prompted ? (
+                <>
+                  On by default. Checks GitHub Releases in the background; a new
+                  version downloads by itself on Wi-Fi, then a notification asks
+                  you to install it (Android always asks first). Turn it off to
+                  stay on this build and update by hand. Updates come from the
+                  repo that built this install.
+                </>
+              ) : (
+                <>
+                  On by default. Checks GitHub Releases in the background after
+                  launch, downloads new versions silently, and applies them on the
+                  next app exit — never interrupts, never prompts. Turn it off to
+                  stay on this build and update by hand. Updates come from the repo
+                  that built this install.
+                </>
+              )}
             </p>
             {st && !supported && (
               <p className="text-[10px] text-yellow-500 dark:text-yellow-400 mt-1 leading-snug">
@@ -1267,7 +1337,7 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
           </div>
           {/* `!== false`, not `=== true`: a user with no saved key — a fresh
               install, or one whose legacy stored `false` was cleared by
-              history.js's v1 migration — must see the switch ON, matching what
+              the v1 settings migration — must see the switch ON, matching what
               the updater is actually doing. */}
           <Switch
             checked={local.appAutoUpdate !== false}
@@ -1343,7 +1413,7 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
               <RefreshCw className={cn("w-3 h-3", busy && "animate-spin")} />
               Check now
             </Button>
-            {st.state === "downloaded" && (
+            {st.state === "downloaded" && !prompted && (
               <>
                 <Button
                   size="sm"
@@ -1354,6 +1424,28 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
                 </Button>
                 <span className="text-[10px] text-muted-foreground">
                   Any running downloads stop and become resumable.
+                </span>
+              </>
+            )}
+            {/* Android: applyAppUpdateNow is "the next step only the user can
+                take" — install a downloaded update (the system prompt; first
+                the install-apps setting when it is not allowed yet), or
+                download one that waits for Wi-Fi. */}
+            {prompted && (st.state === "downloaded" || st.state === "awaiting-wifi") && (
+              <>
+                <Button
+                  size="sm"
+                  className="text-xs"
+                  onClick={() => window.electronAPI?.applyAppUpdateNow?.()}
+                >
+                  {st.state === "downloaded" ? "Install" : "Download now"}
+                </Button>
+                <span className="text-[10px] text-muted-foreground">
+                  {st.state === "awaiting-wifi"
+                    ? "Uses mobile data."
+                    : st.needsInstallPermission
+                      ? "First allow this app to install updates; Install opens that setting."
+                      : "Android asks you to confirm. A running download stops and continues when the app reopens."}
                 </span>
               </>
             )}
@@ -1373,14 +1465,8 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
             value={local.defaults.format}
             onChange={(e) => {
               const next = e.target.value;
-              // Honor the "None (images only)" label promise: aio-dl.py
-              // treats --format none as "skip the final book build" and
-              // silently passes on it (line ~6196), with no output unless
-              // --keep-images or --keep-chapters is also set. Selecting
-              // None here auto-enables keepImages so the user actually
-              // gets the images the label advertises. They can still
-              // manually uncheck keepImages later for a metadata-only
-              // run, but the warning below will fire if they do.
+              // aio-dl.py always keeps images for "none"; check the box so the
+              // form says so.
               setLocal((prev) => ({
                 ...prev,
                 defaults: {
@@ -1412,21 +1498,6 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
             <option value="cbz">CBZ</option>
             <option value="none">None (images only)</option>
           </Select>
-          {/* Warning fires only when the user has explicitly unchecked
-              both Keep images and Keep chapters under format=none — the
-              only path that produces an empty manga folder. The format
-              onChange above auto-enables keepImages, so the default
-              "select None" path never trips this. */}
-          {local.defaults.format === "none"
-            && !local.defaults.keepImages
-            && !local.defaults.keepChapters && (
-            <p className="text-[10px] text-yellow-500 dark:text-yellow-400 mt-1 leading-snug">
-              Format = None with no "Keep images" / "Keep chapters" enabled
-              produces nothing in the manga folder (only metadata).
-              Re-enable one of those toggles to keep raw images or
-              per-chapter files.
-            </p>
-          )}
         </div>
 
         <div>
@@ -1455,11 +1526,10 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
           />
         </div>
 
-        {/* Global default download language. DownloadTab's useEffect
-            spreads settings.defaults into its form, so picking a
-            language here makes it the default in the New tab AND in
-            search-initiated downloads (App.jsx:185-194 spreads defaults
-            into the queueDownload args). Library-tab downloads still
+        {/* Global default download language: the default in the New tab
+            (lib/downloadForm.js formDefaults) AND in search-initiated
+            downloads (lib/downloadArgs.js searchDialogInitial,
+            aio_core/recipe.py). Library-tab downloads still
             use the per-series saved language from .aio_series.json,
             which is correct — that's the language the series was
             originally fetched in. */}
@@ -1482,7 +1552,7 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
           formats (aio-dl ignores it). When ON (default), CBZ output keeps
           the original wire bytes from the CDN — lossless, fastest,
           smallest. Turn off to force decode/re-encode (uses --quality and
-          --scaling). downloader.js emits --no-cbz-preserve-originals only
+          --scaling). aio_core/argv.py emits --no-cbz-preserve-originals only
           when this is === false. */}
       <div className="flex items-center justify-between gap-3 mt-3 pt-3 border-t border-border/50">
         <div className="flex-1">
@@ -1550,7 +1620,8 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
           When sources split chapter 1 into 1.1/1.2/1.3/1.4 (no integer 1),
           combine them into a single Chapter 1 file. When integer 1 exists
           alongside the splits, they're treated as redundant duplicates and
-          dropped. True partials like 1.5 alongside Ch 1 are preserved.
+          dropped. True partials like 1.5 alongside Ch 1 are preserved,
+          and chapters numbered below 1 (0, 0.1, 0.16) are never touched.
           Affects both downloads and the search-coverage display. Turn off
           for series that legitimately use decimal numbering.
         </p>
@@ -1590,9 +1661,9 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
   // preserve-originals on / no-processing off) so the saved config can't
   // hard-error at spawn. The valued knobs map 1:1 to the CLI: codec routing,
   // JXL distance, AVIF quality, min-saving — plus a UI-level fully-reversible
-  // preset (modernizeReversible, no dedicated CLI flag) that buildCliArgs
+  // preset (modernizeReversible, no dedicated CLI flag) that build_cli_args
   // resolves to the forced pair jxl + distance 0 and that hides the knobs it
-  // overrides. downloader.js:buildCliArgs maps modernize* → --modernize* and
+  // overrides. aio_core/argv.py build_cli_args maps modernize* → --modernize* and
   // strips them if the fast-path is disabled.
   const renderModernize = () => (
     <>
@@ -1679,7 +1750,7 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
                 No&nbsp;processing off).
               </p>
             )}
-            {/* Fully-reversible archival preset. buildCliArgs (downloader.js)
+            {/* Fully-reversible archival preset. build_cli_args (aio_core/argv.py)
                 forces the PAIR --modernize-format jxl + --modernize-distance
                 0 while this is on — a PAIR because auto + distance 0 is NOT
                 reversible (auto still routes color pages to the always-lossy
@@ -2003,8 +2074,8 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
   // ── Network & Speed › Resource Limits ──
   // Two discrete presets. HARD OVERRIDE: an active Max-network level REPLACES
   // the concurrency knobs in the sections below (they go disabled + show their
-  // effective value); Max-CPU sets --max-cpu-percent. Resolved at spawn in
-  // main.js via electron/resource-limits.js.
+  // effective value); Max-CPU sets --max-cpu-percent. Resolved at start by the
+  // core (aio_core/argv.py, aio_core/search.py).
   const renderResourceLimits = () => (
     <>
       <p className="text-[10px] text-muted-foreground -mt-1 mb-2">
@@ -2028,8 +2099,8 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
             ))}
           </Select>
           <p className="text-[10px] text-muted-foreground mt-1 leading-snug min-h-[2.2em]">
-            {networkPreviewText(local.networkLimit) ? (
-              <span className="font-mono">{networkPreviewText(local.networkLimit)}</span>
+            {networkPreviewText(local.networkLimit, hasCap("fastImagePath")) ? (
+              <span className="font-mono">{networkPreviewText(local.networkLimit, hasCap("fastImagePath"))}</span>
             ) : (
               "Full speed — the download & search knobs below apply."
             )}
@@ -2051,7 +2122,7 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
           </Select>
           <p className="text-[10px] text-muted-foreground mt-1 leading-snug min-h-[2.2em]">
             {cpuPreviewText(local.cpuLimit)
-              ? `${cpuPreviewText(local.cpuLimit)} for image processing (modernize, recompress, encode).`
+              ? `${cpuPreviewText(local.cpuLimit)} for image processing (${hasCap("modernize") ? "modernize, " : ""}recompress, encode).`
               : "Full speed — image processing uses about half your cores."}
           </p>
         </div>
@@ -2133,10 +2204,9 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
   const renderPrefetch = () => (
     <>
       <p className="text-[10px] text-muted-foreground -mt-1 mb-2">
-        Tuning for the curl_cffi fast image-download path (used by MangaFire
-        and LINE Webtoon today). Auto-dials concurrency down per-host on
-        CDN errors. Sites without fast-download support still use Image
-        Workers above.
+        {hasCap("fastImagePath")
+          ? "Tuning for the curl_cffi fast image-download path (used by MangaFire and LINE Webtoon today). Auto-dials concurrency down per-host on CDN errors. Sites without fast-download support still use Image Workers above."
+          : "Downloads the images of the next chapters while the current one is being packed."}
       </p>
       {netManaged && (
         <div className="mb-2">
@@ -2144,8 +2214,8 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
         </div>
       )}
       <div className="space-y-3">
-        {/* Image concurrency for the curl_cffi async fetcher. */}
-        <div className="flex items-start justify-between gap-3">
+        {/* Image concurrency for the curl_cffi async fetcher (absent on Android). */}
+        {hasCap("fastImagePath") && <div className="flex items-start justify-between gap-3">
           <div className="flex-1">
             <Label className="text-xs cursor-pointer flex items-center gap-1">
               Image concurrency{netManaged && <ManagedLock />}
@@ -2172,7 +2242,7 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
             disabled={netManaged}
             className={cn("w-20 shrink-0 font-mono tabular-nums", netManaged && "opacity-60")}
           />
-        </div>
+        </div>}
 
         {/* Image prefetch depth. 0 disables prefetch entirely. */}
         <div className="flex items-start justify-between gap-3">
@@ -2216,7 +2286,7 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
               {" "}<span className="font-mono">2</span> = up to 2 chapters downloading at
               once while the main thread processes a third. <span className="font-mono">1</span> =
               legacy single-in-flight behavior. Total concurrent connections
-              per host ≈ this × image concurrency. Webtoons.com and
+              per host ≈ this × {hasCap("fastImagePath") ? "image concurrency" : "Prefetch workers for next chapter"}. Webtoons.com and
               MangaFire's edge cache tolerate 2 well in practice.
             </p>
           </div>
@@ -2268,7 +2338,7 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
         </div>
 
         {/* Force-disable curl_cffi escape hatch. */}
-        <div className="flex items-start justify-between gap-3">
+        {hasCap("fastImagePath") && <div className="flex items-start justify-between gap-3">
           <div className="flex-1">
             <Label className="text-xs cursor-pointer">
               Force-disable fast download path
@@ -2285,12 +2355,8 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
             checked={!!local.noFastDownload}
             onCheckedChange={(v) => set("noFastDownload", v)}
           />
-        </div>
+        </div>}
       </div>
-
-      {/* MangaFire's VRF capture flags (--mangafire-vrf-*) were deleted
-          entirely with the 2026 MangaFire REST-API rewrite — MangaFire is
-          a plain JSON API now, with no Patchright/VRF tuning to expose. */}
     </>
   );
 
@@ -2335,7 +2401,7 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
               This toggle governs New-tab + Search downloads; Library
               update-check downloads ALWAYS force lazy regardless of it
               (a 1-2 chapter delta shouldn't pay eager discovery — see
-              lib/downloadArgs.js:buildLibraryDownloadArgs). Search-driven
+              aio_core/recipe.py build_library_download_args). Search-driven
               downloads with a prefetched payload ignore lazy entirely
               (Python reads the prefetched JSON eagerly — cheap). */}
           <div className="flex items-start gap-3">
@@ -2389,6 +2455,20 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
   // Opt-in global setting — when on, every download spawn injects
   // --metadata-source anilist. The two sub-options only emit on spawn when
   // source !== "none" AND the value differs from Python argparse defaults.
+  const renderNovels = () => (
+    <div className="space-y-3">
+      <p className="text-[11px] text-muted-foreground leading-snug">
+        For novels you have not downloaded yet. A saved novel keeps its own files; change them on its page in the Library. Volumes
+        of light novels are always one book each.
+      </p>
+      <NovelFiles value={novelFiles(local)} onChange={(v) => set("novelFiles", v)} idPrefix="settings-novel" />
+      <p className="text-[11px] text-muted-foreground leading-snug">
+        Novels are saved as EPUB, whatever the comic format and Komikku settings say. Tsundoku and e-book readers show them;
+        Komikku cannot show the text.
+      </p>
+    </div>
+  );
+
   const renderMetadata = () => (
     <>
       <p className="text-[10px] text-muted-foreground -mt-1 mb-2 leading-snug">
@@ -2495,8 +2575,8 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
   // stay in sync on every change. "Collapse split chapters" is the top-level
   // settings.collapseSplits (it shapes downloads too, so it isn't in
   // searchOpts); SearchTab's inline toggle writes the same key. Device Sync's
-  // find-sources searches with exactly these saved values (electron/sync/
-  // find-sources.js _searchOptions) and links here instead of overriding them.
+  // find-sources searches with exactly these saved values (aio_core/search.py
+  // sync_options) and links here instead of overriding them.
   const renderSearch = () => (
     <div className="grid grid-cols-2 gap-x-6 gap-y-3">
       <div>
@@ -2540,7 +2620,7 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
           <Label className="text-xs cursor-pointer">Collapse split chapters</Label>
           <p className="text-[10px] text-muted-foreground mt-0.5">
             Merge X.1/X.2/X.3 splits and drop fragment uploads, in search
-            counts and downloads
+            counts and downloads. Chapters below 1 are never touched.
           </p>
         </div>
         <Switch
@@ -2597,8 +2677,8 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
           type="number"
           min={1}
           max={16}
-          // Hard-overridden by an active Max-network preset (main.js caps
-          // --search-parallelism at spawn); show the effective value + lock.
+          // Hard-overridden by an active Max-network preset (aio_core/search.py
+          // capped_parallelism); show the effective value + lock.
           value={netManaged
             ? networkEffective(local.networkLimit, "searchParallelism", local.searchOpts?.searchParallelism ?? 6)
             : (local.searchOpts?.searchParallelism ?? 6)}
@@ -2657,7 +2737,7 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
                       onClick={() => enableSite(site)}
                       aria-label={`Re-enable ${site}`}
                       title="Re-enable"
-                      className="ml-0.5 p-0.5 rounded-full text-muted-foreground hover:text-foreground hover:bg-background transition-colors"
+                      className="touch-hit ml-0.5 p-0.5 rounded-full text-muted-foreground hover:text-foreground hover:bg-background transition-colors"
                     >
                       <X className="w-3 h-3" />
                     </button>
@@ -2793,7 +2873,7 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
       </p>
 
       {/* ── Check All — parallel worker count ──
-          Capped to [1, 8] in main.js. 4 is the safe sweet spot for typical
+          Capped to [1, 8] in aio_core/updates.py. 4 is the safe sweet spot for typical
           libraries; the provider-aware scheduler fans across distinct
           sites at that count. Drop to 2 only if your library hits one
           site heavily and you see throttling; bump to 6-8 only if scans
@@ -2805,23 +2885,23 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
         <Input
           type="number"
           min={1}
-          max={8}
-          value={local.checkAllConcurrency ?? 4}
+          max={maxChecks}
+          value={Math.min(maxChecks, local.checkAllConcurrency ?? 4)}
           onChange={(e) =>
             set(
               "checkAllConcurrency",
-              Math.max(1, Math.min(8, Number(e.target.value) || 4))
+              Math.max(1, Math.min(maxChecks, Number(e.target.value) || 4))
             )
           }
           className="w-20 font-mono"
         />
         <Badge variant="secondary" className="text-[10px]">
-          1–8
+          1–{maxChecks}
         </Badge>
       </div>
       <p className="text-[10px] text-muted-foreground mt-1">
         How many series the "Check All" sweep checks at the same time. Workers prefer
-        jobs on different sites so no single CDN gets hammered. Default 4.
+        jobs on different sites so no single CDN gets hammered. Default {Math.min(maxChecks, 4)}.
       </p>
     </>
   );
@@ -2832,14 +2912,15 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
   // write a render* closure and add one line here — the left-nav count badge
   // and pane routing derive from this array automatically.
   const SECTIONS = [
-    { group: "general",     title: "Paths & Python",                render: renderPaths },
+    { group: "general",     title: hasCap("libraryFolderPicker") ? "Library & Permissions" : "Paths & Python", render: renderPaths },
     { group: "general",     title: "Logging",                       render: renderLogging },
     { group: "general",     title: "App Updates",                   render: renderAppUpdates },
     { group: "output",      title: "Format & Quality",              render: renderFormat },
     { group: "output",      title: "Komikku Output",                render: renderKomikku },
     { group: "output",      title: "Chapter Behavior",              render: renderChapters },
     { group: "output",      title: "Processing Toggles",            render: renderToggles },
-    { group: "compression", title: "Modernize (JXL / AVIF)",        render: renderModernize },
+    { group: "novels",      title: "Files",                         render: renderNovels },
+    ...(hasCap("modernize") ? [{ group: "compression", title: "Modernize (JXL / AVIF)", render: renderModernize }] : []),
     { group: "compression", title: "LINE Webtoon Recompress",       render: renderWebtoon },
     { group: "network",     title: "Resource Limits",               render: renderResourceLimits },
     { group: "network",     title: "Network Settings",              render: renderNetworkBasic },
@@ -2849,13 +2930,16 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
     { group: "search",      title: "Search Options",                render: renderSearch },
     { group: "search",      title: "Search Sources",                render: renderSearchSources },
     { group: "library",     title: "Library & Update Checks",       render: renderLibrary },
-    ...syncSettingsSections({
+    // No electronAPI = the dev gallery (src/dev/SyncGallery.jsx), which shows Sync.
+    ...(hasCap("deviceSync") || !window.electronAPI ? syncSettingsSections({
       local, set, settings, sync, ops: syncOps,
       library: { entries: libraryEntries || [], loading: !!libraryLoading, load: loadLibrary },
-    }),
+    }) : []),
   ];
 
-  const activeCat = CATEGORIES.find((c) => c.id === activeCategory) || CATEGORIES[0];
+  // A category whose every section this platform lacks (Sync on Android) leaves the nav.
+  const categories = CATEGORIES.filter((c) => SECTIONS.some((s) => s.group === c.id));
+  const activeCat = categories.find((c) => c.id === activeCategory) || categories[0];
   const activeSections = SECTIONS.filter((s) => s.group === activeCat.id);
   const ActiveIcon = activeCat.icon;
 
@@ -2873,7 +2957,7 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
           className="shrink-0 border-r overflow-y-auto py-3 px-2"
           style={{ width: "clamp(176px, calc(144px + 3vw), 208px)" }}
         >
-          {CATEGORIES.map((cat) => {
+          {categories.map((cat) => {
             const Icon = cat.icon;
             const isActive = cat.id === activeCategory;
             const count = SECTIONS.filter((s) => s.group === cat.id).length;
@@ -2927,7 +3011,7 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
                 </span>
                 {activeCat.label}
               </h2>
-              <p className="mt-2 text-[12.5px] text-muted-foreground">{activeCat.desc}</p>
+              <p className="mt-2 text-[12.5px] text-muted-foreground">{(hasCap("libraryFolderPicker") && activeCat.folderPickerDesc) || activeCat.desc}</p>
             </div>
 
             {/* Each section: its <SectionHeader> (from the registry title)
@@ -2948,8 +3032,8 @@ export default function SettingsTab({ settings, onSave, searchSiteHealth = {}, i
           the Reset stays a plain outline Button. Pinned full-width under
           both panes so Save is reachable from every category. */}
       <div className="flex-shrink-0 p-4 border-t bg-background/80 backdrop-blur-sm flex gap-2">
-        <SaveSettingsButton dirty={dirty} onSave={handleSave} />
-        <Button variant="outline" onClick={handleReset}>
+        <SaveSettingsButton dirty={dirty} loading={!settingsLoaded} onSave={handleSave} />
+        <Button variant="outline" onClick={handleReset} title="Reset to defaults" aria-label="Reset to defaults">
           <RotateCcw className="w-4 h-4" />
         </Button>
       </div>

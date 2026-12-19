@@ -10,7 +10,7 @@
 //     so "grab 1-3 now, the rest later" doesn't require crossing anything out.
 //
 //   CROSS OUT — click the ×. Writes .aio_series.json:chapters_ignored (via
-//     useUpdateCheck.setRowIgnored → main's set-chapters-ignored IPC). Survives
+//     useUpdateCheck.setRowIgnored → aio_core/library/writes.py set_ignored). Survives
 //     app restarts. The chapter keeps being REPORTED by every future check —
 //     struck through, with an undo arrow — but no download button will ever
 //     queue it until it is restored.
@@ -45,7 +45,8 @@ import { cn } from "@/lib/utils";
 // these chips); it only changes the words.
 // No `onCrossOut` → no cross-out button: LibraryTab's "Get volumes" browse
 // view passes none, because a cross-out there would write a volume block and
-// so make a chapter-only series track volumes (series-ledger.js trackedKinds).
+// so make a chapter-only series track volumes (aio_core/library/ledger_view.py
+// tracked_kinds).
 function ChapterChip({ chapter, state, onToggle, onCrossOut, onRestore, disabled, noun = "chapter" }) {
   const ignored = state === "ignored";
   const on = state === "on";
@@ -227,8 +228,9 @@ export default function ChapterChips({
 // minus what the user unticked. Exported so UpdatesCenter's per-row button,
 // its "Queue all" footer and LibraryTab's detail view all answer the question
 // the same way — a second copy of this one-liner is how they would drift.
-// Crossed-out chapters are already absent from `chapters` (main.js splits them
-// off into ignoredChapters), so they need no filtering here.
+// Crossed-out chapters are already absent from `chapters` (the core splits them
+// off into ignoredChapters: aio_core/library/update_check.py), so they need no
+// filtering here.
 export function selectedChapters(chapters, deselected) {
   if (!chapters || chapters.length === 0) return [];
   if (!deselected || deselected.size === 0) return [...chapters];

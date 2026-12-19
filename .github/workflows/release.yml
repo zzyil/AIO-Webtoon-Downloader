@@ -17,9 +17,9 @@
 #             why the matrix exists.
 #   android — the Chaquopy port's release APK plus its android-latest.json
 #             update feed. Its own job rather than a fourth matrix leg: it
-#             shares no step with the Electron builds (Gradle + the Android
-#             SDK + a build Python, not npm) and it is the only job that
-#             touches signing secrets. `release` NEEDS it, deliberately —
+#             builds with Gradle, the Android SDK and a build Python (npm only
+#             for the React renderer the APK bundles), and it is the only job
+#             that touches signing secrets. `release` NEEDS it, deliberately —
 #             see ANDROID below.
 #   release — fires on tag push AND on workflow_dispatch. Downloads the
 #             per-OS artifacts and attaches them to a draft release. The
@@ -51,7 +51,7 @@
 #     script's location, but we set AIO_SOURCE_DIR explicitly anyway —
 #     the env var is the documented contract and it survives any future
 #     refactor of the script's path resolution.
-#   - AUTO-UPDATE (opt-in, UI-source/electron/updater.js): installed apps
+#   - AUTO-UPDATE (on by default, UI-source/electron/updater.js): installed apps
 #     poll this repo's *published* releases via electron-updater. Two build
 #     steps below feed that: the version stamp (a DATE-BASED version derived
 #     from the release commit by UI-source/scripts/ci-date-version.js — the
@@ -63,7 +63,7 @@
 #     the newest commit: versions grow with committer time, clients never
 #     downgrade, and GitHub's /releases/latest sorts by the tagged
 #     commit's created_at, not by publish time.
-#   - ANDROID (opt-in self-update, android/app/src/main/java/com/aio/downloader/
+#   - ANDROID (self-update, on by default; android/app/src/main/java/com/aio/downloader/
 #     core/AppUpdater.kt): the APK's own updater polls
 #     /releases/latest/download/android-latest.json on whichever repo built it,
 #     the same "feed = the building repo" rule the Electron half uses. That feed
@@ -304,7 +304,7 @@ jobs:
       # Every step therefore has to see the same value, or assembleRelease and
       # printVersion would disagree about what the feed's `abis` field means.
       # Real devices are arm64; x86_64 is the emulator, and dropping it takes
-      # the APK from 76.79 MB to 50.24 MB (measured, both variants).
+      # about 28 MB off the 72 MB two-ABI APK.
       AIO_ABIS: arm64-v8a
       # The Android half of "Point update feed at this repo": a fork-built APK
       # polls the fork's releases, upstream's polls upstream's.
@@ -322,6 +322,19 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: gradle
+
+      # The APK bundles the desktop's React renderer: app/build.gradle.kts's
+      # buildWebUi<Variant> task runs UI-source's own Vite, so Node and
+      # UI-source's node_modules must exist before Gradle (grep BuildWebUiTask).
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: UI-source/package-lock.json
+
+      - name: Install UI-source npm dependencies
+        working-directory: UI-source
+        run: npm ci
 
       - uses: actions/setup-python@v6
         id: buildpython

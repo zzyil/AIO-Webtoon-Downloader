@@ -7,10 +7,12 @@ import zipfile
 from decimal import Decimal, InvalidOperation
 from typing import Dict, List, Optional, Set
 
-# Both stdlib-only at import time (series_ledger loads `sites` lazily, and only
-# to WRITE), so this module stays cheap for the Android and CLI scanners.
+# Both load only the stdlib and stdlib-only root modules, never `sites`, so this
+# module stays cheap for its users: aio-dl.py (--scan-library, --update-all),
+# gui.py and api.py. The app's Library tab has its own scan
+# (aio_core/library/scan.py).
 import series_ledger
-from item_kinds import CHAPTER, RAW_VOLUME_DIR_RE, VOLUME, parse_volume_number_from_name
+from item_kinds import CHAPTER, NOVEL, RAW_VOLUME_DIR_RE, VOLUME, parse_volume_number_from_name
 
 
 SAVED_PARAMS_FILE = "download_params.json"
@@ -207,6 +209,14 @@ def build_update_chapters_arg(chapter_numbers: Set[Decimal]) -> str:
     if _is_integral(latest):
         return f"{int(latest) + 1}-"
     return f"{format_chapter_number(latest)}-"
+
+
+def novel_update_argv(entry: Dict, output_dir: str) -> List[str]:
+    """aio-dl.py flags (no interpreter, script or URL) that bring a novel up to
+    date. Its layout and translation are stored with its books (novels/run.py), so
+    only the place and the language are named. Shared like volume_update_argv."""
+    return ["--chapters", "all", "--format", "epub", "--language", entry.get("language") or "en",
+            "--output-dir", output_dir, "--series-dir", entry["folder"]]
 
 
 def volume_update_argv(entry: Dict, output_dir: str) -> Optional[List[str]]:
@@ -459,17 +469,21 @@ def list_saved_books(folder: str) -> List[str]:
 # under-report on both halves — the 59-chapter folder said "5 new" forever while
 # its 5-chapter fork said "59 new".
 #
-# aio-dl.py:allocate_series_output_dir now prevents new forks. These helpers are
-# for the ones already on disk: an update check that treats a group as ONE
-# series diffs against the union of what the members hold, so a forked library
-# reports the truth until the user merges the folders.
+# aio-dl.py:allocate_series_output_dir now prevents new forks. series_identity_key
+# is for the ones already on disk: scan_library reports it as `series_key`, so a
+# caller can tell that two folders are one series. The app's update check, which
+# checks such a group as ONE series, lives in aio_core/library/update_check.py.
 #
-# MIRROR TWINS — three implementations of one rule, because the desktop scans
-# the library in JS and cannot import this:
-#   * UI-source/electron/library.js — seriesIdentityKey / groupEntriesBySeries
+# MIRROR TWINS — implementations of one rule (the app core's keep JS semantics,
+# so they don't import this):
+#   * aio_core/library/scan.py      — series_identity_key (the app's library scan,
+#                                     desktop and Android)
+#   * aio_core/library/update_check.py — group_entries_by_series / _primary_rank
+#   * UI-source/electron/shared/series-identity.js — seriesIdentityKey (Device Sync)
 #   * aio-dl.py                     — _series_identity_matches / _series_folder_sort_key
-#   * here                          — the Android + CLI scanner
-# Grep seriesIdentityKey if you change the matching or the primary rule.
+#   * here                          — the CLI scan (--scan-library), gui.py, api.py
+# Grep series_identity_key and seriesIdentityKey if you change the matching or
+# the primary rule.
 # ──────────────────────────────────────────────────────────────────
 
 
@@ -512,74 +526,6 @@ def series_identity_key(meta: Optional[Dict]) -> Optional[str]:
     return None
 
 
-def _series_payload_count(folder: str, entry: Dict) -> int:
-    """Archives at the folder root plus --format none chapter dirs.
-
-    Computed lazily by the grouper — only groups with more than one member need
-    a primary, and those are rare — so the extra listdir is not paid per series.
-    """
-    count = int(entry.get("files") or 0)
-    try:
-        images_dir = os.path.join(folder, "images")
-        count += sum(
-            1
-            for name in os.listdir(images_dir)
-            if name.lower().startswith(("chapter_", "ch_"))
-            and os.path.isdir(os.path.join(images_dir, name))
-        )
-    except OSError:
-        pass
-    return count
-
-
-def _primary_sort_key(entry: Dict) -> tuple:
-    # Richest first: a fork's new chapters belong beside the bulk of the series,
-    # not in the husk, so the fullest folder is the one the update check reports
-    # under and the one a queued download targets. Twin of aio-dl.py's
-    # _series_folder_sort_key — keep the three tiers and their order in step.
-    meta = entry.get("series_meta") or {}
-    n_downloaded = len(meta.get("chapters_downloaded") or [])
-    n_files = _series_payload_count(entry.get("folder") or "", entry)
-    return (
-        -(1 if (n_files or n_downloaded) else 0),
-        -n_downloaded,
-        -n_files,
-        str(entry.get("name") or ""),
-    )
-
-
-def group_entries_by_series(entries: List[Dict]) -> List[Dict]:
-    """Collapse scan_library output into one group per series.
-
-    Returns [{key, primary, members}] in the input's order of first appearance.
-    An entry with no identity key is its own single-member group, so callers can
-    iterate groups uniformly instead of special-casing ungroupable folders.
-    """
-    order: List[Optional[str]] = []
-    buckets: Dict[Optional[str], List[Dict]] = {}
-    for index, entry in enumerate(entries):
-        key = series_identity_key(entry.get("series_meta"))
-        # None is not a shared bucket — every unidentifiable folder gets its own.
-        bucket_key = key if key else f"solo:{index}"
-        if bucket_key not in buckets:
-            buckets[bucket_key] = []
-            order.append(bucket_key)
-        buckets[bucket_key].append(entry)
-
-    groups: List[Dict] = []
-    for bucket_key in order:
-        members = buckets[bucket_key]
-        primary = members[0] if len(members) == 1 else sorted(members, key=_primary_sort_key)[0]
-        groups.append(
-            {
-                "key": bucket_key,
-                "primary": primary,
-                "members": members,
-            }
-        )
-    return groups
-
-
 def scan_library(root: str) -> List[Dict]:
     entries: List[Dict] = []
     if not os.path.isdir(root):
@@ -614,6 +560,11 @@ def scan_library(root: str) -> List[Dict]:
         tracked = series_ledger.tracked_kinds(
             series_meta, volume_files_present=bool(volume_files)
         )
+        novel = series_ledger.novel_block(series_meta)
+        if novel is not None:
+            # Numbers in its file names are places in a list, not chapter numbers.
+            chapter_numbers, volume_numbers, latest = set(), set(), None
+            saved.update({k: v for k, v in novel.items() if k in ("format", "language")})
 
         book_files = list_saved_books(folder)
         total_size = 0
@@ -634,7 +585,7 @@ def scan_library(root: str) -> List[Dict]:
                 "series_meta": series_meta,
                 # Duplicate detection, for callers that don't want to re-derive
                 # it: series_key groups forks of the SAME page on the same site
-                # (grep seriesIdentityKey), anilist_id is the weaker cross-site
+                # (grep series_identity_key), anilist_id is the weaker cross-site
                 # hint used only to WARN, never to merge automatically.
                 "series_key": series_identity_key(series_meta),
                 "anilist_id": series_meta.get("anilist_id"),
@@ -644,7 +595,7 @@ def scan_library(root: str) -> List[Dict]:
                 "status": saved.get("status"),
                 "authors": saved.get("authors", []),
                 "genres": saved.get("genres", []),
-                "chapters": len(chapter_numbers),
+                "chapters": len(chapter_numbers) if novel is None else int(novel.get("units") or 0),
                 "highest_contiguous": highest_contiguous_whole_chapter(chapter_numbers),
                 "latest_chapter": format_chapter_number(latest) if latest is not None else "",
                 "chapter_numbers": chapter_numbers,
@@ -652,7 +603,7 @@ def scan_library(root: str) -> List[Dict]:
                 # Which kinds an update should fetch, chapter first (grep
                 # _build_update_children in aio-dl.py). A volume-only series
                 # has no chapter entry here, so it never gets a chapter update.
-                "tracked_kinds": [k for k in (CHAPTER, VOLUME) if k in tracked],
+                "tracked_kinds": [k for k in (CHAPTER, VOLUME, NOVEL) if k in tracked],
                 "volumes": len(volume_numbers),
                 "volume_numbers": volume_numbers,
                 "next_volume_update": build_update_chapters_arg(volume_numbers),

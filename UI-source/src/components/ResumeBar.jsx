@@ -10,17 +10,23 @@
 // the restored params, so you can switch from PDF to EPUB
 // (or any other format) when resuming without re-downloading.
 //
+// A novel (kind "novel") is always EPUB and keeps its files' layout, so it has no
+// format choice; "Put N in the book" ends it with what is downloaded.
+//
 // Props (from useDownloader):
-//   resumable: [{ hid, tmpDir, kind, params, cachedChapters, url, title }]
+//   resumable: [{ hid, tmpDir, kind, params, cachedChapters, url, title, format, epubLayout }]
 //   onResume:  ({ url, tmpDir, format, epubLayout }) => void
 //   onDelete:  (tmpDir) => void
 //   onRefresh: () => void
+//   onStartDownload: (url, {recipe}) => void   ("Put N in the book")
 // ============================================================
 
 import React, { useState } from "react";
 import { Button, Badge } from "@/components/ui/primitives";
 import { Play, Trash2, ChevronUp, ChevronDown, RefreshCw } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { platformDefault } from "@/lib/platform";
+import { localRecipe } from "@/lib/novel";
 
 // ── CONFIGURABLE: available output formats ──
 const FORMATS = [
@@ -30,7 +36,9 @@ const FORMATS = [
   { value: "none", label: "Images" },
 ];
 
-export default function ResumeBar({ resumable, onResume, onDelete, onRefresh }) {
+export default function ResumeBar({ resumable, onResume, onDelete, onRefresh, onStartDownload, settings }) {
+  // The last-resort format below: the platform's (Android CBZ), else "pdf".
+  const fallbackFormat = platformDefault(settings, "format", "pdf");
   const [expanded, setExpanded] = useState(false);
   // Per-item URL input (for items missing a URL)
   const [urlInputs, setUrlInputs] = useState({});
@@ -58,19 +66,19 @@ export default function ResumeBar({ resumable, onResume, onDelete, onRefresh }) 
   // Lookup chain (most recent → fallback):
   //   1. formatOverrides[hid] — user picked a different format from the
   //      dropdown for this resume (lets you switch PDF→EPUB on resume).
-  //   2. item.format — top-level field populated by downloader.scanResumable
-  //      from run_meta.json (which aio-dl.py writes on every run with the
+  //   2. item.format — top-level field populated by the core's resume scan
+  //      (aio_core/resumable.py scan) from run_meta.json (which aio-dl.py writes on every run with the
   //      original --format value).
   //   3. item.params?.format — historic fallback. run_params.json
   //      DELIBERATELY omits format (see aio-dl.py:get_behavior_params), so
   //      this branch is only useful for legacy tmp folders where some other
   //      tool wrote params with the field.
-  //   4. "pdf" — last-resort safety net.
+  //   4. the platform's default format ("pdf" on desktop) — last-resort safety net.
   const getFormat = (item) =>
-    formatOverrides[item.tmpDir] || item.format || item.params?.format || "pdf";
+    formatOverrides[item.tmpDir] || item.format || item.params?.format || fallbackFormat;
 
   const getEpubLayout = (item) =>
-    epubLayouts[item.tmpDir] || "vertical";
+    epubLayouts[item.tmpDir] || item.epubLayout || "vertical";
 
   const handleResume = (item) => {
     const url = item.params?.url || item.url || urlInputs[item.tmpDir];
@@ -87,9 +95,10 @@ export default function ResumeBar({ resumable, onResume, onDelete, onRefresh }) 
       url,
       tmpDir: item.tmpDir,
       format,
-      epubLayout: format === "epub" ? getEpubLayout(item) : undefined,
+      epubLayout: format === "epub" && item.kind !== "novel" ? getEpubLayout(item) : undefined,
       // Threaded so a queued resume card shows a name + cached-chapter count.
-      // (useDownloader falls back to params?.title, but callers don't pass params.)
+      // (the core's resume, aio_core/queue.py, falls back to params?.title,
+      // but callers don't pass params.)
       title: item.params?.title || item.title,
       cachedChapters: item.cachedChapters,
     });
@@ -176,6 +185,7 @@ export default function ResumeBar({ resumable, onResume, onDelete, onRefresh }) 
       {expanded && (
         <div className="px-4 pb-3 space-y-2 max-h-56 overflow-y-auto animate-slide-up">
           {resumable.map((item) => {
+            const novel = item.kind === "novel";
             const currentFormat = getFormat(item);
             // Same lookup chain as getFormat() but WITHOUT the user override —
             // this is "what format was the original run?", not "what will we
@@ -186,7 +196,7 @@ export default function ResumeBar({ resumable, onResume, onDelete, onRefresh }) 
             // Without `item.format` here, the "was X" indicator misfires
             // whenever run_meta exposes a non-default format and the user
             // hasn't manually overridden — e.g. a CBZ resume showing "was PDF".
-            const originalFormat = item.format || item.params?.format || "pdf";
+            const originalFormat = item.format || item.params?.format || fallbackFormat;
             const isFormatChanged = currentFormat !== originalFormat;
             const hasUrl = !!(item.params?.url || item.url);
             const showUrlInput = urlInputs.hasOwnProperty(item.tmpDir);
@@ -218,6 +228,12 @@ export default function ResumeBar({ resumable, onResume, onDelete, onRefresh }) 
                   </div>
 
                   {/* Format selector + info tags */}
+                  {novel ? (
+                    <div className="mt-1.5 flex gap-2">
+                      <Badge variant="secondary" className="text-[10px]">Novel</Badge>
+                      <Badge variant="secondary" className="text-[10px]">EPUB</Badge>
+                    </div>
+                  ) : (
                   <div className="flex items-center gap-2 mt-1.5 flex-wrap">
                     {/* Format dropdown — lets you change the output format before resuming */}
                     <select
@@ -283,6 +299,7 @@ export default function ResumeBar({ resumable, onResume, onDelete, onRefresh }) 
                       </Badge>
                     ))}
                   </div>
+                  )}
 
                   {/* URL input — shown when Resume clicked but no URL known */}
                   {showUrlInput && (
@@ -293,7 +310,7 @@ export default function ResumeBar({ resumable, onResume, onDelete, onRefresh }) 
                         onChange={(e) =>
                           setUrlInputs((prev) => ({ ...prev, [item.tmpDir]: e.target.value }))
                         }
-                        placeholder="Paste the manga URL to resume…"
+                        placeholder="Paste the series URL to resume…"
                         className={cn(
                           "flex-1 h-7 px-2 rounded border border-input bg-background",
                           "text-xs font-mono placeholder:text-muted-foreground",
@@ -341,6 +358,19 @@ export default function ResumeBar({ resumable, onResume, onDelete, onRefresh }) 
                     <Play className="w-3 h-3" />
                     Resume
                   </Button>
+                  {novel && item.cachedChapters > 0 && onStartDownload && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-xs"
+                      title="Puts the downloaded chapters into the book and downloads nothing more"
+                      onClick={() => onStartDownload(item.params?.url || item.url || "", {
+                        recipe: localRecipe({ hid: item.hid, title: item.params?.title || item.title }),
+                      })}
+                    >
+                      Put {item.cachedChapters} in the book
+                    </Button>
+                  )}
                   <Button
                     variant="ghost"
                     size="sm"

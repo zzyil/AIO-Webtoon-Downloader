@@ -61,7 +61,8 @@ export default {
 
       // ── Font families ──
       fontFamily: {
-        sans: ['"DM Sans"', "system-ui", "sans-serif"],
+        // Bundled by src/main.jsx (@fontsource-variable/dm-sans registers "DM Sans Variable").
+        sans: ['"DM Sans Variable"', "system-ui", "sans-serif"],
         mono: ['"JetBrains Mono"', '"Cascadia Code"', "monospace"],
       },
 
@@ -94,5 +95,15 @@ export default {
     },
   },
 
-  plugins: [],
+  // Touch variants (plan android-shared-ui §16.9; the tablet's WebView, or a
+  // touchscreen laptop): `coarse:` = the primary pointer is a finger (bigger
+  // hit areas, primitives.jsx), `nohover:` = nothing can hover, so a control
+  // shown only on hover must show always. Media variants are emitted after the
+  // plain utilities, so `coarse:h-10` beats a caller's `h-7` there.
+  plugins: [
+    ({ addVariant }) => {
+      addVariant("coarse", "@media (pointer: coarse)");
+      addVariant("nohover", "@media (hover: none)");
+    },
+  ],
 };

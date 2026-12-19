@@ -509,7 +509,7 @@ class PythonSetup {
     // PBS install_only ships a normal lib/python3.13/site-packages tree, so
     // pip writes there by default — no ._pth surgery, no VC++ DLLs needed.
     // The pythonSrcDir gets onto sys.path via PYTHONPATH at spawn time
-    // (set in main.js initDownloader / _checkSeriesUpdates / Searcher),
+    // (main.js buildPythonEnv),
     // which the standard CPython interpreter respects (unlike Windows embed).
     // We DO still verify the interpreter starts so Step 4+ get a clean baseline.
     if (process.platform !== "win32") {

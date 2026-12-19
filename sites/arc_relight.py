@@ -10,7 +10,6 @@ class ArcRelightSiteHandler(AssortedScansSiteHandler):
     # the page itself lacks an Author/Artist/Status field. After the parent's
     # 2026-05-19 DOM fallback pass, authors/artists/status STILL stay empty
     # for arc-relight series — that's a site limitation, not a parser bug.
-    # See dry_run_komikku_findings.md §C.
     name = "arcrelight"
     domains = ("arc-relight.com", "www.arc-relight.com")
     _BASE_URL = "https://arc-relight.com"

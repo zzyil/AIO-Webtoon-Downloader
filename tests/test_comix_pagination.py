@@ -168,14 +168,18 @@ def test_scrape_error_is_a_runtime_error():
 
 
 def test_cli_prints_remediation_for_comix_errors_instead_of_traceback():
-    """Structural guard on aio-dl.py's __main__ block: both comix exceptions
-    must be routed to the clean-exit branch. Without it the user gets a Python
-    traceback whose actionable message is buried."""
+    """Structural guard on aio-dl.py's CLI entry: both comix exceptions must be
+    routed to the clean-exit branch. Without it the user gets a Python
+    traceback whose actionable message is buried. The branch lives in
+    _run_cli(), which the __main__ block wraps (so --events-jsonl can emit an
+    exit record for any exception); both halves are checked."""
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     src = open(os.path.join(here, "aio-dl.py"), encoding="utf-8").read()
-    tail = src[src.index('if __name__ == "__main__":'):]
-    assert "ComixWafChallengeError" in tail
-    assert "ComixChapterScrapeError" in tail
+    main = src[src.index('if __name__ == "__main__":'):]
+    assert "_run_cli()" in main
+    body = src[src.index("def _run_cli("):src.index('if __name__ == "__main__":')]
+    assert "ComixWafChallengeError" in body
+    assert "ComixChapterScrapeError" in body
 
 
 # -------------------------------------------------------------- group_id parse

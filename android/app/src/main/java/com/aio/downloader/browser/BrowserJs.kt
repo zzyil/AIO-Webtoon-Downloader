@@ -4,7 +4,7 @@ package com.aio.downloader.browser
  * The pure half of the WebView browser backend: the JavaScript this app injects
  * into pages, and the "is this a bot check?" rule.
  *
- * NO ANDROID IMPORTS, on purpose — the same reason core/LogFilter.kt has none.
+ * NO ANDROID IMPORTS, on purpose.
  * The fiddly parts of a browser bridge are string construction and pattern
  * matching, and both are testable with `gradlew :app:testDebugUnitTest` and no
  * device in the loop. Everything that genuinely needs a WebView lives next door
@@ -86,10 +86,14 @@ const val CHALLENGE_PROBE_JS: String = """
 () => {
   const d = document;
   const body = d.body ? (d.body.innerText || '') : '';
-  const marker = !!d.querySelector(
-    '#challenge-form, #challenge-running, #cf-chl-widget, [id^="cf-chl"], script[src*="challenge-platform"]'
+  // _cf_chl_opt: the check's own settings. Not any challenge-platform script: pages
+  // behind Cloudflare without a check load one too (.../scripts/jsd/main.js).
+  const marker = !!window._cf_chl_opt || !!d.querySelector(
+    '#challenge-form, #challenge-running, #cf-chl-widget, [id^="cf-chl"], ' +
+    'script[src*="challenge-platform"]:not([src*="/jsd/"])'
   );
-  return { title: d.title || '', text: body.slice(0, 4000), marker: marker, url: location.href };
+  return { title: d.title || '', text: body.slice(0, 4000), marker: marker, url: location.href,
+           loading: d.readyState === 'loading' };
 }
 """
 
@@ -107,6 +111,18 @@ val CHALLENGE_PHRASES: List<String> = listOf(
     "cf_chl_opt",
     "challenge-platform",
 )
+
+/**
+ * Cloudflare's "Sorry, you have been blocked" page: a refusal, with nothing to pass.
+ * Ask before [looksLikeChallenge], which its "Ray ID" also satisfies.
+ */
+fun looksLikeBlock(text: String): Boolean {
+    val t = text.lowercase()
+    return "you have been blocked" in t && "cloudflare ray id" in t
+}
+
+/** An HTTP status that means the site is down. 503 is not one: Cloudflare serves checks with it (as with 403 and 429). */
+fun isServerDown(status: Int): Boolean = status in 500..599 && status != 503
 
 /**
  * True when the loaded page is an anti-bot interstitial rather than content.
@@ -129,13 +145,34 @@ fun looksLikeChallenge(title: String, text: String, marker: Boolean): Boolean {
     return CHALLENGE_PHRASES.any { it in haystack }
 }
 
+/** What a page that may be behind a check shows. Down: past the check, but the site's own server failed. */
+enum class PageState { Loading, Check, Blocked, Down, Passed }
+
+/**
+ * [CHALLENGE_PROBE_JS]'s answer as one verdict. Order matters: Cloudflare's page
+ * for a server that is down, and its block page, both name a "Ray ID", which
+ * [looksLikeChallenge] takes for a check. [httpStatus]: 0 when the page came without an error.
+ */
+fun pageState(title: String, text: String, marker: Boolean, loading: Boolean, httpStatus: Int): PageState = when {
+    marker -> PageState.Check
+    isServerDown(httpStatus) -> PageState.Down
+    looksLikeBlock(text) -> PageState.Blocked
+    looksLikeChallenge(title, text, marker = false) -> PageState.Check
+    loading || (title.isBlank() && text.isBlank()) -> PageState.Loading
+    else -> PageState.Passed
+}
+
+/** The cf_clearance in a raw `a=b; c=d` cookie header, or "". */
+fun clearanceIn(cookies: String): String =
+    cookies.split(';').map { it.trim() }.firstOrNull { it.startsWith("cf_clearance=") }?.substringAfter('=').orEmpty()
+
 private const val CHALLENGE_MAX_BODY_CHARS = 2_000
 
 /**
  * Quote [raw] as a JavaScript string literal.
  *
- * Hand-rolled rather than `JSONObject.quote` so this file stays Android-free and
- * unit-testable — org.json's desktop stub throws "Stub!" under a plain JVM test.
+ * Hand-rolled rather than `JSONObject.quote`, which on Android leaves U+2028 and
+ * U+2029 unescaped (see below).
  *
  * Two escapes beyond the obvious ones, both of which turn a valid payload into a
  * syntax error at injection time if omitted: U+2028/U+2029 are legal inside a
@@ -168,8 +205,8 @@ fun jsQuote(raw: String): String {
  * Host of [url]: scheme, userinfo, port, path and query stripped. A bare
  * authority with no scheme works too. Empty input comes back empty.
  *
- * Only ever used for identity — keying the "already asked this host" set and
- * titling the verification notification — so it does not need to be a URL
+ * Only ever used for identity — keying the "already asked this host" set — and
+ * for naming the site to the user and the log, so it does not need to be a URL
  * parser, and deliberately is not one.
  */
 fun hostOf(url: String): String {

@@ -18,6 +18,8 @@ _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
+pytest.register_assert_rewrite("tests.novel_site_contract")  # not a test_*.py, so its asserts would explain nothing
+
 # No test may launch a browser. Every mangafire.to API read runs inside a
 # Chromium page (sites/mangafire_vrf.py), so ANY test that calls a MangaFire
 # handler method would otherwise boot a real browser and hit the network —
@@ -34,8 +36,8 @@ def _no_interactive_solve_leak():
     """Every test starts with the Cloudflare-solve permission off, as a fresh
     desktop process does. aio-dl.py main() grants it for the rest of its context
     with no undo (sites/crawlee_utils.allow_interactive_solving_for_this_run),
-    which is safe in the shipped hosts (one process per download; Android scopes
-    every main() call) but leaked across tests here: after any in-process
+    which is safe in the shipped hosts (every engine job is its own process, on
+    desktop and Android) but leaked across tests here: after any in-process
     main() test, tests/test_mangafire_vrf.py's background-op and permission
     tests read the grant and failed only in a full-suite run. reset() restores
     the value from before the test, whatever the test set after it."""
@@ -45,3 +47,14 @@ def _no_interactive_solve_leak():
         yield
     finally:
         _INTERACTIVE_SOLVE.reset(token)
+
+
+@pytest.fixture(autouse=True)
+def _no_site_check_leak():
+    """Every test starts with no Cloudflare check on record. sites/cf_state.py is
+    process-wide, which is per job in the app; here a check recorded by one
+    test made a later in-process --list-chapters report it."""
+    from sites import cf_state
+    cf_state.reset()
+    yield
+    cf_state.reset()

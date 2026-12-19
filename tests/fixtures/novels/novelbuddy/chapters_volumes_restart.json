@@ -1,0 +1,96 @@
+{
+ "success": true,
+ "data": {
+  "chapters": [
+   {
+    "id": "8d4RGmr8",
+    "url": "/titles/KY5OE529-mushoku-tensei/8d4RGmr8-table-burned-low-while-2019-xmas-ss",
+    "name": "Table Burned Low While (2019 Xmas SS)",
+    "slug": "table-burned-low-while-2019-xmas-ss",
+    "views": 626,
+    "comments_count": 0,
+    "updated_at": "2023-02-26T06:11:39.000Z",
+    "number": 285,
+    "cv": 1796870167818
+   },
+   {
+    "id": "2pdWEQg2",
+    "url": "/titles/KY5OE529-mushoku-tensei/2pdWEQg2-volume-24-the-table-burned",
+    "name": "Volume 24 The Table Burned",
+    "slug": "volume-24-the-table-burned",
+    "views": 626,
+    "comments_count": 0,
+    "updated_at": "2023-02-26T06:11:39.000Z",
+    "number": 284,
+    "cv": 1796870167818
+   },
+   {
+    "id": "2WQrRdxY",
+    "url": "/titles/KY5OE529-mushoku-tensei/2WQrRdxY-volume-2-chapter-1-on-the-table",
+    "name": "Volume 2 Chapter 1 — On The Table",
+    "slug": "volume-2-chapter-1-on-the-table",
+    "views": 558,
+    "comments_count": 0,
+    "updated_at": "2023-02-26T06:05:28.000Z",
+    "number": 15,
+    "cv": 1796870167818
+   },
+   {
+    "id": "DoQRJOG8",
+    "url": "/titles/KY5OE529-mushoku-tensei/DoQRJOG8-volume-2-prologue",
+    "name": "Volume 2 Prologue",
+    "slug": "volume-2-prologue",
+    "views": 534,
+    "comments_count": 0,
+    "updated_at": "2023-02-26T06:05:28.000Z",
+    "number": 14,
+    "cv": 1796870167818
+   },
+   {
+    "id": "2qaWPdW2",
+    "url": "/titles/KY5OE529-mushoku-tensei/2qaWPdW2-volume-1-cat-chapter-slept-near-the-old-window",
+    "name": "Volume 1 Cat Chapter — Slept Near The Old Window",
+    "slug": "volume-1-cat-chapter-slept-near-the-old-window",
+    "views": 534,
+    "comments_count": 0,
+    "updated_at": "2023-02-26T06:05:28.000Z",
+    "number": 13,
+    "cv": 1796870167818
+   },
+   {
+    "id": "Y5OX4zl2",
+    "url": "/titles/KY5OE529-mushoku-tensei/Y5OX4zl2-volume-1-chapter-2-grey-cat",
+    "name": "Volume 1 Chapter 2 — Grey Cat",
+    "slug": "volume-1-chapter-2-grey-cat",
+    "views": 1002,
+    "comments_count": 0,
+    "updated_at": "2023-02-26T06:05:14.000Z",
+    "number": 3,
+    "cv": 1796870167818
+   },
+   {
+    "id": "8a5RGdb8",
+    "url": "/titles/KY5OE529-mushoku-tensei/8a5RGdb8-volume-1-chapter-1-while-a-grey-cat-slept",
+    "name": "Volume 1 Chapter 1 — While A Grey Cat Slept?",
+    "slug": "volume-1-chapter-1-while-a-grey-cat-slept",
+    "views": 1315,
+    "comments_count": 0,
+    "updated_at": "2023-02-26T06:05:14.000Z",
+    "number": 2,
+    "cv": 1796870167818
+   },
+   {
+    "id": "YO1yqlA2",
+    "url": "/titles/KY5OE529-mushoku-tensei/YO1yqlA2-volume-1-prologue",
+    "name": "Volume 1 Prologue",
+    "slug": "volume-1-prologue",
+    "views": 2480,
+    "comments_count": 1,
+    "updated_at": "2023-02-26T06:05:14.000Z",
+    "number": 1,
+    "cv": 1796870167818
+   }
+  ]
+ },
+ "message": "Chapter list retrieved successfully"
+}

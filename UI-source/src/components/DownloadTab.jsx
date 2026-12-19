@@ -22,6 +22,11 @@
 // scanlation groups. The format choice is shared with chapters (user decision
 // 2026-11-06).
 //
+// NOVELS. Start on a single link that leads or may lead to a novel (lib/novel.js
+// novelLink) opens novels/NovelDialog.jsx, which reads it and waits for the choices
+// (user decision 2026-12-18). On a site where only reading tells ("maybe"), a comic
+// link is then queued as the normal download it would have been.
+//
 // SCROLL FIX: The form area uses flex-1 + overflow-y-auto so
 // it scrolls when content is taller than the window. The Start
 // button stays pinned at the bottom with flex-shrink-0.
@@ -32,7 +37,7 @@ import {
   Button, Input, Textarea, Label, Switch, Slider, Select,
   Checkbox, SectionHeader, Collapsible, Badge,
 } from "@/components/ui/primitives";
-import { Download, Lock, Sparkles, MonitorPlay, LogIn } from "lucide-react";
+import { BookOpen, Download, Lock, Sparkles, MonitorPlay, LogIn } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { LANGUAGES } from "@/lib/constants";
 import {
@@ -41,18 +46,17 @@ import {
   recompressAllowed as isRecompressAllowed,
 } from "@/lib/downloadForm";
 import { useSiteCapabilities, volumesSupportedForUrl } from "@/lib/siteCapabilities";
+import { novelLink } from "@/lib/novel";
 import ItemKindSwitch from "./ItemKindSwitch";
+import NovelDialog from "./novels/NovelDialog";
+import { hasCap } from "@/lib/platform";
 
 const FORMATS = [
   { value: "pdf", label: "PDF", desc: "Tablet reading" },
   { value: "epub", label: "EPUB", desc: "E-reader" },
   { value: "cbz", label: "CBZ", desc: "Comic archive" },
-  // The "Images only" promise is honored by the format-button onClick
-  // below (and SettingsTab's Format select), which auto-enables
-  // keepImages whenever format=none is picked. aio-dl.py:6196 silently
-  // `pass`es on format==none — without the auto-enable, this label
-  // produced an empty manga folder. See the warning below the format
-  // grid for the user-explicitly-unchecked edge case.
+  // Raw pages (and .txt for prose) under images/Chapter_<n>/; aio-dl.py turns
+  // keep_images on for it. The format button checks "Keep images" to show that.
   { value: "none", label: "None", desc: "Images only" },
 ];
 
@@ -309,6 +313,10 @@ export default function DownloadTab({
   const volumesOffered = urlList.length === 1 && volumesSupportedForUrl(urlList[0], sites);
   const volumeMode = volumesOffered && !!form.downloadVolumes && !form.komikku;
 
+  const novel = urlList.length === 1 ? novelLink(urlList[0], sites) : null;
+  // {url, recipe}: Start was pressed on such a link; `recipe` is the plain download.
+  const [asking, setAsking] = useState(null);
+
   // Queue a "newTab" recipe: the args are built when the download starts
   // (lib/queueRecipe.js), from these edits over the settings at that moment.
   const handleStart = () => {
@@ -322,9 +330,21 @@ export default function DownloadTab({
     const recipe = { kind: "newTab", input: { formEdits, urlCount: urls.length } };
 
     // Single URL: one download. Multiple URLs: one aio-dl.py process with
-    // --jobs N (the builder sets it); Python handles the parallelism.
-    onStartDownload(urls.length === 1 ? urls[0] : urls, { recipe });
+    // --jobs N (the builder sets it); Python handles the parallelism. Where the
+    // platform cannot run that batch (caps.batchUrls false: Android), the core
+    // queues one download per URL instead (aio_core/downloads.py _enqueue_each).
+    if (novel) {
+      setAsking({ url: urls[0], recipe });
+      return;
+    }
+    send(urls.length === 1 ? urls[0] : urls, recipe);
+  };
 
+  // The form is emptied only when something was queued: Cancel in the novel dialog
+  // leaves it as it was.
+  const send = (url, recipe) => {
+    onStartDownload(url, { recipe });
+    setAsking(null);
     onDraftConsumed?.();
     setEdits({});
   };
@@ -333,6 +353,16 @@ export default function DownloadTab({
     // This outer flex container fills the tab content area.
     // flex-col makes the scrollable area and the sticky button stack vertically.
     <div className="flex flex-col h-full">
+      {asking && (
+        <NovelDialog
+          url={asking.url}
+          settings={settings}
+          onClose={() => setAsking(null)}
+          onQueue={send}
+          onStartNow={() => send(asking.url, asking.recipe)}
+          onComic={() => send(asking.url, asking.recipe)}
+        />
+      )}
 
       {/* ── Scrollable form area ──
           flex-1: takes all available space
@@ -344,10 +374,10 @@ export default function DownloadTab({
         {/* URL Input */}
         <div>
           <Label htmlFor="urls" className="text-sm font-semibold">
-            Manga URL(s)
+            Series URL(s)
           </Label>
           <p className="text-xs text-muted-foreground mt-0.5 mb-2">
-            Paste one or more MangaFire URLs, one per line
+            Paste one or more links from a supported site, one per line
           </p>
           <Textarea
             id="urls"
@@ -377,6 +407,17 @@ export default function DownloadTab({
               onEnable={() => update({ multiSource: true, multiSourceLazy: true })}
               onLogin={() => window.electronAPI?.comixLogin?.()}
             />
+          )}
+          {novel && (
+            <p className="mt-2 flex items-start gap-2 rounded-md border border-info/25 bg-info/10 px-3 py-2 text-[11px] leading-snug text-info-fg animate-slide-up">
+              <BookOpen className="mt-px h-3.5 w-3.5 shrink-0" />
+              <span>
+                {novel === "maybe"
+                  ? "This site also has novels. If the link leads to one, Start asks for the translation and the files first."
+                  : "This link leads to a novel. Start asks for the translation and the files first."}{" "}
+                The options below are for comics.
+              </span>
+            </p>
           )}
           {volumesOffered && (
             <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 animate-slide-up">
@@ -412,18 +453,13 @@ export default function DownloadTab({
             <button
               key={f.value}
               onClick={() => {
-                // Honor the "Images only" label promise on the None button:
-                // aio-dl.py treats --format none as "skip the final book
-                // build" and produces nothing unless --keep-images or
-                // --keep-chapters is also set. Auto-enable keepImages here
-                // so the label is truthful out of the box. One update so the
-                // next render sees both fields consistent (avoids a frame
-                // where format=none but keepImages is still false, which would
-                // flash the warning below).
+                // aio-dl.py always keeps images for "none"; check the box so the
+                // form says so.
                 //
                 // Recompress and modernize are NOT cleared here any more: an
                 // incompatible format gates them off where they're read
-                // (recompressAllowed / modernizeAllowed in lib/downloadForm.js).
+                // (recompressAllowed in lib/downloadForm.js, modernize_allowed in
+                // aio_core/recipe.py).
                 // Writing false would pin "off" as an edit, so going PDF→CBZ
                 // would lose the Settings value.
                 update({
@@ -443,20 +479,6 @@ export default function DownloadTab({
             </button>
           ))}
         </div>
-        {/* Edge-case warning: only fires if the user explicitly unchecks
-            both Keep chapters and Keep images while format=none. The
-            format-button onClick above auto-enables keepImages, so the
-            normal "select None" path never trips this. Without the
-            warning, an unchecked-then-launched run would silently produce
-            an empty manga folder (aio-dl.py:6196 `pass`es with no log). */}
-        {form.format === "none" && !form.keepImages && !form.keepChapters && (
-          <p className="text-[10px] text-yellow-500 dark:text-yellow-400 mt-2 leading-snug animate-slide-up">
-            Format = None with neither "Keep chapters" nor "Keep images"
-            checked produces nothing in the manga folder (only metadata).
-            Re-enable one of those toggles to keep raw images or
-            per-chapter files.
-          </p>
-        )}
 
         {/* Komikku-mode per-job toggle (2026-05-12, Komikku LocalSource format).
             Shows settings.defaults.komikku until the user flips it here
@@ -869,11 +891,14 @@ export default function DownloadTab({
 
           <Collapsible title="Parallel Workers">
             <div className="grid grid-cols-2 gap-3">
-              <div>
-                <Label className="text-xs">Concurrent Jobs</Label>
-                <Input type="number" min={1} max={8} value={form.jobs} onChange={(e) => set("jobs", Number(e.target.value))} className="mt-1" />
-                <p className="text-[10px] text-muted-foreground mt-1">Parallel processes for multi-URL batches</p>
-              </div>
+              {/* No batches where several URLs are queued one by one (Android). */}
+              {hasCap("batchUrls") && (
+                <div>
+                  <Label className="text-xs">Concurrent Jobs</Label>
+                  <Input type="number" min={1} max={8} value={form.jobs} onChange={(e) => set("jobs", Number(e.target.value))} className="mt-1" />
+                  <p className="text-[10px] text-muted-foreground mt-1">Parallel processes for multi-URL batches</p>
+                </div>
+              )}
               <div>
                 <Label className="text-xs">Image Workers</Label>
                 <Input type="number" min={1} max={10} value={form.imageWorkers} onChange={(e) => setNum("imageWorkers", e.target.value, 1)} className="mt-1" />
@@ -919,9 +944,11 @@ export default function DownloadTab({
               className="w-full h-11 text-sm font-semibold gap-2"
             >
               <Download className="w-4 h-4" />
-              {urlCount > 1
-                ? `Start ${urlCount} Downloads (--jobs ${form.jobs > 1 ? form.jobs : urlCount})`
-                : "Start Download"}
+              {urlCount <= 1
+                ? "Start Download"
+                : hasCap("batchUrls")
+                  ? `Start ${urlCount} Downloads (--jobs ${form.jobs > 1 ? form.jobs : urlCount})`
+                  : `Queue ${urlCount} Downloads (one after another)`}
             </Button>
           );
         })()}

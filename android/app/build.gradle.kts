@@ -4,15 +4,11 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 // compile with "Unresolved reference: time".
 import java.time.Instant
 import java.time.ZoneOffset
+import javax.inject.Inject
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
-    // Since Kotlin 2.0 the Compose compiler ships WITH the Kotlin plugin and is
-    // applied separately. Omitting it fails with "compose compiler plugin not
-    // found"; pinning it to a different version than kotlin-android is the
-    // classic Compose build break, which is why both use the same version.ref.
-    alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.chaquopy)
 }
 
@@ -28,7 +24,7 @@ plugins {
 //
 // WHY AN INCLUDE-LIST, NOT AN EXCLUDE-LIST: the repo root also holds one-off
 // dev/debug scripts (investigate_comix.py, probe_mangafire_vrf.py,
-// calibrate_quality_probe.py, _diag_*.py ...). An exclude-list would ship them
+// _diag_*.py ...). An exclude-list would ship them
 // the moment someone adds another one. An include-list fails closed.
 // ---------------------------------------------------------------------------
 val repoRoot: File = rootProject.projectDir.parentFile
@@ -203,13 +199,11 @@ require(Regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$").matches(aioUpdateFeedRepo)) {
 //     `android` job sets the env var at JOB level so assembleRelease and
 //     printVersion cannot disagree about what shipped.
 //
-// WHAT DROPPING x86_64 IS WORTH, MEASURED — because the figure previously
-// written here and in android/README.md's ABI row was wrong. It does NOT halve
-// the APK: it took the release build from 76.79 MB to 50.24 MB, a 34.6% saving.
-// The "half" claim came from counting only lib/*.so (~10.3 MB per ABI) and
-// missing that the bulk is assets/chaquopy, where the per-ABI split is real but
-// uneven (requirements-x86_64.imy 13.06 MB vs requirements-arm64-v8a.imy
-// 10.58 MB) and ~12.5 MB is ABI-agnostic (requirements-common + stdlib-common).
+// WHAT DROPPING x86_64 IS WORTH: 28 MB of the 72 MB two-ABI release APK, so
+// about 44 MB is left (summed from the APK's entries, 2026-12-13). Not half:
+// about 19 MB is ABI-independent, mostly the shared Python packages and stdlib
+// in assets/chaquopy. Per ABI the cost is lib/*.so (~11 MB) plus its
+// requirements-<abi>.imy (x86_64 13.9 MB, arm64 11.3 MB) and smaller files.
 //
 // Chaquopy's Python 3.12+ builds are 64-bit ONLY (armeabi-v7a and x86 exist for
 // 3.11 and older), so these two are the entire menu.
@@ -255,19 +249,22 @@ fun requireEnv(name: String): String {
 }
 
 // Deliberately omitted, each for a reason:
-//   api.py             - FastAPI REST server; the Android app calls Python in-process.
+//   api.py             - FastAPI REST server; nothing on Android uses one.
 //   gui.py             - tkinter desktop GUI.
 //   metadata_dialog.py - tkinter dialog, pulled in only by gui.py.
 //   requirements.txt   - the Android dependency set is the `pip` block below,
 //                        not the desktop list (see README "Dependency triage").
 val ROOT_PYTHON_MODULES = listOf(
     "aio-dl.py",          // the engine; imported via importlib (the dash is not an identifier)
-    "aio_android.py",     // Chaquopy entry point — what Kotlin actually calls
+    "aio_android.py",     // the browser and image-codec bridges between Kotlin and the engine
     "aio_search_cli.py",
     "aio_config.py",
     "library_state.py",
     "item_kinds.py",      // chapter/volume naming; imported by library_state + the engine
     "series_ledger.py",   // .aio_series.json namespaces + locked writer
+    "file_lock.py",       // the OS lock series_ledger + sites/profile_lock use
+    "atomic_io.py",       // kill-safe tmp + os.replace writes (engine, ledger, core stores)
+    "image_codec.py",     // WebP for Pillow through Kotlin (aio_android.py installs it)
     "metadata_editor.py",
     "metadata_cli.py",
     "migrate_library.py",
@@ -301,17 +298,136 @@ val stagePythonSources by tasks.registering(Sync::class) {
         from(f)
     }
 
+    // The app core (aio_core/, plan sync-temp/plans/android-shared-ui.md §16): the
+    // WebView UI's back end on Android as on desktop. Stdlib only. The whole
+    // package ships, as prepare-src.js ships it to the desktop (codegen.py with
+    // it: harmless, and an include-list here would drift from that one).
+    val aioCoreDir = File(repoRoot, "aio_core")
+    require(File(aioCoreDir, "__init__.py").isFile) { "aio_core package not found: $aioCoreDir" }
+    from(aioCoreDir) {
+        into("aio_core")
+        include("**/*.py")
+        exclude("**/__pycache__/**")
+    }
+
+    // The prose engine: aio-dl.py, aio_core and metadata_editor.py import it.
+    val novelsDir = File(repoRoot, "novels")
+    require(File(novelsDir, "run.py").isFile) { "novels package not found: $novelsDir" }
+    from(novelsDir) {
+        into("novels")
+        include("**/*.py")
+        exclude("**/__pycache__/**")
+    }
+
     from(File(repoRoot, "sites")) {
         into("sites")
-        // sites/ carries two DATA files besides the handlers —
-        // quality_seed.json (read by the comix image-quality probe) and
-        // official_publishers.json (metadata layer). A "*.py"-only filter drops
+        // sites/ carries two DATA files besides the handlers:
+        // quality_seed.json (per-site quality priors, read by
+        // search_orchestrator.py) and official_publishers.json (MangaDex's
+        // publisher groups, read by _publishers.py). A "*.py"-only filter drops
         // them silently and the failure surfaces much later as a bad rating.
         include("**/*.py", "**/*.json")
         exclude("**/__pycache__/**")
     }
 
     into(stagedPythonDir)
+}
+
+// ---------------------------------------------------------------------------
+// WEB UI ASSETS (plan android-shared-ui §16.6, slice S1)
+//
+// The Android app shows the desktop's React renderer (UI-source/) in a WebView,
+// served by WebViewAssetLoader from assets/ui/. This task runs UI-source's own
+// Vite (the version package-lock.json pins) with its outDir pointed into the
+// variant's generated assets, so the APK always carries the renderer built from
+// the same checkout; UI-source/dist (the desktop's build) is never read or
+// written. vite.config.js's base '' makes every URL relative, which is what
+// lets one bundle load from file:// on desktop and from /ui/ here.
+//
+// Needs Node on PATH (or -PaioNode / AIO_NODE) and `npm ci` already run in
+// UI-source; both CI workflows do that before Gradle. Checked when the task
+// RUNS, not at configuration, so `printVersion` and the like need neither.
+//
+// The transport the page talks through, assets/aio/android-transport.js, is a
+// committed GENERATED file (python -m aio_core.codegen), not part of this build.
+//
+// One task per variant (buildWebUiDebug, buildWebUiRelease), because AGP's
+// addGeneratedSourceDirectory gives each variant its own output folder. So a
+// clean `assembleDebug assembleRelease` runs Vite twice (~5 s each); after that
+// each is up to date until a UI input changes.
+// ---------------------------------------------------------------------------
+abstract class BuildWebUiTask @Inject constructor(
+    private val execOps: ExecOperations,
+) : DefaultTask() {
+    /** UI-source/: Vite's project root. */
+    @get:Internal
+    abstract val uiDir: DirectoryProperty
+
+    /** Everything the bundle is built from (see the fileTree below). */
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sources: ConfigurableFileCollection
+
+    @get:Input
+    abstract val nodeExecutable: Property<String>
+
+    /** Set by AGP (addGeneratedSourceDirectory); the bundle lands in its ui/ folder. */
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun build() {
+        val root = uiDir.get().asFile
+        val vite = File(root, "node_modules/vite/bin/vite.js")
+        if (!vite.isFile) {
+            throw GradleException(
+                "UI-source has no node_modules (missing $vite). Run `npm ci` in UI-source first; " +
+                    "the Android app bundles the desktop's React renderer.",
+            )
+        }
+        val out = outputDir.get().asFile
+        out.deleteRecursively()
+        val uiOut = File(out, "ui")
+        execOps.exec {
+            workingDir = root
+            commandLine(
+                nodeExecutable.get(), vite.absolutePath, "build",
+                "--outDir", uiOut.absolutePath, "--emptyOutDir", "--logLevel", "warn",
+            )
+        }
+        if (!File(uiOut, "index.html").isFile) {
+            throw GradleException("Vite finished but wrote no index.html into $uiOut")
+        }
+    }
+}
+
+val uiSourceDir: File = File(repoRoot, "UI-source")
+val aioNode: String = (providers.gradleProperty("aioNode").orNull
+    ?: providers.environmentVariable("AIO_NODE").orNull)?.trim()?.takeIf { it.isNotEmpty() }
+    ?: "node"
+
+androidComponents {
+    onVariants { variant ->
+        val taskName = "buildWebUi" + variant.name.replaceFirstChar(Char::uppercase)
+        val task = tasks.register<BuildWebUiTask>(taskName) {
+            description = "Build UI-source's React renderer into the ${variant.name} APK's assets/ui."
+            group = "build"
+            uiDir.set(uiSourceDir)
+            nodeExecutable.set(aioNode)
+            // What Vite reads. main.jsx imports electron/aio-api.gen.js; nothing
+            // else under electron/ reaches the bundle.
+            sources.from(
+                fileTree(uiSourceDir) {
+                    include(
+                        "index.html", "src/**", "vite.config.js", "tailwind.config.js",
+                        "postcss.config.js", "package.json", "package-lock.json",
+                        "electron/aio-api.gen.js",
+                    )
+                },
+            )
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(task, BuildWebUiTask::outputDir)
+    }
 }
 
 android {
@@ -350,7 +466,8 @@ android {
     }
 
     buildFeatures {
-        compose = true
+        // The engine processes' binder interfaces (src/main/aidl/.../engine).
+        aidl = true
         // Off by default since AGP 8.0, and required by the three
         // buildConfigField entries above and below. Without it there is no
         // generated BuildConfig for core/AppUpdater.kt to read UPDATE_FEED_REPO
@@ -360,43 +477,31 @@ android {
 
     buildTypes {
         release {
-            // ── MINIFY STAYS OFF. Restated 2026-08-20, now that the app HAS a
-            // UI, rather than left as the M0 placeholder. ──
+            // ── MINIFY STAYS OFF ──
             //
-            // The original reason still holds and is now enumerable. Python
-            // reaches back into Kotlin BY NAME through Chaquopy, at three
-            // objects R8 sees no Java caller for:
-            //   browser/WebViewBridge.kt  - installed via
-            //     aio_android.set_browser_bridge; _WebViewBackend calls
-            //     goto/evaluate/content/cookies/userAgent/waitForSelector/
-            //     solveChallenge on the ProfileBridge it hands back, plus the
-            //     @JavascriptInterface `settle` the page itself calls.
-            //   core/ImageCodecBridge.kt  - installed via
-            //     set_image_codec_bridge; _BridgeImageCodec calls
-            //     decodeToPng/encodeWebp/formats.
-            // R8 renames all of those, and the failure is a RUNTIME AttributeError
-            // inside Python four layers from the cause — mangafire signing
-            // returning null tokens, or every WebP page decoding to None. A
-            // green build proves nothing about it, and nothing in CI runs on a
-            // device, so the keep rules would be validated by hand or not at all.
+            // Python reaches back into Kotlin BY NAME through Chaquopy, at
+            // objects whose callers R8 cannot see:
+            //   engine/BrowserClient.kt (a BrowserProfile) - installed via
+            //     aio_android.set_browser_bridge; _WebViewBackend calls goto,
+            //     evaluate, content and the rest on it.
+            //   core/ImageCodecBridge.kt - installed via set_image_codec_bridge;
+            //     _BridgeImageCodec calls decodeToPng/encodeWebp/formats.
+            //   web/CoreHost.kt Port - everything aio_core/transport_inproc.py
+            //     and hosts/android_spawner.py ask of this host.
+            // and the page itself calls browser/WebViewBridge.kt's
+            // @JavascriptInterface `settle`. R8 renames all of those, and the
+            // failure is a RUNTIME AttributeError inside Python, far from the
+            // cause. A green build proves nothing about it, and nothing in CI
+            // runs on a device.
             //
-            // What turning it on would actually buy, MEASURED on the release
-            // APK: dex is 11.34 MB of 76.79 MB in-APK (14.8%), against
-            // assets/chaquopy at 43.93 MB and lib/ at 10.30 MB. R8 cannot touch
-            // either of those — they are Python bytecode and native .so files —
-            // so even an implausibly good 50% dex shrink is ~7% off the APK,
-            // for a change whose failure mode is invisible until a user's
-            // download dies mid-chapter.
+            // It would buy next to nothing: dex is about 3% of the release APK
+            // (measured: 2.1 of 72 MB, two ABIs). The rest is Python bytecode
+            // and native .so files, which R8 cannot touch.
             //
-            // app/proguard-rules.pro today keeps only the com.chaquo.python
-            // runtime — the two bridges above are NOT in it, so flipping this
-            // flag alone ships a broken release. Turning it on means: add keeps
-            // for those two classes and for @android.webkit.JavascriptInterface
-            // members, THEN run the on-device pass that is the only thing that
-            // can validate them (install the minified release APK, complete a
-            // real download, and exercise both bridges — a mangafire series for
-            // the signer, a WebP-page site for the codec). Until someone is
-            // willing to do that pass, off is the honest setting.
+            // Turning it on means keep rules for the four above (proguard-rules.pro
+            // has only the com.chaquo.python runtime), THEN an on-device pass
+            // with the minified APK: boot, a MangaFire series (the signer), and an
+            // AVIF page on Android 12+ (the codec; Pillow reads WebP by itself).
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -433,36 +538,20 @@ kotlin {
 
 dependencies {
     implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.activity.compose)
-    implementation(libs.androidx.lifecycle.runtime.compose)
-    implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.activity.ktx)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.coil.compose)
-    implementation(libs.coil.network.okhttp)
+    // The UI WebView's transport (web/UiBridge.kt: web message listener,
+    // document-start script) and WebViewAssetLoader (web/LocalFiles.kt).
+    implementation(libs.androidx.webkit)
 
-    // The BOM aligns every compose-* artifact below; none of them carry their
-    // own version. platform() is required — a plain implementation() of a BOM
-    // silently does nothing.
-    implementation(platform(libs.androidx.compose.bom))
-    implementation(libs.androidx.compose.ui)
-    implementation(libs.androidx.compose.ui.graphics)
-    implementation(libs.androidx.compose.ui.tooling.preview)
-    implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.compose.material.icons.extended)
-
-    // Debug-only: ui-tooling pulls in the whole preview/inspection runtime and
-    // has no business in a release APK.
-    debugImplementation(libs.androidx.compose.ui.tooling)
-
-    // core/LogFilter.kt is pure Kotlin with no Android imports precisely so its
-    // port of UI-source/electron/log-filter.js can be tested with no device in
-    // the loop. `gradlew :app:testDebugUnitTest` runs them.
+    // `gradlew :app:testDebugUnitTest`, on the PC: the parts written without
+    // Android imports for exactly that (browser/BrowserJs.kt, engine/EnginePool.kt).
     testImplementation(libs.junit)
     // The android.jar used for unit tests stubs org.json so every method throws
-    // ("not mocked"). core/LibraryModels.kt is ALL JSONObject parsing, and that
-    // parsing is where a wrong key silently produces an empty library rather
-    // than an error — so the real implementation goes on the test classpath
-    // instead of the alternative, which is testing it only on a device.
+    // ("not mocked"). core/AppUpdater.kt's feed parser is all JSONObject, and a
+    // wrong key there silently means an app that never updates, so the real
+    // implementation goes on the test classpath.
     testImplementation(libs.json)
 }
 
@@ -515,7 +604,7 @@ chaquopy {
             // --find-links above; the index's build 0 has no WebP encoder, which
             // is what the Kotlin ImageCodecBridge exists to work around.
             install("Pillow==11.0.0")        // hard dep: aio-dl.py + sites/mangareader.py import at module scope
-            install("numpy==1.26.2")         // image-quality scoring (search_orchestrator)
+            install("numpy==1.26.2")         // page comparison (sites/page_ranker.py, strip_match.py)
             install("lxml==5.3.0")           // BeautifulSoup's fast parser
             install("cryptography==42.0.8")  // kagane / mangago / mangareader
 
@@ -549,12 +638,15 @@ chaquopy {
 
             // NOT INSTALLED, and why (all degrade through an existing
             // capability flag — see README "Dependency triage"):
-            //   curl_cffi / impit  - fast-download fast paths; base.py degrades.
+            //   curl_cffi          - faster image path; sites/base.py falls back.
+            //   impit              - headless Cloudflare rescue; downloads ask the
+            //                        user instead, searches and checks go without.
             //   pyvips             - WebP save fast path; falls back to PIL.
-            //   patchright / zendriver - desktop browsers, replaced by WebView.
-            //   fastapi / uvicorn      - the REST server, unused in-process.
-            //   pillow-jxl-plugin      - --modernize only.
-            //   torch stack            - opt-in ML rating, ~700 MB.
+            //   patchright / zendriver - desktop browsers. Most sites use the WebView
+            //                        instead; comix and kingofshojo need these and fail.
+            //   fastapi / uvicorn      - the REST server (api.py), not shipped here.
+            //   pillow-jxl-plugin      - --modernize only, which Android cannot run.
+            //   pywidevine             - kagane only, which fails without it.
         }
     }
 

@@ -1,0 +1,17 @@
+{
+ "success": true,
+ "data": {
+  "items": [],
+  "pagination": {
+   "total": 0,
+   "page": 1,
+   "limit": 50,
+   "total_pages": 0,
+   "has_next": false,
+   "has_previous": false,
+   "next_cursor": null,
+   "total_relation": "eq"
+  }
+ },
+ "message": "Search completed successfully"
+}

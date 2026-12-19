@@ -32,7 +32,8 @@ exhaustive sweep of all 1,114,112 codepoints found exactly two causes:
   1. SEPARATOR DISAGREEMENT -- 3 codepoints, and the reason this module
      normalizes. `utils_py.default_process` filters with `re.compile(r"(?ui)\\W")`
      and in Python regex `_` is a WORD character, so the Python backend keeps
-     underscores that the C++ backend replaces with a space. Separately, the
+     underscores that the C++ backend replaces with a space (fixed upstream in
+     3.14.7; the Android wheel predates it). Separately, the
      Python tokenizer is `str.split()`, which splits on Unicode whitespace,
      while the C++ tokenizer splits on ASCII whitespace only -- so U+00A0 and
      U+0085 are token separators to one backend and ordinary characters to the
@@ -66,7 +67,7 @@ from typing import Any, Callable, Optional, Tuple
 # identically in both backends and are left untouched so this stays the
 # smallest edit that closes the gap.
 #
-#   U+005F  LOW LINE            -- `\W` treats `_` as a word char; C++ does not
+#   U+005F  LOW LINE            -- `\W` treats `_` as a word char; C++ does not (before 3.14.7)
 #   U+0085  NEXT LINE           -- str.split() splits here; C++ does not
 #   U+00A0  NO-BREAK SPACE      -- str.split() splits here; C++ does not
 #
@@ -162,9 +163,8 @@ def processed_token_set_ratio(a: Any, b: Any) -> float:
 def rapidfuzz_backend() -> Optional[str]:
     """"cpp", "python", or None when rapidfuzz is missing entirely.
 
-    Diagnostics only -- aio_android.diagnostics() reports it so a device that
-    silently lost the wheel is one log line to spot rather than a mystery
-    "search found nothing".
+    No shipped code calls it. tests/test_fuzzy_match.py uses it to make sure the
+    suite really compares the two backends, and it is handy for a check by hand.
     """
     try:
         from rapidfuzz import fuzz

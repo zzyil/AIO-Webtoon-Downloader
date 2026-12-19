@@ -14,9 +14,9 @@ The regressions that matter here are as much about what must NOT change: the
 "(hid=…)" collision sibling, the empty-orphan reclaim from PR #48, and the asura
 rotating-hash tolerance all predate this and are load-bearing.
 
-Cross-file: UI-source/electron/library.js:seriesIdentityKey and
-library_state.py:series_identity_key are the twins that group forks already on
-disk. grep seriesIdentityKey.
+Cross-file: library_state.py and aio_core/library/scan.py (series_identity_key)
+and UI-source/electron/shared/series-identity.js (seriesIdentityKey, Device
+Sync) are the twins that group forks already on disk. grep both names.
 """
 
 from __future__ import annotations
@@ -387,26 +387,3 @@ def test_series_identity_key(meta, expected):
     from library_state import series_identity_key
 
     assert series_identity_key(meta) == expected
-
-
-def test_group_entries_by_series_picks_the_richest_primary(tmp_path):
-    from library_state import group_entries_by_series, scan_library
-
-    make_series(tmp_path, "A", hid="H", site="s", url="https://s/1", chapters=59)
-    make_series(tmp_path, "A Renamed", hid="H", site="s", url="https://s/1", chapters=5)
-    make_series(tmp_path, "B", hid="Z", site="s", url="https://s/2", chapters=3)
-
-    groups = group_entries_by_series(scan_library(str(tmp_path)))
-    assert len(groups) == 2
-    forked = [g for g in groups if len(g["members"]) > 1]
-    assert len(forked) == 1
-    assert forked[0]["primary"]["name"] == "A"
-
-
-def test_entries_without_identity_never_share_a_group(tmp_path):
-    from library_state import group_entries_by_series
-
-    entries = [{"name": "a", "folder": "a", "series_meta": {}, "files": 1},
-               {"name": "b", "folder": "b", "series_meta": {}, "files": 1}]
-    groups = group_entries_by_series(entries)
-    assert len(groups) == 2

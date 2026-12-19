@@ -1,12 +1,19 @@
+import io
 import os
-import shutil
-import tempfile
 import zipfile
 import xml.etree.ElementTree as ET
+
+# Every writer below rebuilds the book beside it and swaps it in through
+# atomic_io (temp_path_for / commit): a kill mid-rewrite leaves the old book,
+# never a half-copied one, and the original's permission bits are kept
+# (os.replace carries the TEMP's mode; on device `-rw-rw----` became
+# `-rw-------` when the temp came from mkstemp).
+import atomic_io
 
 # Make sure we use pypdf if available
 try:
     from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import BooleanObject, NameObject
     HAS_PYPDF = True
 except ImportError:
     HAS_PYPDF = False
@@ -18,13 +25,42 @@ except ImportError:
     HAS_PIL = False
 
 # ---------------------------------------------------------
+# Lost-update guard
+# ---------------------------------------------------------
+# An edit copies the whole book, so saving over a book that a download replaced
+# meanwhile would bring back the old one without its new chapters, while the
+# ledger still lists them as downloaded. The app's folder lease (aio_core/ops.py
+# _lease) keeps its own downloads away; this guard also covers writers that know
+# nothing of leases (aio-dl.py from a command line). A check instead of a lock:
+# the engine can run for an hour, and only the instant of the swap matters.
+
+_EDIT_ATTEMPTS = 3
+
+
+class _ChangedWhileEditing(Exception):
+    """The book is not the one this edit read; nothing was written."""
+
+
+def _stamp(path: str) -> tuple:
+    st = os.stat(path)
+    return st.st_size, st.st_mtime_ns, st.st_ino
+
+
+def _swap_in(temp_path: str, path: str, seen: tuple, in_place: bool = True) -> None:
+    """Commit an edit of the book whose _stamp was `seen` BEFORE it was read."""
+    if _stamp(path) != seen:
+        raise _ChangedWhileEditing(path)
+    atomic_io.commit(temp_path, path, in_place=in_place)
+
+
+# ---------------------------------------------------------
 # Field value normalization
 # ---------------------------------------------------------
 # EVERY writer below funnels its incoming value through _as_text, because the
 # callers legitimately disagree about the shape of a multi-value field.
-# LibraryTab.jsx's MetadataEditorPanel splits "Writers"/"Pencillers"/"Genres" on
-# commas and POSTs them as JSON ARRAYS; the Android editor and metadata_cli's
-# stdin payload can carry either. Everything on disk is a single delimited
+# LibraryTab.jsx's MetadataEditorPanel (desktop and Android) splits
+# "Writers"/"Pencillers"/"Genres" on commas and sends them as JSON ARRAYS; a
+# payload piped to metadata_cli by hand can carry either. Everything on disk is a single delimited
 # string (ComicInfo <Writer>, OPF dc:creator, PDF /Author), so a list has to
 # collapse somewhere — and collapsing it here, once, is what keeps the three
 # format writers from each inventing their own rule.
@@ -32,42 +68,6 @@ except ImportError:
 # This was a live bug, not a hypothetical: the setters called `value.strip()`
 # directly, so a list raised AttributeError and every desktop metadata save that
 # touched those three fields failed outright.
-
-def _replace_preserving_mode(temp_path: str, dest_path: str) -> None:
-    """Move `temp_path` over `dest_path`, keeping the ORIGINAL's permissions.
-
-    Every writer below rebuilds the archive into a `tempfile.mkstemp()` file and
-    moves it into place. mkstemp creates with mode 0600 by design, and when the
-    temp file is on another filesystem shutil.move degrades to copy2 + unlink —
-    which copies the SOURCE's mode onto the destination. So editing metadata
-    silently rewrites the file's permissions to 0600, discarding whatever they
-    were. Observed on device: `-rw-rw----` became `-rw-------`.
-
-    An in-place edit changing a file's permissions is wrong on its own terms,
-    and it matters most where the library is a SHARED folder that other apps
-    read (the whole point of the MANAGE_EXTERNAL_STORAGE option) or a
-    multi-user/NAS path on desktop.
-
-    Scope note, because the device measurement is easy to over-read: on Android
-    app-scoped external storage, aio-dl.py's OWN downloads also land as 0600, so
-    this was not the difference between a readable and an unreadable library
-    there. It is a correctness fix, not a rescue.
-
-    Best-effort: a filesystem that cannot chmod (Android's FUSE-mounted external
-    storage rejects it outright; on Windows it only moves the read-only bit)
-    must not fail the save over it.
-    """
-    try:
-        mode = os.stat(dest_path).st_mode
-    except OSError:
-        mode = None
-    shutil.move(temp_path, dest_path)
-    if mode is not None:
-        try:
-            os.chmod(dest_path, mode & 0o7777)
-        except OSError:
-            pass
-
 
 def _as_text(value) -> str:
     """One field's value as the single string every container format stores.
@@ -132,8 +132,8 @@ def read_cbz_metadata(path: str) -> dict:
     return meta
 
 def update_cbz_metadata(path: str, data: dict, cover_path: str = None):
-    temp_fd, temp_path = tempfile.mkstemp(suffix=".cbz")
-    os.close(temp_fd)
+    seen = _stamp(path)
+    temp_path = atomic_io.temp_path_for(path)
     
     try:
         with zipfile.ZipFile(path, 'r') as zin, zipfile.ZipFile(temp_path, 'w', zipfile.ZIP_DEFLATED) as zout:
@@ -173,7 +173,7 @@ def update_cbz_metadata(path: str, data: dict, cover_path: str = None):
                 ext = os.path.splitext(cover_path)[1]
                 zout.write(cover_path, f"0000_cover{ext}")
                 
-        _replace_preserving_mode(temp_path, path)
+        _swap_in(temp_path, path, seen)
     except Exception as e:
         if os.path.exists(temp_path):
             os.remove(temp_path)
@@ -227,9 +227,35 @@ def read_epub_metadata(path: str) -> dict:
         pass
     return meta
 
+def _is_novel_book(path: str) -> bool:
+    """One of novels/epub.py's books (grep MANIFEST there)."""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            return "META-INF/aio-novel.json" in zf.namelist()
+    except (OSError, zipfile.BadZipFile):
+        return False
+
+
 def update_epub_metadata(path: str, data: dict, cover_path: str = None):
-    temp_fd, temp_path = tempfile.mkstemp(suffix=".epub")
-    os.close(temp_fd)
+    """A novel's book is the only copy of its text and an update rewrites it whole,
+    so an edit of one takes the lock the update takes, and never falls back to
+    writing into a book that is held open."""
+    if not _is_novel_book(path):
+        return _rewrite_epub(path, data, cover_path)
+    from novels.epub import is_generated_title
+    from novels.locks import book_lock
+
+    # "Apply to all" fills every book's form from one of them: "X - Part 003" must
+    # not become the title of the other parts, which would keep it as the user's.
+    if "title" in data and is_generated_title(path, _as_text(data["title"]).strip()):
+        data = {k: v for k, v in data.items() if k != "title"}
+    with book_lock(os.path.dirname(os.path.abspath(path))):
+        return _rewrite_epub(path, data, cover_path, in_place=False)
+
+
+def _rewrite_epub(path: str, data: dict, cover_path: str = None, in_place: bool = True):
+    seen = _stamp(path)
+    temp_path = atomic_io.temp_path_for(path)
     
     try:
         with zipfile.ZipFile(path, 'r') as zin, zipfile.ZipFile(temp_path, 'w', zipfile.ZIP_DEFLATED) as zout:
@@ -295,7 +321,7 @@ def update_epub_metadata(path: str, data: dict, cover_path: str = None):
                 # We expect the EPUB usually holds images/cover.jpg
                 zout.write(cover_path, "EPUB/images/cover.jpg")
                 
-        _replace_preserving_mode(temp_path, path)
+        _swap_in(temp_path, path, seen, in_place)
     except Exception as e:
         if os.path.exists(temp_path):
             os.remove(temp_path)
@@ -305,6 +331,50 @@ def update_epub_metadata(path: str, data: dict, cover_path: str = None):
 # PDF Handle
 # ---------------------------------------------------------
 
+# Document-info keys. PDF defines none for a publisher or an artist, so those two
+# are ours, prefixed like _PDF_COVER_KEY.
+#
+# Genres are written twice. /Keywords is the standard entry other apps show, but
+# any producer may have put unrelated words there, so it cannot be read back as
+# genres. _PDF_GENRES_KEY holds exactly what this editor wrote: it is what the
+# editor reads, and how _pdf_keywords tells our part of /Keywords from the rest.
+_PDF_PUBLISHER_KEY = "/AIOPublisher"
+_PDF_PENCILLERS_KEY = "/AIOPencillers"
+_PDF_GENRES_KEY = "/AIOGenres"
+
+# Editor field -> the entry it is read from and written to.
+_PDF_FIELDS = {
+    "title": "/Title",
+    "writers": "/Author",
+    "synopsis": "/Subject",
+    "publisher": _PDF_PUBLISHER_KEY,
+    "pencillers": _PDF_PENCILLERS_KEY,
+    "genres": _PDF_GENRES_KEY,
+}
+
+
+def _pdf_info_text(info, key: str) -> str:
+    """One info entry as a plain str, "" when absent or not text."""
+    # [] and not .get(): only [] resolves an indirect object, which json.dumps
+    # in metadata_cli.py would reject.
+    value = info[key] if key in info else ""
+    return str(value) if isinstance(value, (str, bytes)) else ""
+
+
+def _pdf_keywords(current: str, old_genres: str, new_genres: str) -> str:
+    """/Keywords after a genre edit: the file's own keywords, then the genres.
+
+    Keywords that do not end in old_genres were changed by another app; all of
+    them are kept.
+    """
+    own = current
+    if old_genres and current == old_genres:
+        own = ""
+    elif old_genres and current.endswith(", " + old_genres):
+        own = current[:-len(", " + old_genres)]
+    return ", ".join(part for part in (own, new_genres) if part)
+
+
 def read_pdf_metadata(path: str) -> dict:
     meta = {}
     if not HAS_PYPDF:
@@ -313,60 +383,75 @@ def read_pdf_metadata(path: str) -> dict:
         reader = PdfReader(path)
         pdf_meta = reader.metadata
         if pdf_meta:
-            meta["title"] = pdf_meta.get("/Title", "")
-            meta["authors"] = pdf_meta.get("/Author", "")
-            meta["synopsis"] = pdf_meta.get("/Subject", "")
+            meta = {field: _pdf_info_text(pdf_meta, key) for field, key in _PDF_FIELDS.items()}
     except Exception:
         pass
     return meta
 
+# Set on the page dictionary of a cover this editor inserted. On the page, not in
+# the document info, so it follows the page through aio-dl.py merge_pdf_files.
+_PDF_COVER_KEY = "/AIOCover"
+
+
 def update_pdf_metadata(path: str, data: dict, cover_path: str = None):
+    """Rewrite the document-info entries of the fields in data and, with
+    cover_path, the cover. A blank field removes its entry; entries of fields
+    not in data, and entries this editor does not know, are kept.
+
+    Raises when the library an edit needs is missing: every caller reports a
+    normal return as a successful save.
+
+    A cover replaces page 1 only when page 1 carries _PDF_COVER_KEY; otherwise it
+    is inserted before it. The downloader never puts a cover in a PDF, so an
+    unmarked page 1 is a story page. The exception is a cover set by a version
+    older than the mark: it stays as page 2, because a spare cover can be
+    deleted and a lost page cannot.
+    """
     if not HAS_PYPDF:
-        return
-        
-    temp_fd, temp_path = tempfile.mkstemp(suffix=".pdf")
-    os.close(temp_fd)
+        raise RuntimeError("Editing a PDF needs the Python package pypdf, which is not installed.")
+    if cover_path and not HAS_PIL:
+        raise RuntimeError("Setting a PDF cover needs the Python package Pillow, which is not installed.")
+
+    seen = _stamp(path)
+    temp_path = atomic_io.temp_path_for(path)
     
     try:
         reader = PdfReader(path)
         writer = PdfWriter()
         
-        pdf_meta = {}
-        if reader.metadata:
-            pdf_meta.update(reader.metadata)
-            
-        # pypdf writes these into the document info dictionary verbatim, so a
-        # list would land as its repr ("['A', 'B']"). Normalized for the same
-        # reason the XML setters are; see _as_text.
-        if "title" in data: pdf_meta["/Title"] = _as_text(data["title"])
-        if "writers" in data: pdf_meta["/Author"] = _as_text(data["writers"])
-        if "synopsis" in data: pdf_meta["/Subject"] = _as_text(data["synopsis"])
-        
+        info = reader.metadata or {}
+        pdf_meta = {key: info[key] for key in info}  # [] resolves indirect objects
+
+        # Normalized like the XML setters (see _as_text): pypdf would store a
+        # list as its repr ("['A', 'B']").
+        edits = {_PDF_FIELDS[field]: _as_text(data[field]).strip() for field in _PDF_FIELDS if field in data}
+        if "genres" in data:
+            edits["/Keywords"] = _pdf_keywords(_pdf_info_text(info, "/Keywords"),
+                                               _pdf_info_text(info, _PDF_GENRES_KEY),
+                                               edits[_PDF_GENRES_KEY])
+        for key, text in edits.items():
+            if text:
+                pdf_meta[key] = text
+            else:
+                pdf_meta.pop(key, None)
+
         writer.add_metadata(pdf_meta)
         
         start_idx = 0
         
         # Inject cover as first page
-        if cover_path and os.path.exists(cover_path) and HAS_PIL:
-            # We skip the original first page assuming it was a cover
-            if len(reader.pages) > 0:
+        if cover_path and os.path.exists(cover_path):
+            # In memory: a temp beside the picked image could overwrite, then
+            # delete, a file of the user's.
+            cover_pdf = io.BytesIO()
+            with Image.open(cover_path) as img:
+                if img.mode != "RGB":
+                    img = img.convert("RGB")
+                img.save(cover_pdf, "PDF", resolution=100.0)
+            cover_page = writer.add_page(PdfReader(cover_pdf).pages[0])
+            cover_page[NameObject(_PDF_COVER_KEY)] = BooleanObject(True)
+            if len(reader.pages) > 0 and _PDF_COVER_KEY in reader.pages[0]:
                 start_idx = 1
-                
-            cover_pdf_path = cover_path + ".pdf"
-            try:
-                with Image.open(cover_path) as img:
-                    if img.mode != "RGB":
-                        img = img.convert("RGB")
-                    img.save(cover_pdf_path, "PDF", resolution=100.0)
-                
-                try:
-                    cover_reader = PdfReader(cover_pdf_path)
-                    writer.add_page(cover_reader.pages[0])
-                except Exception:
-                    start_idx = 0  # Revert skip if cover failed to add
-            finally:
-                if os.path.exists(cover_pdf_path):
-                    os.remove(cover_pdf_path)
 
         for i in range(start_idx, len(reader.pages)):
             writer.add_page(reader.pages[i])
@@ -374,7 +459,7 @@ def update_pdf_metadata(path: str, data: dict, cover_path: str = None):
         with open(temp_path, "wb") as f:
             writer.write(f)
             
-        _replace_preserving_mode(temp_path, path)
+        _swap_in(temp_path, path, seen)
     except Exception as e:
         if os.path.exists(temp_path):
             os.remove(temp_path)
@@ -395,10 +480,16 @@ def read_metadata(path: str) -> dict:
     return {}
 
 def update_metadata(path: str, data: dict, cover_path: str = None):
-    ext = os.path.splitext(path)[1].lower()
-    if ext == ".cbz":
-        update_cbz_metadata(path, data, cover_path)
-    elif ext == ".epub":
-        update_epub_metadata(path, data, cover_path)
-    elif ext == ".pdf":
-        update_pdf_metadata(path, data, cover_path)
+    """Write the fields in `data` (and a cover) into the book. When the book was
+    replaced during the edit, the edit is redone on the new one; a book that
+    keeps changing raises, and is left as its other writer made it."""
+    update = {".cbz": update_cbz_metadata, ".epub": update_epub_metadata,
+              ".pdf": update_pdf_metadata}.get(os.path.splitext(path)[1].lower())
+    if update is None:
+        return
+    for _ in range(_EDIT_ATTEMPTS):
+        try:
+            return update(path, data, cover_path)
+        except _ChangedWhileEditing:
+            continue
+    raise RuntimeError("This file keeps changing, probably because a download is writing it. Try again when it is done.")

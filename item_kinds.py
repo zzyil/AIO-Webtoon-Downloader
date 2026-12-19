@@ -22,13 +22,20 @@ Who reads it
 - aio-dl.py: tmp dir, filenames, keep-images folder, coercions (grep ``space.``)
 - library_state.py: volume file scan (``parse_volume_number_from_name``)
 - series_ledger.py: the kind names used as ledger namespaces
-- aio_android.py: tmp dir scan for resume (``parse_tmp_dir_name``)
-- JS twins: UI-source/electron/series-ledger.js (parseTmpDirName,
-  VOLUME_FILE_RE). Keep the two in step; the shared cases live in
+- aio_core/resumable.py, aio_core/downloads.py: the tmp dir scan for resume, on
+  desktop and Android (``parse_tmp_dir_name``; series-ledger.js's JS copy was
+  deleted in P3, git 1d8e8b5).
+- Twin: aio_core/library/ledger_view.py ``_VOLUME_FILE_RE`` (VOLUME_FILE_RE
+  with JS semantics, checked against the 1d8e8b5 series-ledger.js, not this
+  file). Keep the two in step; this file's cases live in
   tests/fixtures/series_ledger_cases.json.
 
-Depends on: stdlib only. It is imported by the Android engine and by
-library_state, neither of which can pull in aio-dl.py.
+It also owns ``is_below_first_chapter``, the number range --collapse-splits
+leaves alone, because both sites/chapter_merger.py and
+aio_core/library/update_check.py apply it and neither should import the other.
+
+Depends on: stdlib only. library_state, series_ledger and the app core
+(aio_core) import it, and none of them may pull in aio-dl.py.
 """
 from __future__ import annotations
 
@@ -38,7 +45,25 @@ from typing import Optional, Tuple
 
 CHAPTER = "chapter"
 VOLUME = "volume"
-KINDS = (CHAPTER, VOLUME)
+# Prose (novels/run.py). It has no ItemSpace: the comic pipeline those describe never
+# runs for it. Only its name and its tmp folder are shared knowledge.
+NOVEL = "novel"
+NOVEL_TMP_PREFIX = "tmpnovel_"
+KINDS = (CHAPTER, VOLUME, NOVEL)
+
+
+def is_below_first_chapter(num: float) -> bool:
+    """True for a chapter number --collapse-splits must never merge or drop.
+
+    Below 1, decimals number a series' opening chapters, not upload fragments of
+    a "chapter 0": the MangaPill and MangaKatana handlers number Berserk's 16
+    openers 0.01-0.16, and the fragment rules kept one of the 16. The shapes
+    cannot be told apart from a chapter 0 that really was uploaded in parts, so
+    that one stays in parts, and a site listing two overlapping sets (MangaFire)
+    keeps its duplicates: both were accepted over losing chapters. False for NaN
+    (a label with no number).
+    """
+    return num < 1
 
 
 def tilde_decimal(label: str) -> str:
@@ -46,13 +71,13 @@ def tilde_decimal(label: str) -> str:
 
     Same rule as aio-dl.py's ``format_chap_for_filename`` (grep
     ``_DECIMAL_DOT_LAST_RE``): ``~`` makes lexical order match numeric order
-    ("1" < "1~5" < "2"). Readers reverse it (library.js, library_state.py).
+    ("1" < "1~5" < "2"). Readers reverse it (aio_core/library/chapters.py, library_state.py).
     """
     return re.sub(r"(\d)\.(\d)(?!.*\d\.\d)", r"\1~\2", str(label).strip(), count=1)
 
 
 def _join_name(*parts: str) -> str:
-    # Same normalization as aio-dl.py main()'s join_name closure: single spaces,
+    # Same normalization as aio-dl.py's join_name: single spaces,
     # no trailing dots/spaces (Windows rejects them).
     s = " ".join(p for p in parts if p)
     s = re.sub(r"\s+", " ", s).strip()
@@ -126,7 +151,8 @@ class ItemSpace:
         volume:  ``"{base} Vol.{NN}.{fmt}"``
 
         The volume form has no "Ch" anywhere, so neither chapter parser
-        (library_state.CHAPTER_FILE_RE, library.js KOMIKKU_CH_RE and the
+        (library_state.CHAPTER_FILE_RE, KOMIKKU_CH_RE in
+        aio_core/library/chapters.py + electron/shared/series-identity.js, and the
         " Ch " marker) can read it as a chapter. Komikku runs never reach the
         volume branch, because --komikku forces volume mode off.
         """
@@ -174,6 +200,10 @@ def space_of(kind: str) -> ItemSpace:
     raise ValueError(f"unknown item kind: {kind!r}")
 
 
+def tmp_prefix(kind: str) -> str:
+    return NOVEL_TMP_PREFIX if kind == NOVEL else space_of(kind).tmp_prefix
+
+
 def parse_tmp_dir_name(name: str) -> Optional[Tuple[str, str]]:
     """``"tmpvol_<hid>"`` -> ``(hid, "volume")``, ``"tmp_<hid>"`` -> ``(hid, "chapter")``.
 
@@ -183,6 +213,8 @@ def parse_tmp_dir_name(name: str) -> Optional[Tuple[str, str]]:
     Older scanners that only know ``startsWith("tmp_")`` ignore volume dirs
     instead of misreading them.
     """
+    if name.startswith(NOVEL_TMP_PREFIX) and len(name) > len(NOVEL_TMP_PREFIX):
+        return name[len(NOVEL_TMP_PREFIX):], NOVEL
     if name.startswith(VOLUMES.tmp_prefix) and len(name) > len(VOLUMES.tmp_prefix):
         return name[len(VOLUMES.tmp_prefix):], VOLUME
     if name.startswith(CHAPTERS.tmp_prefix) and len(name) > len(CHAPTERS.tmp_prefix):
@@ -193,7 +225,7 @@ def parse_tmp_dir_name(name: str) -> Optional[Tuple[str, str]]:
 # A volume archive stem ENDS in "Vol.<NN>[~d]", preceded by start-of-name or a
 # space. Anchoring at the end is what rejects Komikku's chapter form
 # "Vol.01 Ch.005", where Vol is only the chapter's volume membership.
-# JS twin: UI-source/electron/series-ledger.js VOLUME_FILE_RE.
+# Twin: aio_core/library/ledger_view.py _VOLUME_FILE_RE (JS semantics).
 VOLUME_FILE_RE = re.compile(r"(?:^|\s)Vol\.(\d+(?:~\d+)?)$", re.IGNORECASE)
 RAW_VOLUME_DIR_RE = re.compile(r"^Volume_([0-9]+(?:[.~][0-9]+)?)$", re.IGNORECASE)
 

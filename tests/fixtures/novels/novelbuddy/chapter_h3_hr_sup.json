@@ -1,0 +1,54 @@
+{
+ "success": true,
+ "data": {
+  "content_type": "novel",
+  "chapter": {
+   "id": "5DyJL02O",
+   "url": "/titles/Rg8j92MV-arifureta-shokugyou-de-sekai-saikyou-wn/5DyJL02O-chapter-228",
+   "name": "Chapter 228",
+   "slug": "chapter-228",
+   "views": 35,
+   "comments_count": 0,
+   "updated_at": "2020-09-15T19:17:59.000Z",
+   "number": 227,
+   "cv": 1796140526820,
+   "content": "<p></p><div></div><p></p><h3>Burned Low While I A Grey Cat Slept Near The Old? Window Part</h3><br>The lamp on the table burned low while a!<p></p><hr><h3>Grey cat.</h3><br><br><p>Slept near the.</p><br><p>Old window and rain fell over quiet fields until morning came with bread tea.</p><br><p>And small talk the lamp on the table burned low while a grey cat.</p><br><p>Slept near the old window and rain fell over quiet fields until morning came!</p><br><p>With bread tea and small talk the lamp on the table burned low while.</p><br><p>A grey cat slept near the old window and rain fell over quiet fields.</p><br><p>Until morning came with bread tea and small talk the lamp on the table.</p><br><p>Burned low while a grey cat.</p><br><p>Slept near the.</p><br /><br /><p>「……」</p><br /><br /><div></div><br /><br /><p></p><h3></h3><br /><br /><hr><br /><br /><p>Old window and rain fell over quiet fields until morning came with bread tea.</p><br><p>And small talk the lamp on the table burned low while a grey cat.</p><br><p>Slept near the old window and rain fell over quiet fields until.</p><br>",
+   "summary": "(filler)",
+   "word_count": 161,
+   "reading_time_minutes": 44
+  },
+  "title": {
+   "id": "Rg8j92MV",
+   "url": "/titles/Rg8j92MV-arifureta-shokugyou-de-sekai-saikyou-wn",
+   "name": "Arifureta Shokugyou de Sekai Saikyou (WN)",
+   "slug": "arifureta-shokugyou-de-sekai-saikyou-wn",
+   "status": "Completed",
+   "authors": [
+    {
+     "name": "Chuuni Suki",
+     "slug": "chuuni-suki"
+    }
+   ]
+  },
+  "next_chapter": {
+   "id": "LDgnWlYv",
+   "url": "/titles/Rg8j92MV-arifureta-shokugyou-de-sekai-saikyou-wn/LDgnWlYv-chapter-229",
+   "name": "Chapter 229",
+   "slug": "chapter-229",
+   "updated_at": "2020-09-15T19:17:59.000Z",
+   "number": 228,
+   "cv": 1796140526820
+  },
+  "previous_chapter": {
+   "id": "W2WJK5DP",
+   "url": "/titles/Rg8j92MV-arifureta-shokugyou-de-sekai-saikyou-wn/W2WJK5DP-chapter-227",
+   "name": "Chapter 227",
+   "slug": "chapter-227",
+   "updated_at": "2020-09-15T19:17:59.000Z",
+   "number": 226,
+   "cv": 1796140526820
+  },
+  "latest_comments": []
+ },
+ "message": "Chapter details retrieved successfully"
+}

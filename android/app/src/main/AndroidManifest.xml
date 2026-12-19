@@ -2,10 +2,8 @@
 <!--
   No `package` attribute — AGP 8 takes it from `namespace` in build.gradle.kts.
 
-  Still no launcher icon of our own (the platform default stands in). Everything
-  else the UI needs now lives here: a DayNight window theme so a cold start does
-  not flash the wrong shade, and the foreground-service plumbing a multi-minute
-  download requires.
+  Activities and services, each with its reason, are below; the code they name
+  is under java/com/aio/downloader/.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -18,10 +16,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- API 33+ runtime permission. Without it the service still runs, it just
-         shows no notification — which also means no Cancel button. -->
+         shows no notification, so there is no Stop button outside the app. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- The opt-in self-updater hands a downloaded APK to the system installer.
+    <!-- The self-updater (on by default; a switch in Settings turns it off)
+         hands a downloaded APK to the system installer.
          DECLARING it here is a build-time fact; GRANTING it is a separate trip
          to system settings. core/AppUpdater.kt reports those two failures
          differently on purpose - an UNDECLARED permission cannot be granted at
@@ -41,28 +40,40 @@
          app's own directory.
 
          Declared here, granted from system settings (there is no runtime
-         prompt for it), and revocable at any time — Aio.resolveLibraryDir
-         falls back to the app's own folder when it goes away. -->
+         prompt for it), and revocable at any time: web/HostPermissions.kt
+         reports the state and the page asks for the grant again. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <!-- The same opt-in below Android 11, where MANAGE_EXTERNAL_STORAGE does not
+         exist: a runtime prompt (web/HostPermissions.kt asks for it). On
+         Android 10 it only works together with requestLegacyExternalStorage
+         below, which turns scoped storage off for this app there. -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
 
+    <!-- AioApplication starts the app core (Python aio_core) with the process;
+         see its header for why that is safe in a background-started process. -->
     <application
+        android:name=".AioApplication"
         android:allowBackup="false"
-        android:icon="@android:drawable/sym_def_app_icon"
+        android:requestLegacyExternalStorage="true"
+        android:icon="@mipmap/ic_launcher"
         android:label="AIO Downloader"
         android:supportsRtl="true"
         android:theme="@style/Theme.Aio">
 
-        <!-- singleTop so a second `am start` is DELIVERED to the running
-             instance via onNewIntent instead of stacking another copy. The
-             cancel test depends on that delivery being deterministic.
-
-             configChanges keeps the Activity alive across rotation and dark-mode
-             flips. Compose re-reads both from the composition, so recreating for
-             them buys nothing and costs a full teardown mid-download. -->
+        <!-- The launcher: the desktop's React renderer in a WebView.
+             singleTop: a second start is delivered to the running instance
+             (onNewIntent) instead of stacking another copy.
+             configChanges keeps the Activity, and with it the loaded page, alive
+             across rotation and dark-mode flips; the page gets the theme
+             through an event instead. adjustResize + the Activity's inset
+             padding keep text fields above the keyboard. -->
         <activity
-            android:name=".MainActivity"
+            android:name=".web.WebUiActivity"
             android:launchMode="singleTop"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboardHidden|keyboard|navigation|density|fontScale"
+            android:windowSoftInputMode="adjustResize"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -70,10 +81,23 @@
             </intent-filter>
         </activity>
 
-        <!-- The interactive bot-check window. singleTop for the same reason
-             MainActivity is: the solve is reached BOTH by a direct start and by
-             tapping a notification, and stacking two copies would leave one of
-             them waiting on a request the other already settled.
+        <!-- Restarts the app process (the boot banner's Retry when the core
+             failed); its own process, so it can kill the main one and start
+             the launcher. NoDisplay: it finishes in onCreate. Read its header
+             (web/RestartActivity.kt) before changing anything here. -->
+        <activity
+            android:name=".web.RestartActivity"
+            android:process=":restart"
+            android:theme="@android:style/Theme.NoDisplay"
+            android:excludeFromRecents="true"
+            android:exported="false" />
+
+        <!-- The interactive bot-check window. singleTop: it is reached both by a
+             direct start and by tapping a notification, and a second copy would
+             show one check twice.
+
+             configChanges: a recreation would reload the page mid-check; the
+             Activity re-applies its colours on a dark-mode flip instead.
 
              excludeFromRecents because it is a modal errand, not a destination —
              leaving a stale verification card in Recents invites the user to
@@ -85,6 +109,7 @@
             android:launchMode="singleTop"
             android:excludeFromRecents="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboardHidden"
+            android:windowSoftInputMode="adjustResize"
             android:label="Site verification"
             android:exported="false" />
 
@@ -105,13 +130,43 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
-        <!-- dataSync, not a more specific type: this is bulk network transfer
-             plus local file writing. Note Android 15 caps dataSync services at
-             ~6h/day, which is far beyond any single download. Same process as
-             the UI on purpose — see DownloadService's class doc. -->
+        <!-- The foreground service (web/RunService.kt): a view of the core's
+             downloads that keeps this process, and with it the core, alive.
+             dataSync, not a more specific type: this is bulk network transfer
+             plus local file writing. Android 15 caps dataSync services at ~6 h a
+             day; RunService pauses the run when that is reached. -->
         <service
-            android:name=".DownloadService"
+            android:name=".web.RunService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- Engine processes (engine/EngineService.kt, plan §17): each runs one
+             aio-dl.py job and ends. One entry per process slot; the list in
+             engine/ServiceLauncher.kt must name the same classes, and
+             engine/Engines.kt finds leftovers by the ":engineN" names. -->
+        <service
+            android:name=".engine.EngineService0"
+            android:process=":engine0"
+            android:exported="false" />
+        <service
+            android:name=".engine.EngineService1"
+            android:process=":engine1"
+            android:exported="false" />
+        <service
+            android:name=".engine.EngineService2"
+            android:process=":engine2"
+            android:exported="false" />
+        <service
+            android:name=".engine.EngineService3"
+            android:process=":engine3"
+            android:exported="false" />
+        <service
+            android:name=".engine.EngineService4"
+            android:process=":engine4"
+            android:exported="false" />
+        <service
+            android:name=".engine.EngineService5"
+            android:process=":engine5"
+            android:exported="false" />
     </application>
 </manifest>

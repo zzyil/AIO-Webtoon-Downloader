@@ -63,11 +63,11 @@
 // newer PC version of a file is proposed again (rule 7).
 //
 // Read by: prepare.js, service.js (P4). Depends on: naming, chapter-labels,
-// profiles, provenance, analysis, contract (refusals), library.js (identity,
-// URLs).
+// profiles, provenance, analysis, contract (refusals), shared/series-identity.js
+// (identity, URLs).
 // ============================================================
 
-const { normalizeSeriesUrl, seriesIdentityKey } = require("../library");
+const { normalizeSeriesUrl, seriesIdentityKey } = require("../shared/series-identity");
 const { refuse } = require("./contract");
 const naming = require("./naming");
 const { labelFile, compareLabels, extOf } = require("./chapter-labels");

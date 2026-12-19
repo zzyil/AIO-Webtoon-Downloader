@@ -19,6 +19,7 @@ import { Download, Image as ImageIcon, AlertTriangle, Clock } from "lucide-react
 import { cn } from "@/lib/utils";
 import { buildPrefetchedAlts } from "@/lib/prefetchedAlts";
 import { editionNote, measuredRating, measuredTitle, qualityStatus, sameNote } from "@/lib/qualityDisplay";
+import { coverUrl } from "@/lib/fileUrl";
 
 // Map a 0..1 quality score to one of 4 visual tiers. Returns Tailwind
 // classes that match the existing primitives' destructive/warning/
@@ -97,8 +98,7 @@ export default function SearchSourceCard({
   // metadata claim. MangaDex's verified count excludes publisher link-outs
   // (sites/mangadex.py, grep includeExternalUrl), so Goblin Slayer reads 0,
   // not the 203 rows it lists. Same rule as Device Sync's Find sources
-  // (electron/sync/find-sources.js, grep actual_chapter_count) and Android
-  // (SearchModels.kt chapterCount).
+  // (electron/sync/find-sources.js, grep actual_chapter_count).
   const chapterCount = source.actual_chapter_count ?? source.chapter_count_hint ?? null;
   const chapterCountTitle =
     source.actual_chapter_count != null &&
@@ -106,9 +106,9 @@ export default function SearchSourceCard({
     source.actual_chapter_count !== source.chapter_count_hint
       ? `${source.actual_chapter_count} downloadable · the site's info claims ${source.chapter_count_hint}`
       : undefined;
-  const displayCover = source.cover && !imgErr
+  const displayCover = coverUrl(source.cover && !imgErr
     ? source.cover
-    : (fallbackCover && !fallbackImgErr ? fallbackCover : null);
+    : (fallbackCover && !fallbackImgErr ? fallbackCover : null));
 
   const handleDownload = () => {
     // Phase B / Fix B (2026-05-07): when we have the parent candidate's other
@@ -117,7 +117,7 @@ export default function SearchSourceCard({
     // Keeping it available lets the user enable fallback from the popup
     // without forcing aio-dl.py to re-search the entire site list.
     const args = {
-      // KEY MUST MATCH downloader.js:buildCliArgs's `multiSource` boolMap
+      // KEY MUST MATCH aio_core/argv.py's `multiSource` _BOOL_FLAGS
       // entry (camelCase). Earlier draft used snake_case `multi_source`
       // which silently dropped the flag — search-driven multi-source
       // downloads behaved identically to single-source.
@@ -126,9 +126,10 @@ export default function SearchSourceCard({
 
     // The candidate's other sites, primary stripped, in the search's rank
     // order. Shared with Device Sync's Find sources (lib/prefetchedAlts.js).
-    // downloader.js intercepts `prefetchedAlts`, writes it to a JSON file
-    // under ~/.aio-dl/cache/, and replaces it with `multiSourcePrefetched`
-    // (a path) which buildCliArgs's flagMap turns into the CLI arg.
+    // The app core (aio_core/downloads.py _build) intercepts `prefetchedAlts`,
+    // writes it to a JSON file under ~/.aio-dl/cache/, and replaces it with
+    // `multiSourcePrefetched` (a path) which aio_core/argv.py's _VALUED_FLAGS
+    // turns into the CLI arg.
     const alts = buildPrefetchedAlts(candidate?.sources, source, candidate?.canonical_title, candidate?.canonical_year);
     if (alts) args.prefetchedAlts = alts;
 

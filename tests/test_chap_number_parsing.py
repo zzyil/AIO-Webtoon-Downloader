@@ -1,6 +1,6 @@
 """Regression tests for chapter-number parsing in comix + mangapill handlers.
 
-Background: aio-dl.py's chapter bucketing (~line 5885) calls float(ch["chap"])
+Background: aio-dl.py's chapter bucketing (grep chapters_by_num) calls float(ch["chap"])
 to sort and group chapter versions. Handlers that store a non-numeric string
 (the full "Chapter 123" title) or a literal "None" fail this float() call;
 every chapter gets skipped with "Skipping chapter with invalid number: ..."
@@ -59,6 +59,16 @@ class TestMangaPillExtractChapterNumber:
         assert self.handler._extract_chapter_number("") is None
         assert self.handler._extract_chapter_number(None) is None
 
+    @pytest.mark.parametrize("title,expected", [
+        ("Group 2 Chapter 15", "15"),
+        ("Group 2 Chapter 12.5", "12.5"),
+        ("Group 2 Special 3", "3"),
+        ("Group 2 Oneshot", None),
+        ("Special 3", "3"),
+    ])
+    def test_group_prefix_is_not_the_chapter_number(self, title, expected):
+        assert self.handler._extract_chapter_number(title) == expected
+
 
 class TestMangaPillGetChaptersStoresNumericChap:
     """Integration: get_chapters MUST produce parseable float(chap) values."""
@@ -86,7 +96,7 @@ class TestMangaPillGetChaptersStoresNumericChap:
         handler = MangaPillSiteHandler()
         chapters = handler.get_chapters(ctx, MagicMock(), "en", MagicMock())
         assert len(chapters) == 2
-        # The contract aio-dl.py:5885 enforces: float(chap) must succeed.
+        # The contract aio-dl.py's chapter bucketing enforces: float(chap) must succeed.
         for ch in chapters:
             float(ch["chap"])  # would raise ValueError on regression
         assert chapters[0]["chap"] == "47"
@@ -126,6 +136,43 @@ class TestMangaPillGetChaptersStoresNumericChap:
         handler = MangaPillSiteHandler()
         chapters = handler.get_chapters(ctx, MagicMock(), "en", MagicMock())
         assert chapters == []
+
+    def _list(self, titles):
+        """get_chapters over (title) rows with the site's live href shape."""
+        rows = "".join(
+            f'<div><a href="/chapters/1-{i}/berserk-chapter-{t.rsplit(" ", 1)[-1]}">{t}</a></div>'
+            for i, t in enumerate(titles)
+        )
+        return MangaPillSiteHandler().get_chapters(
+            self._build_context_with_chapter_html(rows), MagicMock(), "en", MagicMock())
+
+    def test_restarted_group_keeps_every_chapter_on_its_own_number(self):
+        """Berserk's live shape (2026-12): "Group 2 Chapter 1-386" after an
+        ungrouped "Chapter 1-16" holding different, earlier chapters."""
+        from sites.rescue_pairing import build_catalog
+        titles = ([f"Group 2 Chapter {n}" for n in range(386, 0, -1)]
+                  + [f"Chapter {n}" for n in range(16, 0, -1)])
+        chapters = self._list(titles)
+        by_title = {c["title"]: c["chap"] for c in chapters}
+        assert len({float(c["chap"]) for c in chapters}) == len(titles)
+        assert by_title["Group 2 Chapter 15"] == "15"
+        assert by_title["Chapter 1"] == "0.01"
+        assert by_title["Chapter 10"] == "0.1"  # the ledger's :g form, not "0.10"
+        # The rescue reads the list in story order, from `chap` itself.
+        (alt,) = build_catalog([{"site": "mangapill", "url": "u", "chapters": chapters}])
+        assert alt.ordered
+        assert [e.chapter["title"] for e in alt.entries] == titles[::-1]
+
+    def test_groups_that_continue_the_count_keep_their_numbers(self, capsys):
+        chapters = self._list(["Group 2 Chapter 4", "Group 2 Chapter 3", "Chapter 2", "Chapter 1"])
+        assert [c["chap"] for c in chapters] == ["4", "3", "2", "1"]
+        assert capsys.readouterr().err == ""
+
+    def test_overlap_that_cannot_be_renumbered_is_reported(self, capsys):
+        chapters = self._list(["Group 2 Chapter 1", "Chapter 3", "Chapter 2", "Chapter 1"])
+        assert [c["chap"] for c in chapters] == ["1", "3", "2", "1"]
+        out = capsys.readouterr()
+        assert "group 2 reuses 1 chapter number" in out.err and out.out == ""
 
 
 class TestComixChapNormalization:

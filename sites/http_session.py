@@ -12,7 +12,7 @@ which runs AFTER this, so a handler that pins its own UA (mangadex, comix,
 anything syncing a cached Cloudflare solve via crawlee_utils) still wins.
 
 Depends on: sites/browser_identity.py for FALLBACK_UA, the project's maintained
-modern Chrome UA. cloudscraper is optional.
+modern Chrome UA; sites/cf_state.py, which notes the Cloudflare checks this session meets. cloudscraper is optional.
 
 WHY THE UA IS PINNED instead of left to cloudscraper (measured 2026-10-31):
 cloudscraper 1.2.71 picks a RANDOM User-Agent per session from a bundled list
@@ -43,6 +43,7 @@ from typing import Any
 import requests
 
 from sites.browser_identity import FALLBACK_UA
+from sites.cf_state import watch_session
 
 try:
     import cloudscraper  # type: ignore
@@ -81,4 +82,5 @@ def create_http_session() -> Any:
         session = requests.Session()
     session.headers["User-Agent"] = SESSION_USER_AGENT
     session.headers["Accept"] = SESSION_ACCEPT
+    watch_session(session)
     return session

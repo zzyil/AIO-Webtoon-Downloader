@@ -1,0 +1,21 @@
+{
+ "success": false,
+ "message": "Chapter not found",
+ "code": "NOT_FOUND",
+ "context": {
+  "title_id": 7963,
+  "chapter_id": 10117490,
+  "title_sqid": "jD6ggw2M",
+  "chapter_sqid": "8AXekll2",
+  "chapter_row_exists": true,
+  "actual_manga_id": 1,
+  "expected_manga_id": 7963,
+  "manga_id_mismatch": true,
+  "chapter_slug": "chapter-1-crimson",
+  "chapter_name": "Chapter 1 - Crimson"
+ },
+ "errors": [
+  "Chapter not found"
+ ],
+ "timestamp": "2026-12-19T11:46:19.905Z"
+}

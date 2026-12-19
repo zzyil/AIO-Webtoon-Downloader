@@ -28,11 +28,17 @@ import {
   AlertTriangle,
   Merge,
 } from "lucide-react";
-import { cn, chaptersToRangeString, getInitials, naturalCompare } from "@/lib/utils";
+import { cn, chapterSpec, getInitials, naturalCompare } from "@/lib/utils";
 import { libraryRecipe } from "@/lib/queueRecipe";
+import { count, isNovelEntry, isVolumes, localRecipe, novelRecipe } from "@/lib/novel";
+import NovelUpdates from "./novels/NovelUpdates";
 import { KOMIKKU_VOLUMES_MESSAGE } from "@/lib/downloadArgs";
 import { useSiteCapabilities, volumesSupportedForSite } from "@/lib/siteCapabilities";
 import UpdatesCenter from "./UpdatesCenter";
+import { fileUrl } from "@/lib/fileUrl";
+// Android: the "library folder needs file access" banner (desktop: renders nothing).
+import StorageAccessBanner from "./StorageAccessBanner";
+import { usePermissions } from "@/hooks/usePermissions";
 import ChapterChips, { ChapterChipsLegend, selectedChapters } from "./ChapterChips";
 import LibraryFilterPanel, {
   FACET_GROUPS,
@@ -42,18 +48,12 @@ import LibraryFilterPanel, {
 // sync is on: App passes syncLibrary = null otherwise.
 import { SyncChip, SyncLine } from "./sync/LibrarySync";
 import { seriesSyncChip, seriesSyncLines } from "./sync/libraryView";
+import { useBackHandler } from "@/hooks/useBackHandler";
 
 // NOTE on the funnel glyph: this repo pins lucide-react 0.263.1, where the
 // funnel icon is still named `Filter` (upstream renamed it to `Funnel` much
 // later). `Funnel` is NOT exported here — importing it renders undefined and
 // crashes React.
-
-// Convert a Windows file path to a localfile:// URL the renderer can load.
-function fileToUrl(filePath) {
-  if (!filePath) return null;
-  const normalized = filePath.replace(/\\/g, "/");
-  return "localfile:///" + encodeURI(normalized);
-}
 
 // ── CONFIGURABLE ──
 const FORMAT_COLORS = {
@@ -82,8 +82,8 @@ const SORT_OPTIONS = [
 ];
 
 // ── Facet filtering ──
-// The four groups map 1:1 onto .aio_series.json fields, which electron/
-// library.js parses whole and hands over untouched as entry.seriesMeta — so no
+// The four groups map 1:1 onto .aio_series.json fields, which aio_core/library/
+// scan.py parses whole and hands over untouched as entry.seriesMeta — so no
 // backend change was needed to filter on any of this:
 //   genres → seriesMeta.genres              string[]
 //   tags   → seriesMeta.anilist_tags + .anilist_spoiler_tags
@@ -99,10 +99,19 @@ const SORT_OPTIONS = [
 //
 // Group order/icons/accents + the singleValued flag live in
 // LibraryFilterPanel.jsx:FACET_GROUPS.
-const FACET_KEYS = ["genres", "tags", "status", "sites"];
+//   type   → novelType() below                Comic | Novel | Light novel
+const FACET_KEYS = ["type", "genres", "tags", "status", "sites"];
+
+// "Light novel" for a site that lists volumes, "Novel" for one that lists chapters;
+// null for a comic.
+function novelType(entry) {
+  if (!isNovelEntry(entry)) return null;
+  return isVolumes(entry.seriesMeta?.novel?.form) ? "Light novel" : "Novel";
+}
 
 function makeEmptyFilters() {
   return {
+    type: new Set(),
     genres: new Set(),
     tags: new Set(),
     status: new Set(),
@@ -113,7 +122,7 @@ function makeEmptyFilters() {
 }
 
 // settings.libraryOpts.filters ⇄ filter state. Sets serialize as arrays.
-// Every field is re-validated on read: history.json is hand-editable and an
+// Every field is re-validated on read: settings.json is hand-editable and an
 // older settings dict simply has no `filters` key at all.
 function filtersFromJson(raw) {
   const out = makeEmptyFilters();
@@ -130,6 +139,7 @@ function filtersFromJson(raw) {
 
 function filtersToJson(f) {
   return {
+    type: [...f.type],
     genres: [...f.genres],
     tags: [...f.tags],
     status: [...f.status],
@@ -140,7 +150,7 @@ function filtersToJson(f) {
 }
 
 function countActiveFilters(f) {
-  return f.genres.size + f.tags.size + f.status.size + f.sites.size;
+  return f.type.size + f.genres.size + f.tags.size + f.status.size + f.sites.size;
 }
 
 // AND across groups; within a group `matchMode` decides.
@@ -312,9 +322,6 @@ function getEntryFormats(entry) {
   return [];
 }
 
-// chaptersToRangeString ("51","52","53" → "51-53") now lives in
-// @/lib/utils (shared with UpdatesCenter). Imported above.
-
 // ============================================================
 // PDF COVER THUMBNAIL
 // ============================================================
@@ -322,7 +329,7 @@ function PdfCover({ entry }) {
   if (entry.thumbPath) {
     return (
       <img
-        src={fileToUrl(entry.thumbPath)}
+        src={fileUrl(entry.thumbPath)}
         alt={entry.title}
         className="w-full h-full object-cover rounded"
         loading="lazy"
@@ -333,11 +340,11 @@ function PdfCover({ entry }) {
   // web cover yet, so show the first downloaded page straight from disk.
   // Chromium decodes webp/avif/png/jpg/gif natively; object-cover crops the
   // long-strip aspect. If a web cover later downloads, thumbPath wins on the
-  // next render (it's checked first). coverImagePath comes from library.js.
+  // next render (it's checked first). coverImagePath comes from aio_core/library/scan.py.
   if (entry.coverImagePath) {
     return (
       <img
-        src={fileToUrl(entry.coverImagePath)}
+        src={fileUrl(entry.coverImagePath)}
         alt={entry.title}
         className="w-full h-full object-cover rounded"
         loading="lazy"
@@ -368,7 +375,7 @@ function PdfCover({ entry }) {
 // Sits bottom-left: top-left is the status badge, top-right the "N new" badge.
 // stopPropagation because the card itself opens the detail view and this must
 // open the merge dialog instead.
-// Cross-file: electron/library.js:findDuplicateSeries populates entry.duplicate.
+// Cross-file: aio_core/library/scan.py:find_duplicate_series populates entry.duplicate.
 function DuplicateBadge({ duplicate, onClick }) {
   const exact = duplicate.reason === "same-series";
   const peerNames = duplicate.peers.map((p) => p.title).join(", ");
@@ -399,6 +406,7 @@ function DuplicateBadge({ duplicate, onClick }) {
 }
 
 function MangaCard({ entry, newCount, onClick, onShowDuplicate, syncChip }) {
+  const novel = novelType(entry);
   const formats = getEntryFormats(entry);
   const status = entry.seriesMeta?.status;
 
@@ -452,14 +460,17 @@ function MangaCard({ entry, newCount, onClick, onShowDuplicate, syncChip }) {
           {entry.title}
         </h3>
         <div className="flex gap-1 flex-wrap">
+          {novel && <Badge variant="token-info" className="text-[9px] px-1.5 py-0 leading-[14px]">{novel}</Badge>}
           {formats.map((fmt) => (
             <FormatBadge key={fmt} fmt={fmt} className="text-[8px] px-1.5 py-0.5" />
           ))}
         </div>
         <div className="flex items-center gap-2 text-[10px] text-muted-foreground mt-0.5">
-          <span>{formatSize(entry.totalSize)}</span>
-          <span>&middot;</span>
-          {entry.isImageOnly ? (
+          <span>{entry.noBook ? "No book yet" : formatSize(entry.totalSize)}</span>
+          {!entry.noBook && <span>&middot;</span>}
+          {entry.noBook ? null : novel ? (
+            <span>{count(entry.seriesMeta?.novel?.units, entry.seriesMeta?.novel?.form)}</span>
+          ) : entry.isImageOnly ? (
             <span>{entry.imageCount} image{entry.imageCount !== 1 ? "s" : ""}</span>
           ) : (
             <span>{entry.files.length} file{entry.files.length !== 1 ? "s" : ""}</span>
@@ -470,7 +481,7 @@ function MangaCard({ entry, newCount, onClick, onShowDuplicate, syncChip }) {
               <span>{entry.chapterCount} ch</span>
             </>
           )}
-          {/* Native volumes (electron/library.js volumeCount). */}
+          {/* Native volumes (aio_core/library/scan.py volumeCount). */}
           {entry.volumeCount > 0 && (
             <>
               <span>&middot;</span>
@@ -487,9 +498,9 @@ function MangaCard({ entry, newCount, onClick, onShowDuplicate, syncChip }) {
 // MERGE DUPLICATE FOLDERS DIALOG
 //
 // Two-step by contract, and the two steps are the whole safety model: opening
-// the dialog asks main for a DRY RUN and renders exactly what it reports, and
-// only the second click carries it out. Nothing here decides anything —
-// electron/series-merge.js owns every rule (containment, identity, never
+// the dialog asks the app core for a DRY RUN and renders exactly what it reports,
+// and only the second click carries it out. Nothing here decides anything —
+// aio_core/library/merge.py owns every rule (containment, identity, never
 // overwriting, whether the husk can be removed) and this renders its answer.
 //
 // Chapters that collide are the number the user should actually read: a
@@ -498,13 +509,15 @@ function MangaCard({ entry, newCount, onClick, onShowDuplicate, syncChip }) {
 // different providers of one series it is usually most of the series, which is
 // exactly the signal that merging them would only duplicate content.
 //
-// Cross-file: electron/library.js:findDuplicateSeries flags the entries,
-// preload.js:mergeSeriesFolders is the bridge.
+// Cross-file: aio_core/library/scan.py:find_duplicate_series flags the entries,
+// electron/aio-api.gen.js:mergeSeriesFolders (→ core.library.merge) is the bridge.
 // ============================================================
 function MergeDuplicatesDialog({ entry, onClose, onMerged }) {
+  useBackHandler(true, onClose); // mounted only while open (lib/backStack.js)
   // [self, ...peers] with a chapter count each. Sorted richest-first so the
   // preselected target is the folder holding the bulk of the series — the same
-  // rule main.js and aio-dl.py apply, but here it is only a DEFAULT the user
+  // rule the app core (aio_core/library/update_check.py group_entries_by_series)
+  // and aio-dl.py apply, but here it is only a DEFAULT the user
   // can override, not an authority.
   const members = useMemo(() => {
     const self = {
@@ -608,7 +621,7 @@ function MergeDuplicatesDialog({ entry, onClose, onMerged }) {
           <h2 className="text-sm font-semibold flex-1">
             {exact ? "This series is split across folders" : "Possible duplicate series"}
           </h2>
-          <Button variant="ghost" size="sm" onClick={onClose} className="h-7 w-7 p-0">
+          <Button variant="ghost" size="sm" onClick={onClose} className="h-7 w-7 p-0" aria-label="Close" title="Close">
             <X className="w-3.5 h-3.5" />
           </Button>
         </div>
@@ -760,7 +773,7 @@ function MergeDuplicatesDialog({ entry, onClose, onMerged }) {
   );
 }
 
-// Refusal codes from electron/series-merge.js turned into something a person
+// Refusal codes from aio_core/library/merge.py turned into something a person
 // can act on. Anything unrecognized falls through as-is rather than being
 // swallowed — an unexplained failure is worse than a raw code.
 function mergeErrorText(code) {
@@ -769,6 +782,8 @@ function mergeErrorText(code) {
       return "A download is running for this series. Wait for it to finish, then try again.";
     case "identity_mismatch":
       return "These folders don't provably hold the same series, so nothing was merged.";
+    case "novel_unsupported":
+      return "Novel folders can't be merged.";
     case "outside_library":
       return "One of these folders isn't inside your library folder.";
     case "missing_folder":
@@ -847,11 +862,8 @@ function VolumeUpdateBlock({
 
   const download = () => {
     if (!selected.length || !meta?.url || komikku) return;
-    const keep = new Set(selected);
-    const excluding = [...newVolumes.filter((c) => !keep.has(c)), ...ignoredVolumes];
-    const rangeStr = chaptersToRangeString(selected, { excluding });
     onStartDownload(meta.url, {
-      recipe: libraryRecipe(meta, rangeStr, entry.folderPath, "volume"),
+      recipe: libraryRecipe(meta, chapterSpec(selected), entry.folderPath, "volume"),
     });
     onSwitchTab("queue");
   };
@@ -996,7 +1008,7 @@ function UpdateSection({ entry, onStartDownload, onSwitchTab, settings, onSetCha
   const selected = selectedChapters(newChapters, deselected);
 
   // opts.includeVolumes: the "Get volumes" button (list volumes for a series
-  // that doesn't track them yet; main.js _checkSeriesUpdates).
+  // that doesn't track them yet; aio_core/library/update_check.py).
   const handleCheck = async (opts = {}) => {
     setChecking(true);
     setError(null);
@@ -1070,20 +1082,14 @@ function UpdateSection({ entry, onStartDownload, onSwitchTab, settings, onSetCha
 
   const handleDownloadNew = () => {
     if (!selected.length || !meta?.url) return;
-    // Unticked + crossed-out chapters must not be swept up by a range that
-    // spans them — see the excluding note on chaptersToRangeString.
-    const keep = new Set(selected);
-    const excluding = [...newChapters.filter((c) => !keep.has(c)), ...ignoredChapters];
-    const rangeStr = chaptersToRangeString(selected, { excluding });
-
     // Queue a "library" recipe: when the download STARTS, the saved Settings
     // defaults are applied, format/language/site come from the series
-    // metadata, and the chapter range is only the missing ones. Shared with
+    // metadata, and the chapters are exactly the selected ones. Shared with
     // the Updates Center per-row queue (buildDownloadArgsForRow). The builder
-    // (lib/downloadArgs.js:buildLibraryDownloadArgs) forces lazy multi-source
+    // (aio_core/recipe.py build_library_download_args) forces lazy multi-source
     // for both update-check paths: a 1-2 chapter delta shouldn't pay the eager
     // cross-site discovery. See that builder's header note.
-    onStartDownload(meta.url, { recipe: libraryRecipe(meta, rangeStr, entry.folderPath) });
+    onStartDownload(meta.url, { recipe: libraryRecipe(meta, chapterSpec(selected), entry.folderPath) });
     onSwitchTab("queue");
   };
 
@@ -1333,6 +1339,9 @@ function UpdateSection({ entry, onStartDownload, onSwitchTab, settings, onSetCha
 // DETAIL VIEW
 // ============================================================
 function MetadataEditorPanel({ entry, onClose, onSaved }) {
+  // Android's Back closes the inline editor before it leaves the series page;
+  // desktop Escape does not (a stray Escape in a field must not drop edits).
+  useBackHandler(true, onClose, { escape: false });
   const editableFiles = entry.files.filter((f) => ["cbz", "epub", "pdf"].includes(f.ext));
   const primaryFile = editableFiles[0];
   const [form, setForm] = useState({
@@ -1416,7 +1425,7 @@ function MetadataEditorPanel({ entry, onClose, onSaved }) {
         <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
           Embedded Metadata
         </h3>
-        <Button variant="ghost" size="sm" onClick={onClose} className="h-7 w-7 p-0">
+        <Button variant="ghost" size="sm" onClick={onClose} className="h-7 w-7 p-0" aria-label="Close" title="Close">
           <X className="w-3.5 h-3.5" />
         </Button>
       </div>
@@ -1454,6 +1463,8 @@ function MetadataEditorPanel({ entry, onClose, onSaved }) {
   );
 }
 
+const FILES_SHOWN = 200;
+
 function DetailView({
   entry, onBack, onRefresh, onStartDownload, onSwitchTab, settings,
   // (groupKey, facetKey) → add that value to the grid's facet filter and
@@ -1466,33 +1477,55 @@ function DetailView({
   // Device Sync (U4): this series' libraryStatus rows + the configured
   // targets, or null while sync is off; onOpenInSync(folderPath).
   syncLibrary, onOpenInSync,
+  onNovelDecide, // opens the prompt about longer versions (App.jsx); undefined when none is open
 }) {
   const [deleting, setDeleting] = useState(false);
   // Two-step delete confirmation (avoids window.confirm which breaks
   // Electron's renderer focus/input handling)
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteError, setDeleteError] = useState(null);
+  // A file/link the host could not open ({ok:false, error}: no app for the
+  // type on Android, a missing file); desktop's shell rarely says no.
+  const [openError, setOpenError] = useState(null);
   const [showMetadataEditor, setShowMetadataEditor] = useState(false);
+
+  const showOpenResult = (res) => setOpenError(res && res.ok === false ? (res.error || "Could not open it.") : null);
 
   const handleOpenFile = async (filePath) => {
     if (window.electronAPI?.openFile) {
-      await window.electronAPI.openFile(filePath);
+      showOpenResult(await window.electronAPI.openFile(filePath));
     }
   };
 
+  // Desktop only: Android has no file manager to reveal a folder in
+  // (openFolder is absent there and the button hides).
+  const canRevealFolder = typeof window.electronAPI?.openFolder === "function";
   const handleOpenFolder = () => {
-    if (window.electronAPI?.openFolder) {
+    if (canRevealFolder) {
       window.electronAPI.openFolder(entry.folderPath);
     }
   };
 
-  // Open a single chapter's image folder in the OS file explorer. Image-only
-  // (--format none) series have no archive files to "open", so the per-chapter
-  // rows in the Files section call this instead. openFolder → shell.openPath
-  // accepts any path (see main.js "open-folder" handler).
-  const handleOpenChapter = (chapterPath) => {
-    if (window.electronAPI?.openFolder) {
+  // Open a single chapter's image folder. Image-only (--format none) series
+  // have no archive files to "open", so the per-chapter rows in the Files
+  // section call this instead. Desktop reveals the folder (openFolder →
+  // shell.openPath accepts any path, main.js "open-folder"); Android has no
+  // folder view, so its openFile opens the chapter's first page instead
+  // (Kotlin web/HostFiles.kt).
+  const handleOpenChapter = async (chapterPath) => {
+    if (canRevealFolder) {
       window.electronAPI.openFolder(chapterPath);
+    } else if (window.electronAPI?.openFile) {
+      showOpenResult(await window.electronAPI.openFile(chapterPath));
+    }
+  };
+
+  // The series' source page, in the system browser on both hosts.
+  const handleOpenSource = async () => {
+    if (window.electronAPI?.openExternal) {
+      showOpenResult(await window.electronAPI.openExternal(meta.url));
+    } else {
+      window.open(meta.url, "_blank");
     }
   };
 
@@ -1508,7 +1541,13 @@ function DetailView({
     setDeleting(true);
     setConfirmDelete(false);
     if (window.electronAPI?.deleteSeries) {
-      const result = await window.electronAPI.deleteSeries(entry.folderPath);
+      let result;
+      try {
+        result = await window.electronAPI.deleteSeries(entry.folderPath);
+      } catch (e) { // the core went away mid-delete: part of the folder may be gone
+        result = { ok: false, error: e?.message || String(e) };
+        onRefresh();
+      }
       if (result.ok) {
         onRefresh();
         onBack();
@@ -1521,6 +1560,10 @@ function DetailView({
 
   const formats = getEntryFormats(entry);
   const meta = entry.seriesMeta;
+  const novel = novelType(entry);
+  // A novel kept as one file per chapter can be thousands of rows.
+  const [allFiles, setAllFiles] = useState(false);
+  const files = allFiles || !novel ? entry.files : entry.files.slice(0, FILES_SHOWN);
 
   return (
     <div className="flex flex-col h-full">
@@ -1587,6 +1630,7 @@ function DetailView({
               {meta?.chapters_downloaded?.length > 0 && (
                 <div>{meta.chapters_downloaded.length} chapters</div>
               )}
+              {novel && meta?.novel?.units > 0 && <div>{count(meta.novel.units, meta.novel.form)}</div>}
               {entry.volumeCount > 0 && (
                 <div>{entry.volumeCount} volume{entry.volumeCount === 1 ? "" : "s"}</div>
               )}
@@ -1603,6 +1647,7 @@ function DetailView({
 
             {/* Format badges */}
             <div className="flex gap-1.5">
+              {novel && <Badge variant="token-info">{novel}</Badge>}
               {formats.map((fmt) => (
                 <FormatBadge key={fmt} fmt={fmt} className="text-[10px] px-2 py-1" />
               ))}
@@ -1610,15 +1655,17 @@ function DetailView({
 
             {/* Action buttons */}
             <div className="flex gap-2 pt-1">
-              <Button variant="outline" size="sm" onClick={handleOpenFolder} className="gap-1.5 text-xs">
-                <FolderOpen className="w-3.5 h-3.5" />
-                Open Folder
-              </Button>
+              {canRevealFolder && (
+                <Button variant="outline" size="sm" onClick={handleOpenFolder} className="gap-1.5 text-xs">
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  Open Folder
+                </Button>
+              )}
               {meta?.url && (
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => window.open(meta.url, "_blank")}
+                  onClick={handleOpenSource}
                   className="gap-1.5 text-xs"
                 >
                   <Globe className="w-3.5 h-3.5" />
@@ -1660,6 +1707,9 @@ function DetailView({
             {deleteError && (
               <p className="text-[10px] text-destructive mt-1">{deleteError}</p>
             )}
+            {openError && (
+              <p className="text-[10px] text-destructive mt-1">{openError}</p>
+            )}
             {showMetadataEditor && (
               <MetadataEditorPanel
                 entry={entry}
@@ -1675,19 +1725,30 @@ function DetailView({
           <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">
             Updates
           </h3>
-          <UpdateSection
-            entry={entry}
-            onStartDownload={onStartDownload}
-            onSwitchTab={onSwitchTab}
-            settings={settings}
-            onSetChaptersIgnored={onSetChaptersIgnored}
-          />
+          {novel ? (
+            <NovelUpdates
+              entry={entry}
+              onStartDownload={onStartDownload}
+              onSwitchTab={onSwitchTab}
+              settings={settings}
+              onSetChaptersIgnored={onSetChaptersIgnored}
+              onDecide={onNovelDecide}
+            />
+          ) : (
+            <UpdateSection
+              entry={entry}
+              onStartDownload={onStartDownload}
+              onSwitchTab={onSwitchTab}
+              settings={settings}
+              onSetChaptersIgnored={onSetChaptersIgnored}
+            />
+          )}
         </div>
 
         {/* File list (archives) — or per-chapter image folders for image-only
             (--format none) series, which have no archive to open. Each chapter
             row opens its images/Chapter_<n>/ folder in the OS file explorer
-            (handleOpenChapter). imageChapters comes from library.js. */}
+            (handleOpenChapter). imageChapters comes from aio_core/library/scan.py. */}
         <div className="mt-5">
           <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">
             {entry.isImageOnly ? "Chapters" : "Files"}
@@ -1716,10 +1777,10 @@ function DetailView({
                     <span className="text-[10px] text-muted-foreground shrink-0">
                       {chap.imageCount} img &middot; {formatSize(chap.size)}
                     </span>
-                    <FolderOpen className="w-3.5 h-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+                    <FolderOpen className="w-3.5 h-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 nohover:opacity-100 transition-opacity shrink-0" />
                   </button>
                 ))
-              : entry.files.map((file) => (
+              : files.map((file) => (
                   <button
                     key={file.path}
                     onClick={() => handleOpenFile(file.path)}
@@ -1735,9 +1796,14 @@ function DetailView({
                     <span className="text-[10px] text-muted-foreground shrink-0">
                       {formatSize(file.size)}
                     </span>
-                    <ExternalLink className="w-3.5 h-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+                    <ExternalLink className="w-3.5 h-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 nohover:opacity-100 transition-opacity shrink-0" />
                   </button>
                 ))}
+            {files.length < entry.files.length && !entry.isImageOnly && (
+              <Button variant="ghost" size="sm" className="w-full text-xs" onClick={() => setAllFiles(true)}>
+                Show all {entry.files.length.toLocaleString("en-US")} files
+              </Button>
+            )}
           </div>
         </div>
       </div>
@@ -1754,9 +1820,9 @@ function EmptyState() {
       <div className="w-16 h-16 rounded-full bg-muted/50 flex items-center justify-center mb-4">
         <BookOpen className="w-7 h-7 text-muted-foreground/50" />
       </div>
-      <h3 className="text-sm font-semibold mb-1">No manga yet</h3>
+      <h3 className="text-sm font-semibold mb-1">Nothing here yet</h3>
       <p className="text-xs text-muted-foreground max-w-xs">
-        Downloaded manga will appear here. Go to the{" "}
+        Downloaded comics and novels will appear here. Go to the{" "}
         <span className="inline-flex items-center gap-0.5 text-primary">
           <Download className="w-3 h-3" /> New
         </span>{" "}
@@ -1804,7 +1870,7 @@ export default function LibraryTab({
   // the rest of the scan.
   libraryEntries, libraryLoading, loadLibrary,
   // The "Check All" sweep, owned by useDownloader (hooks/useUpdateCheck.js)
-  // because the sweep runs in the main process and outlives this component —
+  // because the sweep runs in the app core and outlives this component —
   // App.jsx unmounts the whole tab on every switch. Everything scan-shaped
   // that used to be useState in here now arrives through this prop; the only
   // scan state LibraryTab still owns is whether the panel is open.
@@ -1812,7 +1878,7 @@ export default function LibraryTab({
   // Device Sync (UI pass U4): {bySeries, targets} from useDeviceSync's
   // libraryStatus + config, or null while sync is off (no chip, no line).
   // onOpenInSync(folderPath) is App's deep link into the Sync tab.
-  syncLibrary = null, onOpenInSync,
+  syncLibrary = null, onOpenInSync, onNovelDecide,
 }) {
   const entries = libraryEntries || [];
   const loading = libraryLoading || libraryEntries === null;
@@ -1822,8 +1888,8 @@ export default function LibraryTab({
   // settings prop hydrates asynchronously from disk on app launch.
   const [sortBy, setSortBy] = useState(() => settings?.libraryOpts?.sortBy ?? "title");
 
-  // Sync once when settings.libraryOpts.sortBy arrives from disk (history.json
-  // load is async). Same shape as SearchTab's settings.searchOpts hydration.
+  // Sync once when settings.libraryOpts.sortBy arrives from disk (the
+  // settings load is async). Same shape as SearchTab's settings.searchOpts hydration.
   useEffect(() => {
     const persisted = settings?.libraryOpts?.sortBy;
     if (persisted && persisted !== sortBy) {
@@ -1915,13 +1981,17 @@ export default function LibraryTab({
   const [selectedEntry, setSelectedEntry] = useState(null);
   // The entry whose duplicate badge was clicked, or null. Holds the ENTRY (not
   // just the paths) because the dialog reads its peers, titles and chapter
-  // counts straight off entry.duplicate — see electron/library.js's
-  // findDuplicateSeries for what that carries.
+  // counts straight off entry.duplicate — see aio_core/library/scan.py's
+  // find_duplicate_series for what that carries.
   const [duplicateEntry, setDuplicateEntry] = useState(null);
+  // The series page is a sub-page: Android's Back returns to the grid; desktop
+  // Escape keeps doing nothing here (lib/backStack.js {escape:false}).
+  useBackHandler(!!selectedEntry, () => setSelectedEntry(null), { escape: false });
 
   // ── Updates Center state (read-only here) ──
-  // seriesStates is Map<folderPath, row>; row shape is documented on
-  // electron/preload.js:onUpdateCheckProgress and built in electron/main.js.
+  // seriesStates is Map<folderPath, row>; the event is documented in
+  // aio_core/contract.py (onUpdateCheckProgress) and rows are built by
+  // aio_core/library/update_check.py result_row.
   // newChapterCounts (folderPath → count) drives the orange "+N new" badge
   // on each MangaCard.
   const {
@@ -1963,7 +2033,7 @@ export default function LibraryTab({
 
   // Starts a sweep only when there is nothing to show yet — see the toolbar
   // button's comment for the full state table. A no-op against a live sweep
-  // (the hook and main both refuse), so a stray click can't restart a scan
+  // (the hook and the core both refuse), so a stray click can't restart a scan
   // that is 20 series deep.
   const handleCheckAll = useCallback(() => {
     setUpdatesPanelOpen(true);
@@ -1983,48 +2053,37 @@ export default function LibraryTab({
   // Chapters" path so the user gets identical behavior whether they queue
   // from the panel or the detail view. Pulls defaults from settings.
   //
-  // Both paths force lazy multi-source via buildLibraryDownloadArgs: an
+  // Both paths force lazy multi-source via the library recipe's builder
+  // (aio_core/recipe.py build_library_download_args): an
   // update-check download is a 1-2 chapter delta, so when --multi-source is
   // on in settings the ~30-80 s eager cross-site discovery would dwarf the
   // actual download. The builder sets multiSourceLazy:true (overriding a
-  // global lazy opt-out); downloader.js emits --multi-source-lazy whenever
+  // global lazy opt-out); aio_core/argv.py emits --multi-source-lazy whenever
   // multiSource is on and multiSourceLazy !== false. See the builder header.
   // `chapters` is the subset the panel says to queue — the user's ticked
-  // chapters, never simply row.newChapters. Everything the row offered that is
-  // NOT in it (unticked chapters, plus the crossed-out ones main split off into
-  // ignoredChapters) is handed to chaptersToRangeString as `excluding`, and
-  // that is load-bearing rather than cosmetic: aio-dl.py reads "10-11" as a
-  // closed interval, so without it a range spanning an excluded 10.5 would
-  // download the very chapter the user just crossed out. See the excluding
-  // note on chaptersToRangeString.
+  // chapters, never simply row.newChapters.
   // An array passed for `chapters` is AUTHORITATIVE, empty included — falling
   // back to row.newChapters when it happens to be empty would turn "queue
   // nothing" into "queue everything", which is the worst possible reading of a
   // user who just unticked the lot. Callers guard against empty before getting
   // here; omitting the argument entirely still means "the whole row".
   //
-  // kind "volume": the same, over the row's newVolumes / ignoredVolumes, and a
+  // kind "volume": the same, over the row's newVolumes, and a
   // volume recipe (the series' volume format/language; lib/queueRecipe.js).
   const buildDownloadArgsForRow = useCallback((row, entry, chapters, kind = "chapter") => {
     const meta = entry?.seriesMeta || {};
     const isVolume = kind === "volume";
     const offered = (isVolume ? row.newVolumes : row.newChapters) || [];
-    const crossed = (isVolume ? row.ignoredVolumes : row.ignoredChapters) || [];
     const wanted = Array.isArray(chapters) ? chapters : offered;
-    const keep = new Set(wanted);
-    const excluding = [
-      ...offered.filter((c) => !keep.has(c)),
-      ...crossed,
-    ];
-    const rangeStr = chaptersToRangeString(wanted, { excluding });
     // Same "library" recipe as the detail-view "Download Missing Chapters"
     // path; its args are built when the download starts, from the Settings
     // saved then (lib/queueRecipe.js).
     const recipe = libraryRecipe(
       meta,
-      rangeStr,
+      chapterSpec(wanted),
       // The row's folder, which for a FORKED series is the member holding the
-      // bulk of it (main.js picks it; grep seriesIdentityKey). Passing it as
+      // bulk of it (the core picks it: aio_core/library/update_check.py
+      // group_entries_by_series). Passing it as
       // --series-dir is what stops the delta landing in the husk instead.
       row.folderPath || entry?.folderPath,
       kind,
@@ -2037,11 +2096,28 @@ export default function LibraryTab({
   // over then, and this guards the same rule for the queue paths below.
   const komikkuOn = settings?.defaults?.komikku === true;
 
+  // One novel row. `plan`: lib/novel.js rowPlan (the panel's ticks).
+  const queueNovel = useCallback((row, entry, plan) => {
+    const meta = entry.seriesMeta;
+    const where = { site: meta.site, folderPath: row.folderPath, title: row.title || entry.title };
+    onStartDownload(meta.url, {
+      recipe: plan.finish
+        ? localRecipe({ hid: meta.hid, ...where })
+        : novelRecipe({ job: { units: plan.units }, ...where, editionName: row.novel?.edition?.name }),
+    });
+  }, [onStartDownload]);
+
   // `volumes` (optional): the row's ticked VOLUMES, queued as a separate
   // volume download after the chapter one. A row can carry both kinds.
-  const handleQueueRow = useCallback((row, chapters, volumes) => {
+  // `novel` (optional): the plan of a novel's row, which has neither.
+  const handleQueueRow = useCallback((row, chapters, volumes, novel) => {
     const entry = entries.find((e) => e.folderPath === row.folderPath);
     if (!entry?.seriesMeta?.url) return;
+    if (novel) {
+      queueNovel(row, entry, novel);
+      resolveUpdateRows([row.folderPath]);
+      return;
+    }
     const wanted = Array.isArray(chapters) ? chapters : row.newChapters || [];
     const wantedVolumes = komikkuOn || !Array.isArray(volumes) ? [] : volumes;
     if (wanted.length === 0 && wantedVolumes.length === 0) return;
@@ -2057,21 +2133,25 @@ export default function LibraryTab({
     // "uptodate" — it stays visible in the panel as feedback rather than
     // vanishing. If a later scan finds more, the count repopulates.
     resolveUpdateRows([row.folderPath]);
-  }, [entries, buildDownloadArgsForRow, onStartDownload, resolveUpdateRows, komikkuOn]);
+  }, [entries, buildDownloadArgsForRow, onStartDownload, resolveUpdateRows, komikkuOn, queueNovel]);
 
-  // `plan` is [{ row, chapters, volumes? }] built by the panel, which owns the ticks —
+  // `plan` is [{ row, chapters, volumes?, novel? }] built by the panel, which owns the ticks —
   // this no longer re-derives the found set from seriesStates, because that
   // would silently queue every new chapter of a row the user had partly
   // unticked.
   const handleQueueAll = useCallback((plan) => {
     const volsOf = (item) => (komikkuOn ? [] : item.volumes || []);
     const items = (Array.isArray(plan) ? plan : []).filter(
-      (item) => item?.row && ((item.chapters?.length || 0) + volsOf(item).length) > 0
+      (item) => item?.row && (item.novel || (item.chapters?.length || 0) + volsOf(item).length > 0)
     );
     for (const item of items) {
       const { row, chapters } = item;
       const entry = entries.find((e) => e.folderPath === row.folderPath);
       if (!entry?.seriesMeta?.url) continue;
+      if (item.novel) {
+        queueNovel(row, entry, item.novel);
+        continue;
+      }
       if (chapters?.length > 0) {
         const { url, args } = buildDownloadArgsForRow(row, entry, chapters);
         onStartDownload(url, args);
@@ -2085,7 +2165,7 @@ export default function LibraryTab({
     resolveUpdateRows(items.map(({ row }) => row.folderPath));
     onSwitchTab("queue");
     setUpdatesPanelOpen(false);
-  }, [entries, buildDownloadArgsForRow, onStartDownload, onSwitchTab, resolveUpdateRows, komikkuOn]);
+  }, [entries, buildDownloadArgsForRow, onStartDownload, onSwitchTab, resolveUpdateRows, komikkuOn, queueNovel]);
 
   // Clear badges for the given folderPaths without queueing anything.
   // Used by the "Dismiss" buttons (per-row + bulk). The row itself stays in
@@ -2096,6 +2176,11 @@ export default function LibraryTab({
     setSelectedEntry(null);
     loadLibrary();
   }, [loadLibrary]);
+
+  // Android's file-access state for the banner (null on desktop). The re-scan
+  // when access comes on lives in App.jsx (grep libraryRescanSeen): this tab
+  // unmounts on every switch and would miss a grant made from Settings.
+  const permissions = usePermissions();
 
   // ── Filter + Sort ──
   // Pre-compute lowercased titles ONCE per entries-list change. Without
@@ -2121,6 +2206,7 @@ export default function LibraryTab({
   // would tie this memo to `filters`.
   const facetIndex = useMemo(() => {
     const groups = {
+      type: new Map(),
       genres: new Map(),
       tags: new Map(),
       status: new Map(),
@@ -2152,14 +2238,20 @@ export default function LibraryTab({
       meta.count += 1;
     };
 
+    const anyNovel = entries.some(isNovelEntry);
     const perEntry = entries.map((e) => {
       const meta = e.seriesMeta || {};
       const facets = {
+        type: new Set(),
         genres: new Set(),
         tags: new Set(),
         status: new Set(),
         sites: new Set(),
       };
+      // The group is shown only beside a novel; a saved filter on it still has to match
+      // after the last one is gone.
+      if (anyNovel) bump("type", novelType(e) || "Comic", facets.type);
+      else facets.type.add("comic");
       for (const g of meta.genres || []) bump("genres", g, facets.genres);
       // anilist_tags / anilist_spoiler_tags are arrays of OBJECTS, and the
       // split is already spoiler-vs-not on the Python side
@@ -2260,24 +2352,36 @@ export default function LibraryTab({
   }, [filters, facetIndex]);
 
   // Count how many series are eligible for "Check All".
-  // Must mirror main.js's checkable filter — see the comment there. When
+  // Must mirror the sweep's filter (aio_core/updates.py, grep "def checkable"). When
   // settings.checkAllIncludeCompleted is on (default), Completed/Finished
   // series count too because aggregators (notably mangafire) lie about
   // status. If the user has opted out via Settings, restore the legacy
   // ongoing-only filter.
   //
-  // Counted per SERIES, not per folder: main.js runs one check per identity
-  // group, so a library holding a forked series (two folders, one series;
-  // grep seriesIdentityKey) would otherwise advertise a bigger number than the
+  // Counted per SERIES, not per folder: the sweep runs one check per identity
+  // group (aio_core/library/update_check.py group_entries_by_series), so a
+  // library holding a forked series (two folders, one series; grep
+  // series_identity_key) would otherwise advertise a bigger number than the
   // sweep ever reports back. seriesKey rides on the entry from
-  // electron/library.js's scanLibrary; folderPath is the fallback for a folder
-  // with no identity, which is exactly how main.js buckets those too.
+  // aio_core/library/scan.py; a folder with no identity counts alone (folderPath
+  // here), which is exactly how the sweep buckets those too.
   const includeCompletedInCheck = settings?.checkAllIncludeCompleted !== false;
+  // Novels with chapters whose place nobody could prove (seriesMeta.novel.unproven,
+  // written by every run). From the entries, so dismissing a row cannot hide one.
+  const unproven = useMemo(
+    () => entries
+      .filter((e) => e.seriesMeta?.novel?.unproven > 0)
+      .map((e) => ({ folderPath: e.folderPath, title: e.title, count: e.seriesMeta.novel.unproven }))
+      .sort((a, b) => b.count - a.count),
+    [entries]
+  );
+
   const ongoingCount = useMemo(() => {
     const keys = new Set();
     for (const e of entries) {
       if (!e.seriesMeta?.url) continue;
-      if (!includeCompletedInCheck) {
+      const n = e.seriesMeta.novel;
+      if (!includeCompletedInCheck && !(n && (n.locked || n.missing || n.unproven))) {
         const s = e.seriesMeta.status;
         if (!(!s || s === "Ongoing" || s === "Releasing")) continue;
       }
@@ -2287,7 +2391,7 @@ export default function LibraryTab({
   }, [entries, includeCompletedInCheck]);
 
   // ── Toolbar button mode ──
-  //   "scanning" — a sweep is live. It runs in the MAIN process, so this
+  //   "scanning" — a sweep is live. It runs in the APP CORE, so this
   //                mode is reached on a remount too: leaving the Library tab
   //                never stopped the scan, it only used to hide it.
   //   "results"  — a finished sweep worth reopening (including a clean one:
@@ -2322,6 +2426,7 @@ export default function LibraryTab({
         onSetChaptersIgnored={setRowIgnored}
         syncLibrary={syncLibrary}
         onOpenInSync={onOpenInSync}
+        onNovelDecide={onNovelDecide}
       />
     );
   }
@@ -2329,6 +2434,7 @@ export default function LibraryTab({
   // ── GRID VIEW ──
   return (
     <div className="flex flex-col h-full">
+      <StorageAccessBanner permissions={permissions} />
       {/* Toolbar */}
       <div className="flex items-center gap-2 px-4 py-2.5 border-b bg-card/20">
         <div className="relative flex-1 max-w-xs">
@@ -2336,7 +2442,7 @@ export default function LibraryTab({
           <Input
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search manga…"
+            placeholder="Search library…"
             className="pl-8 h-8 text-xs"
           />
         </div>
@@ -2419,7 +2525,7 @@ export default function LibraryTab({
             empty scanState while the sweep was still running — clicking then
             aborted the live sweep and restarted it from zero.
             Cross-file: UpdatesCenter.jsx is the panel; hooks/useUpdateCheck.js
-            owns the state; electron/main.js owns the sweep. */}
+            owns the state; aio_core/updates.py owns the sweep. */}
         {ongoingCount > 0 && (
           <Button
             variant="outline"
@@ -2466,6 +2572,19 @@ export default function LibraryTab({
           </Button>
         )}
 
+        {unproven.length > 0 && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleOpenPanel}
+            className="gap-1.5 border-warning/40 text-xs text-warn-fg"
+            title={`${unproven.length} novel${unproven.length === 1 ? " has" : "s have"} chapters that are not proven`}
+          >
+            <AlertTriangle className="w-3.5 h-3.5" />
+            {unproven.length} unproven
+          </Button>
+        )}
+
         <Button
           variant="ghost"
           size="sm"
@@ -2483,7 +2602,7 @@ export default function LibraryTab({
           {loading
             ? "…"
             : sorted.length === entries.length
-            ? `${sorted.length} manga${sorted.length !== 1 ? "s" : ""}`
+            ? `${sorted.length} series`
             : `${sorted.length} of ${entries.length}`}
         </Badge>
       </div>
@@ -2510,7 +2629,7 @@ export default function LibraryTab({
                   onClick={() => toggleFacet(chip.group.key, chip.key)}
                   aria-label={`Remove ${chip.group.label} filter ${chip.label}`}
                   title="Remove filter"
-                  className="ml-0.5 p-0.5 rounded-full text-muted-foreground hover:text-foreground hover:bg-background transition-colors"
+                  className="touch-hit ml-0.5 p-0.5 rounded-full text-muted-foreground hover:text-foreground hover:bg-background transition-colors"
                 >
                   <X className="w-3 h-3" />
                 </button>
@@ -2549,7 +2668,7 @@ export default function LibraryTab({
             <div className="flex flex-col items-center justify-center py-20 text-center">
               <Search className="w-8 h-8 text-muted-foreground/30 mb-3" />
               <p className="text-xs text-muted-foreground">
-                No manga matching &ldquo;{searchQuery}&rdquo;
+                Nothing matching &ldquo;{searchQuery}&rdquo;
               </p>
             </div>
           ) : (
@@ -2598,6 +2717,11 @@ export default function LibraryTab({
         onDismiss={handleDismiss}
         onSetChaptersIgnored={setRowIgnored}
         hasCheckableSeries={ongoingCount > 0}
+        unproven={unproven}
+        onOpenSeries={(folderPath) => {
+          setUpdatesPanelOpen(false);
+          setSelectedEntry(entries.find((e) => e.folderPath === folderPath) || null);
+        }}
         komikku={komikkuOn}
       />
 

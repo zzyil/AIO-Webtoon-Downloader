@@ -1,5 +1,5 @@
 // ============================================================
-// LOG-FILTER MODULE (shared by downloader.js + searcher.js)
+// LOG-FILTER MODULE (shared by core/runs-host.js + core/engine-host.js)
 //
 // Both the download subprocess and the search subprocess pipe aio-dl.py's
 // stdout/stderr through the SAME line hygiene:
@@ -10,8 +10,9 @@
 // byte-identical copies before the 2026-07 dedup sweep) and for the shared
 // spine of the third.
 //
-// Read by: downloader.js (Downloader._spawn stdout/stderr + tail flush) and
-//          searcher.js (Searcher.runSearch stderr stream + tail flush).
+// Read by: core/runs-host.js (RunsHost._logLine: download stdout/stderr + tail
+//          flush) and core/engine-host.js (EngineHost._line: streamed search
+//          stderr + tail flush).
 // Depends on: nothing (pure string helpers, no Node built-ins).
 // ============================================================
 

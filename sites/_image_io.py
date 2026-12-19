@@ -16,7 +16,7 @@ What this module owns:
 
 What reads from it:
   - `aio-dl.py:dl_image` (the main download path) — uses both helpers.
-  - `aio-dl.py:_start_image_prefetch._worker` and Phase 1/2 binary classification.
+  - `aio-dl.py:_run_image_prefetch_job` and Phase 1/2 binary classification.
   - `sites/base.py:BaseSiteHandler.fast_download_images` (the shared curl_cffi
     async path; mangafire/linewebtoon/etc. inherit it) — uses
     `finalize_pending_image` per page and `looks_like_real_image` as its 200-OK

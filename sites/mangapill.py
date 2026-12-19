@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from typing import Dict, List, Optional
 from urllib.parse import quote_plus, urljoin, urlparse
 
@@ -35,16 +36,70 @@ class MangaPillSiteHandler(BaseSiteHandler):
             return path_parts[1] # Return ID as slug/identifier
         return path_parts[-1]
 
-    # Extract the first numeric token from a chapter title. Without this,
-    # get_chapters() below stored the full "Chapter 123" title as `chap`,
-    # and aio-dl.py's bucketing at ~line 5885 calls float(chap) which raises
-    # ValueError → every chapter logged as "Skipping chapter with invalid
-    # number: Chapter 123" → zero chapters downloaded. Delegates to the shared
-    # BaseSiteHandler._chapter_number_from_text (grep it); returns None on a
-    # non-numeric label (oneshots, omake) so get_chapters can fall back to the
-    # URL or skip. Pinned by tests/test_chap_number_parsing.py.
+    # A bare number, never the full "Chapter 123" title: aio-dl.py's bucketing
+    # (grep chapters_by_num) calls float(chap) and skips what does not parse.
+    # The number after the word "Chapter" wins because Berserk's titles read
+    # "Group 2 Chapter 15"; the shared first-number helper alone returns the 2.
+    # Titles without that word keep the helper's first number, minus the group
+    # prefix. None on a non-numeric label (oneshots, omake), so get_chapters can
+    # fall back to the URL or skip. Pinned by tests/test_chap_number_parsing.py.
+    _TITLE_CHAPTER_RE = re.compile(r"\bchapter\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
+    _TITLE_GROUP_RE = re.compile(r"^\s*group\s+(\d+)\b", re.IGNORECASE)
+
     def _extract_chapter_number(self, text: Optional[str]) -> Optional[str]:
-        return self._chapter_number_from_text(text)
+        match = self._TITLE_CHAPTER_RE.search(text or "")
+        if match:
+            return match.group(1)
+        return self._chapter_number_from_text(self._TITLE_GROUP_RE.sub("", text or ""))
+
+    def _separate_restarted_groups(self, chapters: List[Dict]) -> None:
+        """Give an earlier "Group N" run its own numbers, in place.
+
+        A MangaPill group is a numbering restart, not a scanlation group (those
+        go in `_groups`): Berserk lists its 16 opening chapters as "Chapter 1-16"
+        (no prefix = group 1), then restarts as "Group 2 Chapter 1-386", with
+        different content. Left on the same numbers, aio-dl.py would treat them as
+        versions of one chapter (grep select_best_chapter_version) and drop 16.
+
+        The group reaching the highest number keeps its numbers, since other sites
+        and --chapters use those. An earlier group that overlaps it becomes N/100
+        (Chapter 12 -> 0.12): unique, still a float, and sorted before chapter 1.
+        Titles stay as the site wrote them. Shapes this cannot express (a short
+        LATER group, or an earlier one reaching 100) keep their numbers and are
+        reported, because only one chapter per number will be downloaded.
+        """
+        groups: Dict[int, List[Dict]] = {}
+        for ch in chapters:
+            m = self._TITLE_GROUP_RE.match(ch["title"])
+            groups.setdefault(int(m.group(1)) if m else 1, []).append(ch)
+        if len(groups) < 2:
+            return
+
+        def numbers(group: int) -> List[float]:
+            return [float(ch["chap"]) for ch in groups[group]]
+
+        main = max(groups, key=lambda g: (max(numbers(g)), g))
+        used = set(numbers(main))
+        for group in sorted(g for g in groups if g != main):
+            nums = numbers(group)
+            overlap = used.intersection(nums)
+            if overlap:
+                # :g matches aio-dl.py's _chap_label_str, so ledger labels and
+                # listing labels stay equal ("0.1", not "0.10").
+                labels = [f"{n / 100:g}" for n in nums]
+                if group < main and max(nums) < 100 and used.isdisjoint(map(float, labels)):
+                    for ch, label in zip(groups[group], labels):
+                        ch["chap"] = label
+                    nums = [float(label) for label in labels]
+                else:
+                    # stderr: --search and --list-chapters print JSON on stdout.
+                    print(
+                        f"[!] MangaPill: group {group} reuses {len(overlap)} chapter "
+                        f"number(s) of another group; only one chapter per number "
+                        f"will be downloaded.",
+                        file=sys.stderr,
+                    )
+            used.update(nums)
 
     # -- Base overrides ----------------------------------------------
     def fetch_comic_context(
@@ -107,7 +162,7 @@ class MangaPillSiteHandler(BaseSiteHandler):
                     # `author`. MangaPill MAY expose this in some series'
                     # metadata block; surface when present, leave empty when
                     # not (the common case — MangaPill typically only lists
-                    # an Author row). dry_run_komikku_findings.md §A.
+                    # an Author row).
                     anchors = [
                         a.get_text(strip=True)
                         for a in value_node.find_all("a")
@@ -168,16 +223,10 @@ class MangaPillSiteHandler(BaseSiteHandler):
             title = link.get_text(strip=True)
             url = urljoin(self._BASE_URL, href)
 
-            # Extract numeric chapter portion. The previous code stored the
-            # full title ("Chapter 123") as `chap`; aio-dl.py:5885 calls
-            # float(chap) for bucketing and ValueErrors on the non-numeric
-            # text, skipping every chapter. Try title first; on failure,
-            # extract the segment after `chapter-` in the URL (MangaPill
-            # chapter URLs are /chapters/<id>-chapter-<num>, so a bare
-            # \d+ search would mis-grab the leading <id>). When NEITHER
-            # surfaces a number, skip the entry — surfacing a non-numeric
-            # `chap` would just trigger the same skip downstream with a
-            # misleading log line.
+            # Title first, then the URL segment after `chapter-` (chapter URLs are
+            # /chapters/<series>-<id>/<slug>-chapter-<num>, so a bare \d+ search
+            # would grab an id). Where both exist they agree. With neither, skip:
+            # a non-numeric `chap` would only be skipped later by aio-dl.py.
             chap_num = self._extract_chapter_number(title)
             if chap_num is None and href:
                 m = re.search(r"chapter-(\d+(?:\.\d+)?)", href)
@@ -194,6 +243,7 @@ class MangaPillSiteHandler(BaseSiteHandler):
                 "uploaded": None, # No date in list
             })
 
+        self._separate_restarted_groups(chapters)
         return chapters
 
     def get_chapter_images(self, chapter: Dict, scraper, make_request) -> List[str]:

@@ -9,7 +9,6 @@
 //   * components/sync/findView.js (Device Sync's Find sources / coverage
 //     sheets), over find-sources.js's compact source (qualityBasis, rating,
 //     qualityReason).
-// Android mirrors these rules in core/SearchModels.kt (grep measuredRating).
 //
 // The producer is the search's matched-page ranker (sites/match_session.py,
 // rate_sources / quality_metadata): a rating is measured only when the source's

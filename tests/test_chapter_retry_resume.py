@@ -124,6 +124,7 @@ def downloads(aio, env, monkeypatch):
 
     monkeypatch.setattr(aio, "dl_image", counting)
     monkeypatch.setattr(aio, "_LIST_RETRY_BACKOFF", 0.0)
+    monkeypatch.setattr(aio, "_PAGE_UNAVAILABLE_BACKOFFS", (0.0,) * 4)
     return calls
 
 
@@ -192,6 +193,52 @@ def test_a_page_list_that_fails_twice_skips_the_long_ladder(aio, env, monkeypatc
     ch5 = [ln for ln in out.splitlines() if ln.strip().startswith("[!] Chapter 5 ")]
     assert sum("page list failed" in ln for ln in ch5) == 1
     assert not any("long retry" in ln for ln in ch5), ch5
+
+
+def _unavailable(env, fails):
+    """Primary chapter 5 serves a page that is not the chapter `fails` times."""
+    from types import SimpleNamespace
+    from bs4 import BeautifulSoup
+    from sites.base import ChapterPageUnavailableError
+
+    primary = env["sites"][PRIMARY_URL]
+    real = primary.get_chapter_images
+    html = "<title>Busy</title><body>Slow down</body>"
+    left = [fails]
+
+    def images(ch, s, mr):
+        if ch["chap"] == "5" and left[0] > 0:
+            left[0] -= 1
+            raise ChapterPageUnavailableError(
+                SimpleNamespace(url=ch["url"], status_code=200, text=html),
+                BeautifulSoup(html, "html.parser"))
+        return real(ch, s, mr)
+
+    primary.get_chapter_images = images
+
+
+def test_an_unavailable_chapter_page_is_waited_out(aio, env, monkeypatch, downloads, capsys):
+    # Four bad answers, then the real page: the primary's own copy is kept and no
+    # other site is asked. The log says what the site sent.
+    _sites(env)
+    _unavailable(env, 4)
+    _run(aio, monkeypatch, extra=FAST)
+    pages, ci = _pages_of(_cbz_for(env["out"], 5))
+    assert pages == _pages(5, P_SLICE, "PNG") and "<AioRescue" not in ci
+    assert env["sites"][ALT_URL].image_calls == []
+    out = capsys.readouterr().out
+    assert "HTTP 200 from https://primary.test/c/5" in out and "Slow down" in out
+
+
+def test_a_chapter_page_that_stays_unavailable_stops_being_retried(aio, env, monkeypatch, downloads, capsys):
+    _sites(env)
+    _unavailable(env, 99)
+    _run(aio, monkeypatch, extra=(*FAST, "--inline-chapter-retries", "2", "--no-retry-missed-chapters"))
+    ch5 = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip().startswith("[!] Chapter 5 ")]
+    assert sum("page list failed" in ln for ln in ch5) == 4
+    assert not any("long retry" in ln for ln in ch5), ch5
+    _pages5, ci = _pages_of(_cbz_for(env["out"], 5))
+    assert 'tier="placement"' in ci      # handed to the other site afterwards
 
 
 def test_handler_pages_from_an_incomplete_error_prove_the_rescue(aio, env, monkeypatch, downloads):

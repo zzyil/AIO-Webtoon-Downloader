@@ -11,7 +11,7 @@
 //
 // Read by: planner.js (binding, collisions, adoption), chapter-labels.js
 // (whole-file detection), find-sources.js (queries).
-// Depends on: library.js normalizeSeriesUrl (alias URL keys).
+// Depends on: shared/series-identity.js normalizeSeriesUrl (alias URL keys).
 //
 // A BOUND folder's name is never derived here: rule 1 keeps it byte-exact, and
 // the gone-folder re-push (decision 10) reuses it byte-exact too, because
@@ -19,7 +19,7 @@
 // keys a series on.
 // ============================================================
 
-const { normalizeSeriesUrl } = require("../library");
+const { normalizeSeriesUrl } = require("../shared/series-identity");
 
 // One path segment on both Windows folders and Android shared storage. The
 // set is CompareManga's manga_ops.sanitize_tablet_segment, plus DEL.
@@ -63,7 +63,7 @@ function segmentError(name) {
   return null;
 }
 
-// Mirror of aio-dl.py:949 (allocate_series_output_dir's clean_title). AIO
+// Mirror of aio-dl.py allocate_series_output_dir (grep clean_title). AIO
 // appends " (hid=<hid>)" only on a genuine title collision.
 const HID_SUFFIX_RE = /\s*\(hid=[^)]+\)\s*$/;
 

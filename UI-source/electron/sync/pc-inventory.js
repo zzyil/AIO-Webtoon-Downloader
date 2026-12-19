@@ -2,9 +2,8 @@
 // DEVICE SYNC — PC INVENTORY (main process)
 //
 // Owns the walk of the library root (getConfiguredOutputRoot) that feeds the
-// planner its `pc` input. Async with fs.promises, yielding between series;
-// never the synchronous scanLibrary, which would block main for a whole
-// library.
+// planner its `pc` input. Async with fs.promises, yielding between series,
+// because a synchronous walk would block main for a whole library.
 //
 // FAILING HARD: a missing, unreadable or non-directory root answers
 // {ok:false}; the planner then refuses with library-missing. An empty
@@ -20,20 +19,25 @@
 // mirrored ones and uses the rest for the slot guard). sha256 is filled in
 // by prepare.js from hash-pool.js. Identity, url, title and AniList fields
 // come from .aio_series.json (aio-dl.py writes url, title, site, hid,
-// anilist_id, anilist_synonyms); identityKey is library.js's
-// seriesIdentityKey, so sync groups series exactly as the Library does.
+// anilist_id, anilist_synonyms); identityKey is shared/series-identity.js's
+// seriesIdentityKey (the twin of the core's library scan rule,
+// aio_core/library/scan.py series_identity_key), so sync groups series exactly
+// as the Library does.
+//
+// Novels (a `novel` block in .aio_series.json, or .aio_novel.json before the
+// first book is written) are left out.
 //
 // A series folder that can't be read is still listed (readError, no files),
 // so its bound device folder stays held with it instead of reading as
 // orphaned.
 //
-// Read by: prepare.js. Depends on: library.js (seriesIdentityKey),
+// Read by: prepare.js. Depends on: shared/series-identity.js (seriesIdentityKey),
 // profiles.js (isChapterFormat).
 // ============================================================
 
 const fs = require("fs");
 const path = require("path");
-const { seriesIdentityKey } = require("../library");
+const { seriesIdentityKey } = require("../shared/series-identity");
 const { isChapterFormat } = require("./profiles");
 
 const SERIES_META = ".aio_series.json";
@@ -86,6 +90,7 @@ async function _readSeries(fsp, root, folder, warnings) {
     warnings.push({ kind: "folder-unreadable", folder, error: s.readError });
     return s;
   }
+  if (ents.some((d) => d.name === ".aio_novel.json")) return null;
   let hasImages = false;
   let hasMeta = false;
   let hasDetails = false;
@@ -111,6 +116,9 @@ async function _readSeries(fsp, root, folder, warnings) {
     const m = await _readJsonSmall(fsp, path.join(folderPath, SERIES_META), META_MAX_BYTES);
     if (m.state === "ok" && m.value && typeof m.value === "object" && !Array.isArray(m.value)) {
       const meta = m.value;
+      // Novels are not mirrored: the device's comic reader cannot show them, and
+      // a one-book novel would be copied whole at every new chapter.
+      if (meta.novel && typeof meta.novel === "object") return null;
       s.identityKey = seriesIdentityKey(meta);
       const url = Array.isArray(meta.url) ? meta.url[0] : meta.url;
       s.url = typeof url === "string" && url.trim() ? url.trim() : null;
@@ -125,7 +133,7 @@ async function _readSeries(fsp, root, folder, warnings) {
     const d = await _readJsonSmall(fsp, path.join(folderPath, "details.json"), DETAILS_MAX_BYTES);
     if (d.state === "malformed") s.malformedJson.push("details.json");
   }
-  // The Library's own rule (library.js scanLibrary): no archive at depth 1
+  // The Library's own rule (aio_core/library/scan.py): no archive at depth 1
   // but an images/ tree is an image-only (--format none) series.
   s.imageOnly = hasImages && !s.files.some((f) => isChapterFormat(f.name));
   return s;
@@ -159,7 +167,8 @@ async function walkLibrary(root, { fsp = fs.promises } = {}) {
       }
     }
     if (!isDir) continue;
-    series.push(await _readSeries(fsp, root, d.name, warnings));
+    const s = await _readSeries(fsp, root, d.name, warnings);
+    if (s) series.push(s);
     await _yield();
   }
   return { ok: true, root, series, warnings };

@@ -21,7 +21,6 @@
 import { formatBytes } from "@/lib/utils";
 import { DELETE_POLICY_PLANNED, DEVICE_STATE_COPY, DROPPED_REASON_COPY, HASH_MODE_COPY, jobReasonCopy, lastRunTitle, skipReasonCopy } from "./copy";
 
-export const TILE_IDS = Object.freeze(["push", "delete", "synced", "only", "attn"]);
 export const SORTS = Object.freeze([
   { value: "copy", label: "Most to copy" },
   { value: "remove", label: "Most to remove" },

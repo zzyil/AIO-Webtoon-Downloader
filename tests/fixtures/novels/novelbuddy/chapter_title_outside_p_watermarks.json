@@ -1,0 +1,58 @@
+{
+ "success": true,
+ "data": {
+  "content_type": "novel",
+  "chapter": {
+   "id": "DoQRzRN8",
+   "url": "/titles/KY5OE529-mushoku-tensei/DoQRzRN8-volume-13-chapter-14-the",
+   "name": "Volume 13 Chapter 14 — The",
+   "slug": "volume-13-chapter-14-the",
+   "views": 440,
+   "comments_count": 1,
+   "updated_at": "2023-02-26T06:08:30.000Z",
+   "number": 144,
+   "cv": 1796870167818,
+   "content": "\n<p> </p>Volume 13 Chapter 14 - The<p></p><p> The lamp.\n</p><p> On the table burned low while a grey cat slept near the old window.\n</p><p> And rain fell over quiet fields until morning came with bread tea and small.\n</p><p> Talk the lamp on the table burned low while a grey cat slept near.\n</p><p> “The old window and rain fell.”\n</p><p> \"…\"\n</p> <p> \"…\"\n</p><p> \"…\"\n</p><p> \"…\"\n</p><p> \"…\"\n</p><p> \"…\"\n</p><p> \"…\"\n</p><p> \"…\"\n</p> <p> \"…\"\n</p><p> \"…\"\n</p><p> Over quiet fields until morning came with bread tea and small talk the lamp.\nf𝑟𝑒ewe𝚋𝚗૦𝐯e𝘭.c𝗼𝓂</p><p> “On”\nƒ𝑟𝐞𝗲𝘄𝙚𝚋𝑛ｏ𝙫𝒆𝒍.𝒄𝘰𝓂</p>  \n",
+   "summary": "(filler)",
+   "word_count": 83,
+   "reading_time_minutes": 21
+  },
+  "title": {
+   "id": "KY5OE529",
+   "url": "/titles/KY5OE529-mushoku-tensei",
+   "name": "Mushoku Tensei",
+   "slug": "mushoku-tensei",
+   "status": "Completed",
+   "authors": [
+    {
+     "name": "理不尽な孫の手",
+     "slug": "理不尽な孫の手"
+    },
+    {
+     "name": "Rifujin Na Magonote",
+     "slug": "rifujin-na-magonote"
+    }
+   ]
+  },
+  "next_chapter": {
+   "id": "2WQrprRY",
+   "url": "/titles/KY5OE529-mushoku-tensei/2WQrprRY-volume-13-chapter-15-on-the-table-burned-low",
+   "name": "Volume 13 Chapter 15 — On The Table Burned Low",
+   "slug": "volume-13-chapter-15-on-the-table-burned-low",
+   "updated_at": "2023-02-26T06:08:30.000Z",
+   "number": 145,
+   "cv": 1796870167818
+  },
+  "previous_chapter": {
+   "id": "2qaWAWB2",
+   "url": "/titles/KY5OE529-mushoku-tensei/2qaWAWB2-volume-13-chapter-13-table",
+   "name": "Volume 13 Chapter 13 — Table",
+   "slug": "volume-13-chapter-13-table",
+   "updated_at": "2023-02-26T06:08:30.000Z",
+   "number": 143,
+   "cv": 1796870167818
+  },
+  "latest_comments": []
+ },
+ "message": "Chapter details retrieved successfully"
+}

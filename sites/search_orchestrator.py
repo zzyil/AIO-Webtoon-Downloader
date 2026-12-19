@@ -1,8 +1,7 @@
 """Cross-site search orchestrator.
 
 Owns: fan-out across all search-capable handlers, title-match scoring,
-candidate dedupe, ranking. Phase 1a per the plan
-(C:\\Users\\legoc\\.claude\\plans\\snappy-forging-waffle.md).
+candidate dedupe, ranking.
 
 Reads:
   - sites.iter_search_capable_handlers() — handler registry filtered to those
@@ -39,6 +38,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from . import fuzzy_match
+from . import cf_state
 from .base import BaseSiteHandler, SearchHit, SiteBusyError
 
 
@@ -214,8 +214,7 @@ except (TypeError, ValueError):
 # search flaked — no longer the alarming 'down' that auto-recommends disabling
 # a download-healthy site), unreachable+anything -> 'down/unreachable' (the one
 # true dead bucket). This DELIBERATELY reverses the feature's original "zero
-# new network round-trips" constraint (plan
-# ~/.claude/plans/certain-sites-that-we-refactored-elephant.md) — that
+# new network round-trips" constraint — that
 # constraint is precisely what made the labels mechanism-based-and-wrong.
 # BOUNDED so it can't re-inflate the wall time the 2026-07-12 perf rework won
 # back: fires ONLY when a site was already flagged (a healthy all-ok search
@@ -338,8 +337,8 @@ def _quality_basis(s: "SourceEntry") -> str:
         common with the main group; the rating is relative to that group.
       - "solo": the only source that served pages; nothing to compare with
         (img_quality_score None, the seed shows).
-      - "unmatched": served pages, none matched a peer's (webtoon strips until
-        P3, a different layout or edition); seed shows.
+      - "unmatched": served pages, none matched a peer's (a different layout or
+        edition); seed shows.
       - "unreachable": every non-timeout fetch failed, or no readable chapter;
         rated 0.0 and sinks.
       - "pending": timed out or cut by the deadline; seed shows, re-probed soon.
@@ -347,8 +346,8 @@ def _quality_basis(s: "SourceEntry") -> str:
         probe scope, SKIP_QUALITY_PROBE, skip_probe_sites, late fan-out).
 
     Cross-file: emitted as `quality_basis` in SeriesCandidate.to_json; read by
-    UI-source/src/components/SearchSourceCard.jsx, UI-source/electron/sync/
-    find-sources.js and Android SearchModels.kt, all through one rule: only
+    UI-source/src/components/SearchSourceCard.jsx (desktop and Android) and
+    UI-source/electron/sync/find-sources.js, both through one rule: only
     "matched" / "partial" show a number, every other value a reason label
     (UI-source/src/lib/qualityDisplay.js, grep measuredRating).
     """
@@ -1490,7 +1489,8 @@ def search_all(
         provided, search_all fills diagnostics["site_health"] (a list of
         {site, display_name, host, status, reason, fanout_s, probe_s} for every
         slow/down participating site, plus status "busy" for a site whose
-        search raised SiteBusyError — a notice, not a verdict),
+        search raised SiteBusyError, or "needs_check" for one that showed a
+        Cloudflare check — notices, not verdicts),
         ["eligible_count"], ["tested_sites"] and ["phase_times"].
         Assembled at return under the fan-out/probe locks (stragglers may still
         be mutating the timing containers). See _classify_site_health.
@@ -1538,6 +1538,8 @@ def search_all(
     # kept them from answering (mangafire's browser profile held by another AIO
     # process). Neither errored nor tested — see _emit_site_health.
     busy_names: Dict[str, str] = {}
+    # Sites that answered nothing because of a Cloudflare check (_behind_check).
+    check_names: Set[str] = set()
     blocked_skipped: List[Tuple[str, str, str]] = []  # (name, display_name, host)
 
     cache = probe_failure_cache  # may be None
@@ -1732,6 +1734,19 @@ def search_all(
                 break
         return merged
 
+    def _behind_check(handler: BaseSiteHandler) -> bool:
+        """True when the site answered nothing because of a Cloudflare check it
+        is still showing (sites/cf_state.py). Records it for _emit_site_health:
+        a notice like busy_names, not a failure of the site."""
+        host = cf_state.pending_for(handler)
+        if not host:
+            return False
+        with fanout_lock:
+            check_names.add(handler.name)
+        if on_status:
+            on_status(f"[!] {handler.name}: {host} is behind a Cloudflare check; left out of this search")
+        return True
+
     def _run_one(handler: BaseSiteHandler) -> List[SearchHit]:
         host = (handler.domains[0] if getattr(handler, "domains", None) else "") or ""
         try:
@@ -1752,6 +1767,8 @@ def search_all(
             )
             if not isinstance(hits, list):
                 hits = []
+            if not hits and _behind_check(handler):
+                return []  # its other names would meet the same check
             hits = _search_other_names(
                 handler, scraper, hits, time.monotonic() - _primary_t0,
             )
@@ -1779,6 +1796,8 @@ def search_all(
                 on_status(f"[!] {handler.name}: {e}")
             return []
         except Exception:
+            if _behind_check(handler):
+                return []
             # Attribute this run's failure to the site for the health signal —
             # under fanout_lock so the return-time set(errored_names) snapshot
             # can't tear against a straggler still erroring past the barrier.
@@ -1896,6 +1915,7 @@ def search_all(
             _never = set(late_pending)
             _blocked = list(blocked_skipped)
             _busy = dict(busy_names)
+            _checks = set(check_names)
         with probe_track_lock:
             _stuck = {site for (site, _u) in probe_inflight}
             _probe_by_site: Dict[str, float] = {}
@@ -1914,8 +1934,8 @@ def search_all(
             name = h.name
             if _exclude and name.lower() in _exclude:
                 continue
-            if name in _busy:
-                continue  # reported as "busy" below, never classified
+            if name in _busy or name in _checks:
+                continue  # reported as a notice below, never classified
             host = (h.domains[0] if getattr(h, "domains", None) else "") or ""
             fo = _ft.get(name)
             pr = _probe_by_site.get(name)
@@ -2005,20 +2025,23 @@ def search_all(
                 "fanout_s": None,
                 "probe_s": None,
             })
-        # Busy sites: status "busy" is a NOTICE, not a verdict. The UI shows it
-        # but adds no strike (useDownloader.js, grep `"busy"`), and they are
+        # Sites this machine had no browser for ("busy") or that showed a Cloudflare
+        # check ("needs_check"): a NOTICE, not a verdict. The UI shows it but adds
+        # no strike (aio_core/search.py, grep NOTICE_STATUSES), and they are
         # left out of tested_sites below so a busy run doesn't decay a strike
         # either — the site simply wasn't measured this time.
         for h in eligible:
-            if h.name not in _busy or (_exclude and h.name.lower() in _exclude):
+            if (h.name not in _busy and h.name not in _checks) or (
+                _exclude and h.name.lower() in _exclude
+            ):
                 continue
             fo = _ft.get(h.name)
             _health.append({
                 "site": h.name,
                 "display_name": getattr(h, "display_name", h.name),
                 "host": (h.domains[0] if getattr(h, "domains", None) else "") or "",
-                "status": "busy",
-                "reason": _busy[h.name],
+                "status": "busy" if h.name in _busy else cf_state.NEEDS_CHECK,
+                "reason": _busy.get(h.name, "cloudflare"),
                 "fanout_s": round(fo, 1) if fo is not None else None,
                 "probe_s": None,
             })
@@ -2037,7 +2060,9 @@ def search_all(
         # untouched. Without this the UI can't tell "tested & ok" from "not
         # tested", so recovered sites would never drop off the recommend list.
         # Cross-file: useDownloader.js setSearchSiteHealth fold (grep tested_sites).
-        diagnostics["tested_sites"] = [h.name for h in eligible if h.name not in _busy]
+        diagnostics["tested_sites"] = [
+            h.name for h in eligible if h.name not in _busy and h.name not in _checks
+        ]
         diagnostics["phase_times"] = {
             "fanout": round(_fanout_elapsed, 1),
             "probe": round(_probe_elapsed, 1),

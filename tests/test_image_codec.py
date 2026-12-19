@@ -1,14 +1,13 @@
-"""Coverage for sites/image_codec — the embedder image-codec seam and the PIL
+"""Coverage for image_codec — the embedder image-codec seam and the PIL
 registry shim it installs.
 
 WHY THIS EXISTS: Chaquopy's `Pillow==11.0.0` wheel ships no `_webp.so`, so on
 Android `im.save(format="WebP")` raises `KeyError('WEBP')` and `Image.open` on a
-WebP raises `UnidentifiedImageError` (android/PARITY.md D3/D4/D8). The fix is a
-shim registered into PIL's own dispatch tables, which means every `Image.open` /
-`im.save` site in aio-dl.py keeps working unchanged — and it also means a bug
-here would silently change how the DESKTOP opens images. Hence the two halves
-below: the shim must work when it is meant to, and must not exist at all when it
-is not.
+WebP raises `UnidentifiedImageError`. The fix is a shim registered into PIL's own
+dispatch tables, which means every `Image.open` / `im.save` site in aio-dl.py
+keeps working unchanged — and it also means a bug here would silently change how
+the DESKTOP opens images. Hence the two halves below: the shim must work when it
+is meant to, and must not exist at all when it is not.
 
 THE DEV MACHINE HAS A WORKING `_webp`, so the codec-less branch is unreachable
 offline unless it is faked. Every test that needs it monkeypatches
@@ -29,7 +28,7 @@ import pytest
 
 from PIL import Image, ImageFile
 
-from sites import image_codec
+import image_codec
 
 
 # --------------------------------------------------------------------------
@@ -62,7 +61,7 @@ def _no_leaked_registration():
         dict(Image.EXTENSION),
         dict(Image.MIME),
         list(Image.ID),
-    ) == before, "sites/image_codec leaked a PIL registration"
+    ) == before, "image_codec leaked a PIL registration"
 
 
 def _png_bytes(color=(10, 200, 30), size=(7, 5), mode="RGB") -> bytes:
@@ -385,7 +384,7 @@ def test_real_webp_round_trips_through_the_seam(codec_less_pillow):
         hint of the cause. Cost one debugging round here. Android never meets
         this: its backend is Kotlin and has never heard of PIL. See the
         "A PYTHON-SIDE BACKEND MUST BYPASS THE REGISTRY" note in
-        sites/image_codec.py's header.
+        image_codec.py's header.
         """
 
         def decode_to_png(self, data):
@@ -458,7 +457,7 @@ import sys
 sys.path.insert(0, sys.argv[1])
 from PIL import Image
 assert Image._initialized == 0, "PIL was already initialized"
-import sites.image_codec as ic
+import image_codec as ic
 ic.pillow_supports = lambda fmt: False
 
 class H:
@@ -718,7 +717,8 @@ def test_a_declared_extra_format_is_decode_only(codec_less_pillow):
 
 
 def test_a_misbehaving_backend_cannot_take_the_process_down(codec_less_pillow):
-    """This installs from configure-time code on a device with no console."""
+    """It installs while an engine process starts (engine_child.boot_android):
+    raising there would stop every job."""
 
     class Exploding:
         def decode_to_png(self, data):
@@ -738,7 +738,7 @@ def test_a_misbehaving_backend_cannot_take_the_process_down(codec_less_pillow):
 
 
 # --------------------------------------------------------------------------
-# Capability reporting (PARITY.md D8)
+# Capability reporting
 # --------------------------------------------------------------------------
 
 
@@ -780,14 +780,10 @@ def test_registered_save_forces_pil_lazy_init():
 
 
 def _aio_android():
-    """The Android adapter module, or a skip.
+    """Imported late: the rest of this file covers image_codec alone."""
+    import aio_android
 
-    aio_android.py is the Chaquopy entry point and is NOT part of the desktop
-    tree — these tests exercise the adapter across the JNI boundary, so they
-    skip wherever it is absent instead of erroring the whole suite. They
-    re-activate by themselves once the Android port lands.
-    """
-    return pytest.importorskip("aio_android")
+    return aio_android
 
 
 class FakeKotlinBridge:
@@ -859,8 +855,8 @@ def test_android_bridge_removal_is_clean(codec_less_pillow):
 
 
 def test_android_bridge_install_never_raises():
-    """Aio.kt calls this during one-time configuration; an exception here takes
-    the whole app down at startup."""
+    """engine_child.boot_android calls it unguarded: an exception here means no
+    engine process can start a job."""
     aio_android = _aio_android()
 
     class Hostile:
@@ -869,17 +865,3 @@ def test_android_bridge_install_never_raises():
 
     payload = __import__("json").loads(aio_android.set_image_codec_bridge(Hostile()))
     assert isinstance(payload, dict)
-
-
-def test_diagnostics_reports_the_codec_state():
-    """PARITY.md D8: the probe used to say `pillow: true` on a device whose
-    Pillow cannot touch a WebP. These fields are the fix, and the old key names
-    must survive — DiagnosticsSheet.kt reads the same payload."""
-    aio_android = _aio_android()
-
-    payload = __import__("json").loads(aio_android.diagnostics())
-    assert payload["pillow_webp"] is image_codec.pillow_supports("WEBP")
-    assert payload["pillow_webp_save"] is image_codec.registered_save("WEBP")
-    assert payload["image_codec"]["effective_webp"] is payload["pillow_webp"]
-    assert "pillow" in payload["capabilities"]
-    assert payload["registered_handlers"] > 0

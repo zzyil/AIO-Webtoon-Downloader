@@ -23,6 +23,7 @@ import { AlertTriangle, Check, ChevronRight, EyeOff, Folder, Link, Loader2, More
 import { Badge, Button, Checkbox, Input, Select } from "@/components/ui/primitives";
 import { Popover } from "@/components/ui/overlay";
 import { cn, formatBytes } from "@/lib/utils";
+import { fileUrl } from "@/lib/fileUrl";
 import ChapterStrip, { SEG_CLASS, StripLegend } from "./ChapterStrip";
 import { attentionCopy, DEVICE_ONLY_COPY, heldReasonCopy, liveStateCopy, SUGGESTION_TIER_COPY, seriesStateCopy, TAG_COPY } from "./copy";
 import { rowView, SORTS } from "./syncView";
@@ -116,9 +117,6 @@ function hue(s) {
   let h = 0;
   for (const c of String(s || "")) h = (h * 31 + c.charCodeAt(0)) % 360;
   return h;
-}
-export function fileUrl(p) {
-  return p ? "localfile:///" + encodeURI(String(p).replace(/\\/g, "/")) : null;
 }
 export function Cover({ path, title, className }) {
   const [bad, setBad] = useState(false);

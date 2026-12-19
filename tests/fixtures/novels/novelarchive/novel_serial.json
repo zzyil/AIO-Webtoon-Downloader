@@ -1,0 +1,43 @@
+{
+ "novel": {
+  "id": "69faadd3a5f4c7d1b734d49f",
+  "author": "Cuttlefish That Loves Diving",
+  "chapter_names": [
+   "Chapter 1 - Crimson",
+   "Chapter 2 - Situation",
+   "Chapter 3 - Melissa",
+   "CH 1432",
+   "Epilogue",
+   "Chapter 1435",
+   "Chapter 1436",
+   "Chapter 1437",
+   "Chapter 1438"
+  ],
+  "genres": "Drama, Horror, Mature, Mystery, Psychological, Seinen, Supernatural, Xuanhuan, Chinese",
+  "novel_image": "/api/novels/69faadd3a5f4c7d1b734d49f/cover?w=640&q=72&format=webp",
+  "image_url": "/api/novels/69faadd3a5f4c7d1b734d49f/cover?w=640&q=72&format=webp",
+  "cover_url": "/api/novels/69faadd3a5f4c7d1b734d49f/cover?w=640&q=72&format=webp",
+  "title": "Lord of the Mysteries",
+  "associated_names": [
+   "LOM",
+   "Lord of Mysteries",
+   "LOTM"
+  ],
+  "description": "The grey boat crossed a quiet lake while two farmers counted their lamps and spoke about rain before supper the grey boat crossed a.”",
+  "total_chapters": "1438",
+  "views": "186914",
+  "views_number": 186914,
+  "rating": 4.8,
+  "rating_count": 33,
+  "latest_release": "Every 812.1 Day(s)",
+  "release_status": "completed",
+  "ongoing": "completed",
+  "has_image_chapters": false,
+  "preferred_source": "",
+  "created_at": "2026-08-29T16:45:35.801Z",
+  "updated_at": "2026-10-17T00:30:38.437Z",
+  "editor_note": "",
+  "editor_note_by": "",
+  "editor_note_at": null
+ }
+}

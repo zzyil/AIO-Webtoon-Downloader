@@ -1,0 +1,347 @@
+{
+ "success": true,
+ "data": {
+  "items": [
+   {
+    "id": "524znPYd",
+    "url": "/titles/524znPYd-overlord-light-novel",
+    "name": "Overlord (Light Novel)",
+    "alt_names": [
+     {
+      "name": "Overlord (Light Novel)"
+     }
+    ],
+    "alt_name": "Overlord (Light Novel)",
+    "match_field": "name",
+    "slug": "overlord-light-novel",
+    "cover": "https://rs.novelbuddy.me/covers/overlord-light-novel.png",
+    "status": "ongoing",
+    "rating": 5,
+    "summary": "<p>Filler synopsis, first paragraph.</p>\n<p>Second &amp; last.</p>",
+    "stats": {
+     "views": 2368894,
+     "day_views": 26,
+     "week_views": 418,
+     "month_views": 1008,
+     "bookmarks_count": 245,
+     "comments_count": 9,
+     "chapters_count": 173,
+     "ratings_count": 3,
+     "reviews_count": 2,
+     "manga_only_comments_count": 1
+    },
+    "updated_at": "2023-02-27T09:59:40.000Z",
+    "cv": 1797562666929,
+    "is_new": false,
+    "is_hot": false,
+    "is_adult": false,
+    "cover_censored": false,
+    "latest_chapters": [
+     {
+      "id": "Yly4QwlD",
+      "url": "/titles/524znPYd-overlord-light-novel/Yly4QwlD-chapter-143-vol-16-epilogue",
+      "name": "Chapter 143: Vol 16 Epilogue",
+      "slug": "chapter-143-vol-16-epilogue",
+      "created_at": "2023-02-21T12:05:54.000Z",
+      "updated_at": "2023-02-21T12:05:54.000Z",
+      "number": 173,
+      "cv": 1797562666929
+     }
+    ],
+    "genres": [
+     {
+      "name": "Action",
+      "slug": "action"
+     },
+     {
+      "name": "Adventure",
+      "slug": "adventure"
+     },
+     {
+      "name": "Comedy",
+      "slug": "comedy"
+     },
+     {
+      "name": "Drama",
+      "slug": "drama"
+     },
+     {
+      "name": "Fantasy",
+      "slug": "fantasy"
+     },
+     {
+      "name": "Mature",
+      "slug": "mature"
+     },
+     {
+      "name": "Psychological",
+      "slug": "psychological"
+     },
+     {
+      "name": "Seinen",
+      "slug": "seinen"
+     }
+    ],
+    "is_published": true,
+    "episode_duration": null,
+    "has_sub": false,
+    "anime_season": null,
+    "rating_avg": 5,
+    "rating_count": 3,
+    "year_views": 12300,
+    "is_raw": false,
+    "is_uncensored": false,
+    "is_mtl": false,
+    "has_dub": false,
+    "has_dmca": false,
+    "lists_count": 2
+   },
+   {
+    "id": "kDLZv6Q8",
+    "url": "/titles/kDLZv6Q8-mtl-overlord-the-summoner-of-miracles",
+    "name": "MTL-overlord the summoner of miracles",
+    "alt_names": [
+     {
+      "name": "overlord"
+     },
+     {
+      "name": "奇迹的召唤师"
+     }
+    ],
+    "alt_name": "overlord",
+    "match_field": "name",
+    "slug": "mtl-overlord-the-summoner-of-miracles",
+    "cover": "https://rs.novelbuddy.me/covers/overlord-the-summoner-of-miracles.webp",
+    "status": "ongoing",
+    "rating": 0,
+    "summary": "Filler synopsis. Two sentences.",
+    "stats": {
+     "views": 48,
+     "day_views": 0,
+     "week_views": 0,
+     "month_views": 0,
+     "bookmarks_count": 0,
+     "comments_count": 0,
+     "chapters_count": 108,
+     "ratings_count": 0,
+     "reviews_count": 0
+    },
+    "updated_at": "2026-09-12T05:37:13.000Z",
+    "cv": 1789191433721,
+    "is_new": false,
+    "is_hot": false,
+    "is_adult": false,
+    "cover_censored": false,
+    "latest_chapters": [
+     {
+      "id": "2zPPpkVY",
+      "url": "/titles/kDLZv6Q8-mtl-overlord-the-summoner-of-miracles/2zPPpkVY-chapter-108",
+      "name": "Chapter 108",
+      "slug": "chapter-108",
+      "created_at": "2026-09-12T05:37:13.000Z",
+      "updated_at": "2026-09-12T05:37:13.000Z",
+      "number": 108,
+      "cv": 1789191433721
+     }
+    ],
+    "genres": [
+     {
+      "name": "Fan-Fiction",
+      "slug": "fan-fiction"
+     }
+    ],
+    "is_published": true,
+    "episode_duration": null,
+    "has_sub": false,
+    "anime_season": null,
+    "year_views": 48,
+    "is_raw": false,
+    "is_uncensored": false,
+    "is_mtl": true,
+    "has_dub": false,
+    "has_dmca": false
+   },
+   {
+    "id": "z8NZyd87",
+    "url": "/titles/z8NZyd87-crimson-overlord",
+    "name": "Crimson Overlord",
+    "match_field": "name",
+    "slug": "crimson-overlord",
+    "cover": "https://rs.novelbuddy.me/covers/crimson-overlord.png",
+    "status": "ongoing",
+    "rating": 5,
+    "summary": "<p>Filler synopsis, first paragraph.</p>\n<p>Second &amp; last.</p>",
+    "stats": {
+     "views": 3899,
+     "day_views": 6,
+     "week_views": 64,
+     "month_views": 86,
+     "bookmarks_count": 14,
+     "comments_count": 0,
+     "chapters_count": 446,
+     "ratings_count": 4,
+     "reviews_count": 4,
+     "manga_only_comments_count": 0
+    },
+    "updated_at": "2026-11-26T10:04:36.000Z",
+    "cv": 1796830291820,
+    "is_new": false,
+    "is_hot": false,
+    "is_adult": false,
+    "cover_censored": false,
+    "latest_chapters": [
+     {
+      "id": "8ARMZAWY",
+      "url": "/titles/z8NZyd87-crimson-overlord/8ARMZAWY-chapter-446-bonus-r18",
+      "name": "Chapter 446: Bonus - R18",
+      "slug": "chapter-446-bonus-r18",
+      "created_at": "2026-11-26T10:04:36.000Z",
+      "updated_at": "2026-11-26T10:04:36.000Z",
+      "number": 446,
+      "cv": 1796830291820
+     }
+    ],
+    "genres": [
+     {
+      "name": "Fantasy",
+      "slug": "fantasy"
+     },
+     {
+      "name": "Harem",
+      "slug": "harem"
+     },
+     {
+      "name": "Romance",
+      "slug": "romance"
+     },
+     {
+      "name": "Adventure",
+      "slug": "adventure"
+     },
+     {
+      "name": "Reincarnation",
+      "slug": "reincarnation"
+     },
+     {
+      "name": "Action",
+      "slug": "action"
+     }
+    ],
+    "is_published": true,
+    "episode_duration": null,
+    "has_sub": false,
+    "anime_season": null,
+    "rating_avg": 5,
+    "rating_count": 4,
+    "year_views": 338,
+    "is_raw": false,
+    "is_uncensored": false,
+    "is_mtl": false,
+    "has_dub": false,
+    "has_dmca": false,
+    "lists_count": 0
+   },
+   {
+    "id": "EQDw6VYV",
+    "url": "/titles/EQDw6VYV-overlord",
+    "name": "Overlord (LN)",
+    "alt_names": [
+     {
+      "name": "Ōbārōdo, オーバーロード, 不死者之王, 오버로드"
+     }
+    ],
+    "alt_name": "Ōbārōdo, オーバーロード, 不死者之王, 오버로드",
+    "match_field": "name",
+    "slug": "overlord",
+    "cover": "https://rs.novelbuddy.me/covers/overlord-ln.png",
+    "status": "completed",
+    "rating": 5,
+    "summary": "Filler synopsis. Two sentences.",
+    "stats": {
+     "views": 8261,
+     "day_views": 2,
+     "week_views": 10,
+     "month_views": 26,
+     "bookmarks_count": 82,
+     "comments_count": 0,
+     "chapters_count": 137,
+     "ratings_count": 4,
+     "reviews_count": 4
+    },
+    "updated_at": "2023-02-27T02:33:03.000Z",
+    "cv": 1789337278039,
+    "is_new": false,
+    "is_hot": false,
+    "is_adult": false,
+    "cover_censored": false,
+    "latest_chapters": [
+     {
+      "id": "DEE5X1AD",
+      "url": "/titles/EQDw6VYV-overlord/DEE5X1AD-volume-14-epilogue",
+      "name": "Volume 14: Epilogue",
+      "slug": "volume-14-epilogue",
+      "created_at": "2023-02-27T02:33:03.000Z",
+      "updated_at": "2023-02-27T02:33:03.000Z",
+      "number": 136,
+      "cv": 1789337278039
+     }
+    ],
+    "genres": [
+     {
+      "name": "Mature",
+      "slug": "mature"
+     },
+     {
+      "name": "Seinen",
+      "slug": "seinen"
+     },
+     {
+      "name": "Psychological",
+      "slug": "psychological"
+     },
+     {
+      "name": "Comedy",
+      "slug": "comedy"
+     },
+     {
+      "name": "Action",
+      "slug": "action"
+     },
+     {
+      "name": "Adventure",
+      "slug": "adventure"
+     },
+     {
+      "name": "Drama",
+      "slug": "drama"
+     },
+     {
+      "name": "Fantasy",
+      "slug": "fantasy"
+     }
+    ],
+    "is_published": true,
+    "episode_duration": null,
+    "has_sub": false,
+    "anime_season": null,
+    "year_views": 1218,
+    "is_raw": false,
+    "is_uncensored": false,
+    "is_mtl": false,
+    "has_dub": false,
+    "has_dmca": false
+   }
+  ],
+  "pagination": {
+   "total": 288,
+   "page": 1,
+   "limit": 50,
+   "total_pages": 6,
+   "has_next": true,
+   "has_previous": false,
+   "next_cursor": "WzE0ODkuMjAwMSwxNzc0MzMwOTUwMDAwLDQ1OTM5XQ",
+   "total_relation": "eq"
+  }
+ },
+ "message": "Search completed successfully"
+}

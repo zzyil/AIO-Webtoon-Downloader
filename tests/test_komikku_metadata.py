@@ -1,9 +1,7 @@
 """Komikku metadata extraction tests — guards the 2026-05-19 parser fixes.
 
-Covers the F1-F11 fixes from
-``C:\\Users\\legoc\\.claude\\plans\\these-are-findings-for-prancy-salamander.md``.
-Each test isolates a single parser change with an inline HTML/JSON fixture so
-network unavailability doesn't break CI. The probe script
+Covers fixes F1-F11 (mapped to files below). Each test isolates a single
+parser change with an inline HTML/JSON fixture so network unavailability doesn't break CI. The probe script
 ``bench/probe_komikku_metadata.py`` is the integration counterpart — these
 tests catch regressions before the probe even runs.
 
@@ -18,7 +16,7 @@ Cross-file:
   - ``sites/weebcentral.py:fetch_comic_context`` (F7)
   - ``sites/mangapill.py:fetch_comic_context`` (F8)
   - ``sites/mangakatana.py:fetch_comic_context`` (F9)
-  - ``aio-dl.py:6020-6066`` (details.json writer — consumes the dicts these
+  - ``aio-dl.py`` (details.json writer, grep details_payload — consumes the dicts these
     tests verify)
 """
 
@@ -250,7 +248,7 @@ def test_mangathemesia_imptdt_full_extraction():
 
 def test_mangathemesia_artists_field_always_present():
     """Even when the source has no Artist row, the dict MUST contain an
-    ``artists`` key. aio-dl.py:6042's ``comic_data.get("artists", []) or []``
+    ``artists`` key. aio-dl.py's details_payload ``comic_data.get("artists", []) or []``
     works either way, but downstream consumers may assume the key exists.
     """
     handler = _make_mt_handler()
@@ -749,7 +747,7 @@ def test_mangakatana_authors_empty_when_truly_missing():
 
 def test_details_json_dict_shape_from_handlers():
     """Smoke: every comic_data dict our handlers return should be safely
-    digestible by aio-dl.py:6039-6049's payload construction. Replicates the
+    digestible by aio-dl.py's details_payload construction. Replicates the
     same defensive `.get(..., []) or []` pattern to catch shape issues.
     """
     handler = _make_mt_handler()
@@ -759,7 +757,7 @@ def test_details_json_dict_shape_from_handlers():
         _mr_returning(_MT_FULL_HTML),
     )
     comic = ctx.comic
-    # Simulate aio-dl.py:6039-6049
+    # Simulate aio-dl.py's details_payload
     details = {
         "title": ctx.title,
         "author": ", ".join(comic.get("authors", []) or []),

@@ -9,6 +9,7 @@ test_scripts/3.7.*/
 .gui_prefs.json
 comics/
 tmp_*/
+tmpnovel_*/
 temp_epub_*/
 *.epub
 *.har

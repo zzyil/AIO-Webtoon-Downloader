@@ -46,8 +46,7 @@ class FlameComicsSiteHandler(BaseSiteHandler):
         mantine-Text-root">10 years ago...</p>`). Before this strip the raw
         HTML leaked into Komikku's details.json `description` field. Mirrors
         the same approach used in sites/dynasty.py:62-67 (`_clean_description`)
-        and sites/mangathemesia.py:591-596 (`_clean_wp_text`). See
-        dry_run_komikku_findings.md §A.
+        and sites/mangathemesia.py (`_clean_wp_text`).
         """
         if not value:
             return None

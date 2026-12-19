@@ -23,7 +23,7 @@ import org.junit.Test
  * flag at all — it is quality == 100. A regression there is invisible until
  * somebody's archival CBZ turns out to be lossy.
  *
- * Cross-file: sites/image_codec.py (the Python half of this seam),
+ * Cross-file: image_codec.py (the Python half of this seam),
  * aio_android.py:set_image_codec_bridge (what installs it).
  */
 class ImageCodecBridgeTest {

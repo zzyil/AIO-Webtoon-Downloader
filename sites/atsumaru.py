@@ -4,7 +4,14 @@ import re
 from typing import Dict, List, Optional
 from urllib.parse import quote_plus, urljoin, urlparse
 
-from .base import BaseSiteHandler, GroupInfo, SearchHit, SiteComicContext
+from .base import BaseSiteHandler, GroupInfo, NovelNotSupportedError, SearchHit, SiteComicContext
+
+
+# atsu.moe keeps comics and novels in one index with the same /manga/<id> links,
+# often under the same title. `medium` tells them apart ("Comic" | "Novel"), on
+# search documents and on mangaPage; `type` does not (novels say "Manga"). A few
+# "Novel" entries are scanned pages without any text (/manga/-7i_): _is_prose.
+_NOVEL = "Novel"
 
 
 # Anything that is neither a word character nor whitespace, plus "_" (which \w
@@ -73,6 +80,12 @@ class AtsumaruSiteHandler(BaseSiteHandler):
     domains = ("atsu.moe", "www.atsu.moe")
 
     _BASE_URL = "https://atsu.moe"
+
+    def novel_source(self):
+        from novels.sources.atsu import AtsuNovels
+
+        return AtsuNovels()
+
     # Every `/static/...` asset (chapter pages, posters) is served from this
     # host, NOT _BASE_URL. Since 2026-10 atsu.moe itself answers `410 Gone` for
     # /static/pages/*, for old and new chapters alike. The API still returns
@@ -144,6 +157,8 @@ class AtsumaruSiteHandler(BaseSiteHandler):
         manga = payload.get("mangaPage") or {}
 
         title = manga.get("title") or slug
+        if manga.get("medium") == _NOVEL and self._is_prose(slug, manga, scraper):
+            raise NovelNotSupportedError(title)
         description = manga.get("synopsis")
         cover = self._parse_cover(manga)
 
@@ -180,6 +195,17 @@ class AtsumaruSiteHandler(BaseSiteHandler):
         comic["language"] = "en"
 
         return SiteComicContext(comic=comic, title=title, identifier=slug, soup=None)
+
+    def _is_prose(self, slug: str, manga: Dict, scraper) -> bool:
+        """Whether a "Novel" entry has text. Only a chapter of page images has a
+        `pageCount`; the novel endpoint answers 404 for those. Every chapter must be
+        one before the entry is read as a comic."""
+        def pages_only(rows) -> bool:
+            return bool(rows) and all(isinstance(r, dict) and r.get("pageCount") for r in rows)
+        if not pages_only(manga.get("chapters")):
+            return True
+        # /page lists the newest chapters only.
+        return bool(manga.get("hasMoreChapters")) and not pages_only(self._fetch_all_chapters(slug, scraper))
 
     def _fetch_all_chapters(self, slug: str, scraper) -> List[Dict]:
         """Fetch all chapters via /api/manga/allChapters.
@@ -466,6 +492,8 @@ class AtsumaruSiteHandler(BaseSiteHandler):
             f"?q={quote_plus(clean)}"
             f"&query_by=title,englishTitle,otherNames"
             f"&per_page={int(limit)}"
+            # Filtered by the site, so novels do not use up the page of results.
+            f"&filter_by={quote_plus(f'medium:!={_NOVEL}')}"
         )
         response = make_request(urljoin(self._BASE_URL, self._SEARCH_URL + params), scraper)
         try:
@@ -483,7 +511,7 @@ class AtsumaruSiteHandler(BaseSiteHandler):
                 continue
             slug = doc.get("id")
             title = (doc.get("englishTitle") or doc.get("title") or "").strip()
-            if not slug or not title:
+            if not slug or not title or doc.get("medium") == _NOVEL:
                 continue
             alt_titles = []
             for value in (doc.get("title"), *(doc.get("otherNames") or [])):

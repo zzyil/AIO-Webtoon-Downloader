@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from unittest.mock import patch, MagicMock
 
+import pytest
+
 from sites.search_orchestrator import search_all
 
 
@@ -35,9 +37,9 @@ def test_search_all_returns_empty_when_no_eligible_and_no_seed():
     """Reproduces the audit-flagged NameError scenario.
 
     When iter_search_capable_handlers returns nothing AND seed_hits is
-    None, the early-return at search_orchestrator.py:940 must evaluate
-    `not all_hits` without crashing. Pre-fix, all_hits was defined on
-    line 943 (AFTER the check) so this raised
+    None, the `if not eligible and not all_hits` early return in
+    search_orchestrator.py must evaluate without crashing. Pre-fix, all_hits
+    was defined AFTER the check, so this raised
         NameError: name 'all_hits' is not defined
     """
     with patch("sites.iter_search_capable_handlers", _empty_handler_iter):
@@ -287,7 +289,8 @@ def test_base_handler_defaults_official_publisher_to_false():
 # a "busy" notice, never as a failure: no ProbeFailureCache strike (that path
 # blocklists the host for an hour after two), and no tested_sites entry (that
 # would decay a real strike the UI is tracking). Cross-file: sites/base.py
-# SiteBusyError, sites/mangafire.py:search, useDownloader.js strike fold.
+# SiteBusyError, sites/mangafire.py:search, the UI's strike fold
+# (aio_core/search.py fold_site_health).
 # ────────────────────────────────────────────────────────────────────────
 
 def test_busy_site_is_a_notice_not_a_failure(tmp_path):
@@ -328,6 +331,43 @@ def test_busy_site_is_a_notice_not_a_failure(tmp_path):
     assert "busysite" not in diagnostics["tested_sites"]
     assert "oksite" in diagnostics["tested_sites"]
     assert cache.is_blocked("busy.example") is False, "contention struck the host"
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_a_site_behind_a_check_is_a_notice_not_a_failure(tmp_path, raises):
+    """Whether the handler raises or swallows the refusal into no hits."""
+    from sites import cf_state
+    from sites.base import BaseSiteHandler
+
+    class _Checked(BaseSiteHandler):
+        name = "checkedsite"
+        domains = ("checked.example",)
+
+        def search(self, *a, **kw):
+            cf_state.note_check("https://checked.example/")
+            if raises:
+                raise RuntimeError("403")
+            return []
+
+    class _Empty(BaseSiteHandler):
+        name = "emptysite"
+        domains = ("empty.example",)
+
+        def search(self, *a, **kw):
+            return []
+
+    cache = _isolated_probe_cache(tmp_path, threshold=1, ttl_s=3600)
+    diagnostics = {}
+    try:
+        with patch("sites.iter_search_capable_handlers", lambda: iter([_Checked(), _Empty()])):
+            with patch("sites.get_handler_by_name", lambda _: None):
+                search_all("Some Series", MagicMock(return_value=MagicMock()), MagicMock(),
+                           probe_failure_cache=cache, diagnostics=diagnostics)
+    finally:
+        cf_state.reset()
+    assert [(h["site"], h["status"]) for h in diagnostics["site_health"]] == [("checkedsite", "needs_check")]
+    assert diagnostics["tested_sites"] == ["emptysite"]
+    assert cache.is_blocked("checked.example") is False
 
 
 # ────────────────────────────────────────────────────────────────────────

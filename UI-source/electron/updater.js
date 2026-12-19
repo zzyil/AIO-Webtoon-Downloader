@@ -1,7 +1,7 @@
 // ============================================================
-// APP SELF-UPDATE (electron-updater) — NOT the manga chapter
-// "check-for-updates" IPC family, which lives in main.js and
-// checks series for new chapters. This module owns the app's
+// APP SELF-UPDATE (electron-updater) — NOT the check for new
+// manga chapters, which the app core runs
+// (aio_core/updates.py). This module owns the app's
 // own opt-OUT silent update flow:
 //
 //   check GitHub Releases in the background → download silently
@@ -25,7 +25,7 @@
 // Consumed by main.js only (grep initAppUpdater). Renderer
 // surface: push channel "app-update-status" + invoke handlers
 // "app-update:get-status" / ":check-now" / ":apply-now" (all
-// registered in main.js, exposed via preload.js). The pref lives
+// registered in main.js, exposed via aio-api.gen.js). The pref lives
 // at settings.appAutoUpdate and is OPT-OUT — but the polarity is
 // NOT decided here: every read below is `opts.enabled === true`,
 // and main.js (this module's only caller) resolves the

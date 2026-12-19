@@ -35,13 +35,13 @@ import org.json.JSONObject
 /**
  * APP SELF-UPDATE — the Android counterpart of `UI-source/electron/updater.js`.
  *
- * NOT the manga chapter update check (that is `aio_android.check_series_updates`,
- * reached from [LibraryRepository]). This owns the app updating ITSELF.
+ * NOT the manga chapter update check (the core's `core.updates.*` calls, in
+ * aio_core). This owns the app updating ITSELF.
  *
  * ── WHAT TRANSFERS FROM THE DESKTOP, AND WHAT CANNOT ───────────────────────
  * Transfers verbatim: a background check on a timer, a MATURITY DELAY so a bad
  * release can be pulled before anyone installs it, no downgrades ever, and a
- * status object the Settings screen renders. The state names below deliberately
+ * status object the Settings tab renders. The state names below deliberately
  * mirror updater.js's so a reader of one file recognizes the other.
  *
  * Does NOT transfer: `autoInstallOnAppQuit`. The desktop's entire design is a
@@ -52,15 +52,10 @@ import org.json.JSONObject
  * confirms the system installer. Anything that claimed otherwise would be
  * describing a feature Android does not offer.
  *
- * Two further deliberate divergences, both because "silent" is not on the table:
- *
- *   * **Opt-IN, where the desktop is opt-OUT.** updater.js's pref is
- *     absent-means-ON because its whole flow is invisible. This one ends in a
- *     notification and a system dialog, and it spends the user's data on a
- *     ~50 MB APK, so it defaults OFF.
- *   * **Wi-Fi gating.** An eligible update on a METERED connection parks in
- *     [State.AWAITING_WIFI] rather than downloading. [downloadNow] overrides it,
- *     because an explicit tap is consent.
+ * One further deliberate divergence, because "silent" is not on the table:
+ * **Wi-Fi gating.** An eligible update on a METERED connection parks in
+ * [State.AWAITING_WIFI] rather than spending the user's data on a ~50 MB APK.
+ * [downloadNow] overrides it, because an explicit tap is consent.
  *
  * ── THE FEED ───────────────────────────────────────────────────────────────
  * `https://github.com/<BuildConfig.UPDATE_FEED_REPO>/releases/latest/download/android-latest.json`
@@ -117,16 +112,16 @@ import org.json.JSONObject
  *      from Settings at all, so telling the user to go there would be a lie.
  *
  * ── WIRING ─────────────────────────────────────────────────────────────────
- * ONE entry point: [start], from `MainActivity.onCreate`. Everything else is
- * driven from the returned [status] flow. Self-contained on purpose —
- * MainActivity.kt and ui/screens/SettingsScreen.kt are owned elsewhere, so this
- * file brings its own persistence ([PREFS] / [PREFS_KEY]) and its own coroutine
- * scope rather than extending [AppSettings].
+ * web/HostUpdates.kt is the only host: [applySettings] with the shared settings
+ * `appAutoUpdate` (absent means on, as on desktop) and `appUpdateDelayDays` at
+ * boot and after every settings save, then [start]; it maps [status] onto the
+ * page's shape and forwards the card's buttons. web/WebUiActivity.kt calls
+ * [refreshInstallPermission]. This file stores only the last-check time.
  *
  * REQUIRES in AndroidManifest.xml:
  *     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
- * Without it [Support.canDeclareInstall] is false and the updater reports
- * itself unsupported rather than downloading an APK it can never hand over.
+ * Without it the updater reports itself unsupported ([Support.of]) rather than
+ * downloading an APK it can never hand over.
  */
 object AppUpdater {
 
@@ -158,24 +153,22 @@ object AppUpdater {
     /** A feed that is not a few hundred bytes is an error page, not a feed. */
     private const val MAX_FEED_BYTES = 64L * 1024
 
-    /** Sanity ceiling on the APK. The real one measures ~50 MB. */
+    /** Sanity ceiling on the APK. The real one is ~45 MB (arm64 only). */
     private const val MAX_APK_BYTES = 400L * 1024 * 1024
 
     private const val FEED_NAME = "android-latest.json"
 
-    /**
-     * Shared with [AppSettings] — same file, different key, so a settings reset
-     * cannot wipe the update prefs and vice versa. The literal is repeated
-     * rather than reaching for AppSettings' `internal` accessor because that
-     * file is owned by another work stream; grep "aio_ui" if it ever moves.
-     */
     private const val PREFS = "aio_ui"
     private const val PREFS_KEY = "app_update_v1"
 
     private const val CHANNEL_ID = "app-updates"
 
-    /** DownloadService owns 1001; keep them distinct or one replaces the other. */
-    private const val NOTIFICATION_ID = 1002
+    /**
+     * Distinct from every other id in the app, or one notification replaces (or
+     * cancels) the other: web/RunService.kt has 1001 and 1003,
+     * browser/ChallengeSolver.kt 1002.
+     */
+    private const val NOTIFICATION_ID = 1004
 
     private const val TAG = "AioUpdate"
 
@@ -206,9 +199,7 @@ object AppUpdater {
         val enabled: Boolean = false,
         val state: State = State.DISABLED,
         val currentVersion: String = BuildConfig.VERSION_NAME,
-        val currentVersionCode: Int = BuildConfig.VERSION_CODE,
         val latestVersion: String? = null,
-        val latestVersionCode: Int? = null,
         val percent: Int? = null,
         val eligibleAtMillis: Long? = null,
         val error: String? = null,
@@ -218,37 +209,51 @@ object AppUpdater {
          * the user can fix, and [openInstallPermissionSettings] takes them there.
          */
         val needsInstallPermission: Boolean = false,
-        val delayDays: Int = DEFAULT_DELAY_DAYS,
     )
 
     private val _status = MutableStateFlow(UpdateStatus())
 
-    /** Single source of truth for a Settings screen. */
+    /** Single source of truth for the Settings tab (through HostUpdates). */
     val status: StateFlow<UpdateStatus> = _status.asStateFlow()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val started = AtomicBoolean(false)
     private val busy = AtomicBoolean(false)
 
-    /** Set once by [start]; every later entry point uses it, so no Activity leaks. */
-    @Volatile
-    private var appContext: Context? = null
-
     @Volatile
     private var readyApk: File? = null
 
+    /** The switch and the maturity delay as [applySettings] last got them; off until then. */
+    private data class Config(val enabled: Boolean, val delayDays: Int)
+
+    @Volatile
+    private var config = Config(enabled = false, delayDays = DEFAULT_DELAY_DAYS)
+
     /**
-     * THE entry point. Call once from `MainActivity.onCreate`:
-     *
-     *     AppUpdater.start(this)
-     *
-     * Idempotent — a relaunch through the singleTop path re-enters onCreate, and
-     * a second scheduler would double every check. Returns immediately; the
-     * first check is [INITIAL_DELAY_MS] later so it never competes with startup.
+     * The user's settings, at boot and after every save. Turning updates on
+     * checks at once, and lowering the delay while a release waits re-evaluates
+     * it (updater.js does the same on a save): the "update me now" escape
+     * hatch. Before [start] it only records the values.
+     */
+    fun applySettings(context: Context, enabled: Boolean, delayDays: Int) {
+        val ctx = context.applicationContext
+        val before = config
+        val now = Config(enabled, delayDays.coerceIn(0, MAX_DELAY_DAYS))
+        config = now
+        if (!started.get()) return
+        refreshStatus(ctx)
+        val turnedOn = now.enabled && !before.enabled
+        val lowered = now.delayDays < before.delayDays && _status.value.state == State.DEFERRED
+        if (now.enabled && (turnedOn || lowered)) scope.launch { runCheck(ctx, force = true) }
+    }
+
+    /**
+     * Start the background schedule. Idempotent: a second scheduler would double
+     * every check. Returns immediately; the first check is [INITIAL_DELAY_MS]
+     * later so it never competes with startup.
      */
     fun start(context: Context) {
         val ctx = context.applicationContext
-        appContext = ctx
         refreshStatus(ctx)
         if (!started.compareAndSet(false, true)) return
 
@@ -259,48 +264,21 @@ object AppUpdater {
             runCatching { pruneOldDownloads(ctx) }
             delay(INITIAL_DELAY_MS)
             while (true) {
-                if (prefs(ctx).enabled) runCheck(ctx, force = false)
+                if (config.enabled) runCheck(ctx, force = false)
                 delay(RECHECK_INTERVAL_MS)
             }
-        }
-    }
-
-    /** Settings toggle. Enabling arms a check immediately — the user just asked. */
-    fun setEnabled(context: Context, enabled: Boolean) {
-        val ctx = context.applicationContext
-        savePrefs(ctx, prefs(ctx).copy(enabled = enabled))
-        refreshStatus(ctx)
-        if (enabled) scope.launch { runCheck(ctx, force = true) }
-    }
-
-    /**
-     * Settings maturity-delay field. Clamped to 0..[MAX_DELAY_DAYS] like the
-     * desktop's. Lowering it while a release sits DEFERRED re-evaluates at once,
-     * which is the "update me now" escape hatch updater.js also documents.
-     */
-    fun setDelayDays(context: Context, days: Int) {
-        val ctx = context.applicationContext
-        val clamped = days.coerceIn(0, MAX_DELAY_DAYS)
-        val current = prefs(ctx)
-        if (clamped == current.delayDays) return
-        savePrefs(ctx, current.copy(delayDays = clamped))
-        refreshStatus(ctx)
-        if (current.enabled && _status.value.state == State.DEFERRED) {
-            scope.launch { runCheck(ctx, force = true) }
         }
     }
 
     /** Settings "Check now". Bypasses [MIN_CHECK_INTERVAL_MS], not the enable gate. */
     fun checkNow(context: Context) {
         val ctx = context.applicationContext
-        appContext = ctx
         scope.launch { runCheck(ctx, force = true) }
     }
 
     /** Settings "Download now" — explicit consent, so metered is fine. */
     fun downloadNow(context: Context) {
         val ctx = context.applicationContext
-        appContext = ctx
         scope.launch { runCheck(ctx, force = true, allowMetered = true) }
     }
 
@@ -317,6 +295,7 @@ object AppUpdater {
             _status.update { it.copy(needsInstallPermission = true) }
             return false
         }
+        _status.update { it.copy(needsInstallPermission = false) } // granted since the hint showed
         return runCatching { ctx.startActivity(installIntent(ctx, apk)) }
             .onFailure { Log.w(TAG, "install intent failed", it) }
             .isSuccess
@@ -352,12 +331,12 @@ object AppUpdater {
             refreshStatus(context)
             return
         }
-        val stored = prefs(context)
-        if (!stored.enabled) {
+        val config = config // one snapshot: a save may replace it during the pass
+        if (!config.enabled) {
             refreshStatus(context)
             return
         }
-        val sinceLast = System.currentTimeMillis() - stored.lastCheckAtMillis
+        val sinceLast = System.currentTimeMillis() - lastCheckAt(context)
         if (!force && sinceLast in 0 until MIN_CHECK_INTERVAL_MS) return
         if (!busy.compareAndSet(false, true)) return
 
@@ -368,13 +347,15 @@ object AppUpdater {
                 // predates the Android job, or which has no releases at all.
                 // updater.js maps the same situation to "no-feed" so Settings
                 // does not show a scary error for a benign one.
+                if (restoreReady()) return
                 if (err is FeedMissing) setState(State.NO_FEED, error = null)
                 else setState(State.ERROR, error = err.message ?: err.javaClass.simpleName)
                 return
             }
-            savePrefs(context, prefs(context).copy(lastCheckAtMillis = System.currentTimeMillis()))
+            saveLastCheck(context, System.currentTimeMillis())
 
             val feed = UpdateFeed.parse(raw) ?: run {
+                if (restoreReady()) return
                 setState(State.ERROR, error = "Update feed is malformed")
                 return
             }
@@ -397,7 +378,6 @@ object AppUpdater {
                             reason = verdict.reason,
                             state = State.UNSUPPORTED,
                             latestVersion = feed.versionName,
-                            latestVersionCode = feed.versionCode,
                         )
                     }
                     return
@@ -405,13 +385,12 @@ object AppUpdater {
                 Applicability.Applicable -> Unit
             }
 
-            val waitMs = maturityWaitMs(feed, stored.delayDays)
+            val waitMs = maturityWaitMs(feed, config.delayDays)
             if (waitMs > 0) {
                 _status.update {
                     it.copy(
                         state = State.DEFERRED,
                         latestVersion = feed.versionName,
-                        latestVersionCode = feed.versionCode,
                         eligibleAtMillis = System.currentTimeMillis() + waitMs,
                         percent = null,
                         error = null,
@@ -436,7 +415,6 @@ object AppUpdater {
                     it.copy(
                         state = State.AWAITING_WIFI,
                         latestVersion = feed.versionName,
-                        latestVersionCode = feed.versionCode,
                         percent = null,
                         error = null,
                     )
@@ -448,7 +426,6 @@ object AppUpdater {
                 it.copy(
                     state = State.DOWNLOADING,
                     latestVersion = feed.versionName,
-                    latestVersionCode = feed.versionCode,
                     percent = 0,
                     eligibleAtMillis = null,
                     error = null,
@@ -464,14 +441,30 @@ object AppUpdater {
         }
     }
 
+    /**
+     * A check that learned nothing (offline, a broken feed) must not take away
+     * the Install button of an update that is already downloaded and verified.
+     */
+    private fun restoreReady(): Boolean {
+        if (readyApk?.isFile != true) return false
+        setState(State.DOWNLOADED, error = null)
+        return true
+    }
+
     private fun onApkReady(context: Context, feed: UpdateFeed.Feed, apk: File) {
         readyApk = apk
+        // The switch is read at the check's start only; it may have been turned
+        // off while the APK downloaded. Keep the file, show the off state, and
+        // announce nothing.
+        if (!config.enabled) {
+            refreshStatus(context)
+            return
+        }
         val support = Support.of(context)
         _status.update {
             it.copy(
                 state = State.DOWNLOADED,
                 latestVersion = feed.versionName,
-                latestVersionCode = feed.versionCode,
                 percent = 100,
                 eligibleAtMillis = null,
                 error = null,
@@ -663,14 +656,13 @@ object AppUpdater {
      * The install Intent IS the content intent. FLAG_GRANT_READ_URI_PERMISSION
      * rides inside the PendingIntent, so the grant is issued from this app's uid
      * when the system sends it. Silent if POST_NOTIFICATIONS was denied — the
-     * Settings screen still shows DOWNLOADED, which is the backstop.
+     * Settings tab still shows DOWNLOADED, which is the backstop.
      */
     private fun notifyReady(context: Context, feed: UpdateFeed.Feed, apk: File) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        // Unguarded: notification channels are API 26 and minSdk IS 26. (The
-        // `SDK_INT >= O` check around the equivalent call in DownloadService.kt
-        // is dead for the same reason.) Re-creating a channel that exists is a
-        // documented no-op, so this runs on every notify.
+        // Unguarded: notification channels are API 26 and minSdk IS 26.
+        // Re-creating a channel that exists is a documented no-op, so this runs
+        // on every notify.
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "App updates", NotificationManager.IMPORTANCE_DEFAULT)
                 .apply { description = "A new version of AIO Downloader is ready to install" },
@@ -703,7 +695,6 @@ object AppUpdater {
     private data class Support(
         val supported: Boolean,
         val reason: String?,
-        val canDeclareInstall: Boolean,
         val canRequestInstall: Boolean,
         val signingSha256: String?,
     ) {
@@ -757,14 +748,13 @@ object AppUpdater {
                 return Support(
                     supported = true,
                     reason = null,
-                    canDeclareInstall = true,
                     canRequestInstall = granted,
                     signingSha256 = signingDigest(pm, pkg),
                 )
             }
 
             private fun unsupported(reason: String) =
-                Support(false, reason, canDeclareInstall = false, canRequestInstall = false, signingSha256 = null)
+                Support(false, reason, canRequestInstall = false, signingSha256 = null)
 
             private fun installerOf(pm: PackageManager, pkg: String): String? = runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -822,10 +812,9 @@ object AppUpdater {
      *
      * Split out as pure functions on purpose: this is the layer where a wrong
      * key name produces a silently-never-updating app rather than an error, and
-     * it is the only part of this file a JVM unit test can reach. See
-     * core/LibraryModels.kt for the same argument about JSON parsers, and note
-     * that app/build.gradle.kts already puts the real org.json on the test
-     * classpath for exactly this.
+     * it is the only part of this file a JVM unit test can reach
+     * (app/build.gradle.kts puts the real org.json on the test classpath for
+     * exactly this).
      */
     internal object UpdateFeed {
 
@@ -922,33 +911,17 @@ object AppUpdater {
 
     // ── prefs ─────────────────────────────────────────────────────────────
 
-    private data class Prefs(
-        val enabled: Boolean = false,
-        val delayDays: Int = DEFAULT_DELAY_DAYS,
-        val lastCheckAtMillis: Long = 0L,
-    )
+    // One JSON object under one key. Installs upgraded from older versions also
+    // have "enabled" and "delayDays" in it; the shared settings own both.
 
-    private fun prefs(context: Context): Prefs {
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(PREFS_KEY, null) ?: return Prefs()
-        return runCatching {
-            val o = JSONObject(raw)
-            Prefs(
-                enabled = o.optBoolean("enabled", false),
-                delayDays = o.optInt("delayDays", DEFAULT_DELAY_DAYS).coerceIn(0, MAX_DELAY_DAYS),
-                lastCheckAtMillis = o.optLong("lastCheckAtMillis", 0L),
-            )
-        }.getOrElse { Prefs() }
+    private fun lastCheckAt(context: Context): Long {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PREFS_KEY, null) ?: return 0L
+        return runCatching { JSONObject(raw).optLong("lastCheckAtMillis", 0L) }.getOrDefault(0L)
     }
 
-    private fun savePrefs(context: Context, value: Prefs) {
-        val json = JSONObject()
-            .put("enabled", value.enabled)
-            .put("delayDays", value.delayDays)
-            .put("lastCheckAtMillis", value.lastCheckAtMillis)
-            .toString()
+    private fun saveLastCheck(context: Context, atMillis: Long) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(PREFS_KEY, json).apply()
+            .edit().putString(PREFS_KEY, JSONObject().put("lastCheckAtMillis", atMillis).toString()).apply()
     }
 
     // ── status plumbing ───────────────────────────────────────────────────
@@ -964,18 +937,28 @@ object AppUpdater {
         }
     }
 
+    /**
+     * Re-read the "install unknown apps" grant: the user may have changed it
+     * in system settings while the app was away (WebUiActivity.onStart), and
+     * the page's "first allow installs" hint must follow.
+     */
+    fun refreshInstallPermission(context: Context) {
+        val support = Support.of(context.applicationContext)
+        _status.update { it.copy(needsInstallPermission = support.supported && !support.canRequestInstall) }
+    }
+
     /** Recompute the parts that come from the platform rather than the network. */
     private fun refreshStatus(context: Context) {
         val support = Support.of(context)
-        val stored = prefs(context)
+        val config = config
         _status.update { previous ->
             previous.copy(
                 supported = support.supported,
                 reason = support.reason,
-                enabled = stored.enabled,
+                enabled = config.enabled,
                 state = when {
                     !support.supported -> State.UNSUPPORTED
-                    !stored.enabled -> State.DISABLED
+                    !config.enabled -> State.DISABLED
                     // Coming out of an off state, land on IDLE; otherwise leave
                     // an in-flight state (CHECKING/DOWNLOADING/DOWNLOADED) alone
                     // — this runs on every start() and every settings write, and
@@ -984,7 +967,6 @@ object AppUpdater {
                         previous.state == State.UNSUPPORTED -> State.IDLE
                     else -> previous.state
                 },
-                delayDays = stored.delayDays,
                 needsInstallPermission = support.supported && !support.canRequestInstall,
             )
         }

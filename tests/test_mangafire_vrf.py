@@ -792,7 +792,7 @@ def test_ua_relaunch_is_bounded():
 
 def test_background_block_does_not_poison_a_later_foreground_download(monkeypatch):
     """One process holds BOTH contexts: a --multi-source run probes with the
-    interactive permission explicitly off (search_orchestrator._probe_one) and
+    interactive permission explicitly off (sites/match_session.py) and
     then downloads with it on, against the same module-global _SignerSession.
     A sticky background verdict would fail every call of the download that
     follows the probe."""
@@ -839,7 +839,8 @@ def test_a_real_block_stays_sticky(monkeypatch):
 # Channel launch retry
 #
 # Chromium locks its user-data-dir and this profile is shared by every process
-# the app spawns (searcher.js and downloader.js are separate processes). A
+# the app spawns (a search and each download run are separate aio-dl.py
+# processes: electron/core/engine-host.js and electron/core/runs-host.js). A
 # collision makes Chrome self-exit with exitCode=21, which Playwright surfaces
 # as TargetClosedError — nothing like "unsupported channel", but it hit the same
 # except branch and permanently downgraded the run's identity. Observed live

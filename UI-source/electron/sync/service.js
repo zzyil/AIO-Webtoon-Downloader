@@ -125,22 +125,11 @@
 //     view's selSeq.
 //   * SETTLING RE-PLANS ITSELF at settleAt (grep _armSettle).
 //
-// HANDOFF OBLIGATIONS FOR THE UI PASS (non-UI plan, Integration edits):
-//   * render payload.sync in ConfirmQuitDialog (a sync-only close would say
-//     "0 downloads are still running", ConfirmQuitDialog.jsx);
-//   * mount useDeviceSync in App.jsx;
-//   * choose which presets to expose;
-//   * draw the name choice for a re-pushed gone folder (rebind,
-//     removedOnDevice; decision 10);
-//   * add the sync keys to get-settings together with DEFAULT_SETTINGS and
-//     the settings-twin test;
-//   * "Queue N downloads" for find-sources rows: the existing download IPC,
-//     plus config-op add-alias (URL → device folder) per accepted row;
-//   * the dev and installed builds can no longer run side by side
-//     (single-instance lock): memory electron-app-local-e2e-testing.
+// QUEUEING a find-sources row is the renderer's job (FindSourcesSheet.jsx):
+// config-op add-alias (URL → device folder) first, then the normal download call.
 //
 // Read by: main.js (grep deviceSync). Depends on: everything in sync/,
-// ../searcher.js (find-sources' own Searcher), ../resource-limits.js.
+// deps.makeSearcher (find-sources' searcher; main.js: core/core-searcher.js), ../resource-limits.js.
 // ============================================================
 
 const fs = require("fs");
@@ -162,7 +151,7 @@ const { HashPool, workerCountFor } = require("./hash-pool");
 const { walkLibrary, pcSignature } = require("./pc-inventory");
 const { preparePlan, derivePlan, refreshPlan, loadView, verifyKeyOf } = require("./prepare");
 const { Executor, RunStop, policyFor, RESERVE_BYTES } = require("./executor");
-const { normalizeSeriesUrl } = require("../library");
+const { normalizeSeriesUrl } = require("../shared/series-identity");
 const mon = require("./monitor");
 const { FindSources } = require("./find-sources");
 const { AdbClient } = require("./adb/client");
@@ -221,8 +210,7 @@ const DEPS = Object.freeze({
   getRunningDownloads: "function",
   isCheckAllRunning: "function",
   isSearchRunning: "function",
-  resolveSpawnPaths: "function",
-  extraEnv: "object",
+  makeSearcher: "function",
   onFocus: "function",
   isFocused: "function",
   getWindow: "function",
@@ -344,7 +332,14 @@ function initDeviceSync(deps) {
   let discoverTimer = null;
   let prewarm = { state: "idle", done: 0, total: 0, bytesDone: 0, bytesTotal: 0, at: null };
   let prewarmAc = null;
-  let libStatus = null;
+  // Library status is NOT cached: it depends on the library walk, every
+  // target's record and plan, and the hash cache, and a cache would need
+  // invalidating on each (one that wasn't, after an apply, served "absent"
+  // for a series the apply had just synced). The renderer asks once when sync
+  // turns on (useDeviceSync.js, grep syncLibraryStatus) and then lives on the
+  // pushed `library-status` events; libStatusSeq orders those pushes so a walk
+  // that started earlier but lands later never replaces a newer status.
+  let libStatusSeq = 0;
   // targetId → {id, store, prep, plan, gen, selOps, selRebinds, selEpoch,
   //   selDeferred, summary, refusal, stale, lastRun}
   const rts = new Map();
@@ -535,11 +530,9 @@ function initDeviceSync(deps) {
     client = new AdbClient({ ...(T.clientOpts || {}) });
     findSources = new FindSources({
       targetsDir: path.join(root, "targets"),
-      getSettings: () => _safe(() => deps.getSettings(), {}),
-      spawnPaths: (s) => deps.resolveSpawnPaths(s),
       isBlocked: () => (_safe(() => deps.isCheckAllRunning(), false) ? "check-all" : _safe(() => deps.isSearchRunning(), false) ? "search" : null),
       emit: (ev) => emit("find", ev),
-      makeSearcher: T.makeSearcher || (() => new (require("../searcher").Searcher)({ extraEnv: deps.extraEnv, onLog: () => {} })),
+      makeSearcher: T.makeSearcher || deps.makeSearcher,
       queue,
       now,
     });
@@ -621,9 +614,9 @@ function initDeviceSync(deps) {
     autoBatches.clear();
     for (const q of jobs.snapshot().queue) jobs.dropTarget(q.targetId);
     devices = [];
-    // The library may change while sync is off (notifyLibraryChanged is a
-    // no-op then), so a status cached before the stop is stale after it.
-    libStatus = null;
+    // A status walk still running from before the stop must not be pushed
+    // after a restart: it describes a library sync was not watching.
+    libStatusSeq += 1;
     if (hashPool) {
       await hashPool.flush().catch(() => {});
       hashPool.close();
@@ -1510,10 +1503,11 @@ function initDeviceSync(deps) {
    * A series folder is busy while a running download writes it: matched by
    * the download's --series-dir (update-check downloads name the folder),
    * else by its URL against the series' .aio_series.json url through
-   * library.js normalizeSeriesUrl. A brand-new series has no PC folder yet;
+   * shared/series-identity.js normalizeSeriesUrl. A brand-new series has no PC folder yet;
    * the settle age (planner SETTLE_MS) holds its first files. Evaluated per
    * file at apply time (executor _guard), so a download that starts mid-apply
-   * still holds its folder. Rows come from downloader.js getRunning.
+   * still holds its folder. Rows come from core/runs-host.js getRunning
+   * (main.js wires deps.getRunningDownloads).
    */
   function _busyCheck(prep) {
     const urlByPath = new Map();
@@ -1902,13 +1896,13 @@ function initDeviceSync(deps) {
     _schedulePrewarm(0);
   }
 
+  /** Pushes a fresh status, unless a newer refresh (or a stop) began meanwhile. */
   function _refreshLibraryStatus(walk) {
     if (!started) return;
+    const seq = ++libStatusSeq;
     _computeLibraryStatus(walk).then(
       (s) => {
-        // A walk that outlived a stop describes a library sync no longer watches.
-        if (!started) return;
-        libStatus = s;
+        if (!started || seq !== libStatusSeq) return;
         emit("library-status", { status: s });
       },
       (e) => _log("library status", e && e.message),
@@ -2759,10 +2753,8 @@ function initDeviceSync(deps) {
     return { ok: true };
   };
 
-  H["library-status"] = async () => {
-    if (!libStatus) libStatus = await _computeLibraryStatus();
-    return { ok: true, ...libStatus };
-  };
+  // Computed per call (see libStatusSeq for why there is no cache).
+  H["library-status"] = async () => ({ ok: true, ...(await _computeLibraryStatus()) });
 
   H["export-report"] = async (p) => {
     const t = _target(p.targetId);
@@ -2931,7 +2923,6 @@ function initDeviceSync(deps) {
     notifyLibraryChanged(reason) {
       try {
         if (!started) return;
-        libStatus = null;
         clearTimeout(replanTimer);
         libReasons.add(String(reason || "unknown"));
         replanTimer = setTimeout(() => {

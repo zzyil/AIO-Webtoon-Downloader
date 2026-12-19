@@ -1,0 +1,33 @@
+{
+ "success": true,
+ "data": {
+  "content_type": "novel",
+  "chapter": {
+   "id": "DMABwzJD",
+   "url": "/titles/6DQkPzA8-mtl-weibo-teaser/DMABwzJD-chapter-1-burned-low-while",
+   "name": "Chapter 1: Burned&#039; Low While",
+   "slug": "chapter-1-burned-low-while",
+   "views": 0,
+   "comments_count": 0,
+   "updated_at": "2026-08-20T14:13:14.000Z",
+   "number": 1,
+   "cv": 1787235194759,
+   "content": "\n\n<div></div>\n\nThe lamp on the table burned low while a grey cat slept near the.<br /><br />Old window!<br /><br />And<br /><br />Rain<br /><br />Fell over quiet fields until morning came with bread tea and small talk the.<br /><br />“Lamp on the table burned low.”<br /><br />While a grey cat slept near the old window and rain fell over quiet.<br /><br />Fields until morning came with bread tea and small talk the lamp on the.<br /><br />Table burned low while a grey cat slept near the old window and rain.<br /><br />Fell over quiet fields until morning came with bread tea and small talk the.<br /><br />Lamp on the table burned low while a grey cat slept near the old.<br /><br />Window and rain fell over quiet fields until morning came with bread tea and.<br /><br />“Small talk the lamp on the table burned low while a grey cat slept.”<br /><br />“Near the old window and rain fell over quiet fields until morning came with.”<br /><br />\"...\"<br /><br />\"…………\"<br /><br />“Bread tea and small talk the lamp on.”<br /><br />The table burned low while a grey cat slept near the old window and.<br /><br />“Rain fell over quiet fields.”<br /><p></p>\n<div></div>\n\n",
+   "summary": "(filler)",
+   "word_count": 179,
+   "reading_time_minutes": 11
+  },
+  "title": {
+   "id": "6DQkPzA8",
+   "url": "/titles/6DQkPzA8-mtl-weibo-teaser",
+   "name": "MTL-Weibo teaser",
+   "slug": "mtl-weibo-teaser",
+   "status": "Completed",
+   "authors": []
+  },
+  "next_chapter": null,
+  "previous_chapter": null,
+  "latest_comments": []
+ },
+ "message": "Chapter details retrieved successfully"
+}

@@ -25,11 +25,15 @@ export const Button = forwardRef(
       outline:
         "border border-input bg-transparent hover:bg-accent hover:text-accent-foreground",
     };
+    // coarse: a finger-driven screen (the Android tablet) gets 40-44 px
+    // targets. Variant classes win over a caller's plain h-7/w-7 (tailwind
+    // emits media variants last), so icon buttons sized down by className grow
+    // too; min-w keeps an icon-only "sm" button square-ish.
     const sizes = {
-      default: "h-9 px-4 py-2 text-sm",
-      sm: "h-8 px-3 text-xs",
-      lg: "h-10 px-6 text-base",
-      icon: "h-9 w-9",
+      default: "h-9 px-4 py-2 text-sm coarse:h-11",
+      sm: "h-8 px-3 text-xs coarse:h-10 coarse:min-w-10",
+      lg: "h-10 px-6 text-base coarse:h-12",
+      icon: "h-9 w-9 coarse:h-11 coarse:w-11",
     };
 
     return (
@@ -58,7 +62,7 @@ export const Input = forwardRef(({ className, ...props }, ref) => {
     <input
       ref={ref}
       className={cn(
-        "flex h-9 w-full rounded-md border border-input bg-background px-3 py-1",
+        "flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 coarse:h-11",
         "text-sm shadow-sm transition-colors placeholder:text-muted-foreground",
         "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
         "disabled:cursor-not-allowed disabled:opacity-50",
@@ -115,6 +119,8 @@ export function Switch({ checked, onCheckedChange, disabled, className, id }) {
       onClick={() => onCheckedChange?.(!checked)}
       className={cn(
         "peer inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full",
+        // Touch: 28x48 with a 24 px thumb; the travel below matches it.
+        "coarse:h-7 coarse:w-12 touch-hit",
         "border-2 border-transparent transition-colors",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         "disabled:cursor-not-allowed disabled:opacity-50",
@@ -125,7 +131,8 @@ export function Switch({ checked, onCheckedChange, disabled, className, id }) {
       <span
         className={cn(
           "pointer-events-none block h-4 w-4 rounded-full bg-background shadow-lg ring-0 transition-transform",
-          checked ? "translate-x-4" : "translate-x-0"
+          "coarse:h-6 coarse:w-6",
+          checked ? "translate-x-4 coarse:translate-x-5" : "translate-x-0"
         )}
       />
     </button>
@@ -159,7 +166,7 @@ export const Select = forwardRef(({ className, children, ...props }, ref) => {
     <select
       ref={ref}
       className={cn(
-        "flex h-9 w-full rounded-md border border-input bg-background px-3 py-1",
+        "flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 coarse:h-11",
         "text-sm shadow-sm transition-colors",
         "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
         "disabled:cursor-not-allowed disabled:opacity-50",
@@ -197,6 +204,11 @@ export function Checkbox({ checked, onCheckedChange, disabled, id, className, pe
       onClick={() => onCheckedChange?.(mixed ? true : !on)}
       className={cn(
         "peer h-4 w-4 shrink-0 rounded border border-primary shadow-sm",
+        // Touch: a 20 px box. No touch-hit margin: checkbox rows sit 8 px apart
+        // (space-y-2), so a 10 px margin reached into the next row's box and a
+        // tap just under one box ticked the next. The row's <label> is the
+        // bigger target.
+        "coarse:h-5 coarse:w-5",
         "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
         "flex items-center justify-center transition-opacity",
         locked

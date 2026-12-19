@@ -45,8 +45,8 @@ except ImportError:
 # capture fails, and when invoked from the orchestrator's search-time probe
 # path (sites/match_session.py, via get_chapter_images) those lines would land on
 # stdout — which carries the JSON --search output for piped consumers. The
-# UI's searcher.js rejects non-JSON stdout with "Search produced non-JSON
-# stdout" so any leak hard-breaks the search results panel. This shim keeps
+# app core (aio_core/search.py read_result) rejects non-JSON stdout with
+# "Search produced non-JSON stdout" so any leak hard-breaks the search results panel. This shim keeps
 # stdout clean without touching every print site. Explicit file= overrides
 # still work (e.g., pass file=sys.stdout to opt out). Same idiom as
 # sites/mangafire.py:_stderr_print.
@@ -800,8 +800,9 @@ class ComixSiteHandler(BaseSiteHandler):
         self._cf_session = None
         # Memoize get_chapter_images results so the prefetch worker and
         # the main download flow don't both run the ~20s canvas scrape
-        # per chapter. Both threads share THIS handler instance (the
-        # prefetch job carries `handler` by reference). Comix's
+        # when a prefetched page is missing and main asks again. Both
+        # threads share THIS handler instance (the prefetch job carries
+        # `handler` by reference). Comix's
         # Patchright bridge serializes every scrape through one daemon
         # worker, so a duplicate main-flow scrape gets queued behind
         # every other in-flight prefetch — turning the supposed-to-be-
@@ -1185,7 +1186,7 @@ class ComixSiteHandler(BaseSiteHandler):
             raise RuntimeError("Could not find manga data in page.")
 
         # AniList enrichment reads comic_data["title"]; some callers key on
-        # "name". Set both from whichever branch won (asura precedent, CLAUDE.md).
+        # "name". Set both from whichever branch won.
         if manga_data.get("title") and not manga_data.get("name"):
             manga_data["name"] = manga_data["title"]
 
@@ -1299,8 +1300,8 @@ class ComixSiteHandler(BaseSiteHandler):
         # URL. Trade-off, accepted 2026-08-02: sites/base.py's
         # select_best_chapter_version then has only one version per chapter to
         # rank, i.e. the explicit group choice wins over cross-group ranking.
-        # Same escape-hatch philosophy as the `--group <name>` branch (see the
-        # group-selection invariant in CLAUDE.md). Absent group_id → unchanged
+        # Same escape-hatch philosophy as the `--group <name>` branch (sites/base.py
+        # select_best_chapter_version). Absent group_id → unchanged
         # full cross-group behavior.
         group_id = context.comic.get("_group_id")
         if group_id:
@@ -1524,8 +1525,9 @@ class ComixSiteHandler(BaseSiteHandler):
         url = chapter.get("url")
 
         # Memoization fast path. The prefetch worker and the main download flow
-        # share this handler instance and BOTH call in for every chapter; the
-        # DOM scrape is ~seconds AND serializes through the bridge's single
+        # share this handler instance and BOTH call in when a prefetched page is
+        # missing (else the page list is handed over, grep _prefetched_chapter in
+        # aio-dl.py); the DOM scrape is ~seconds AND serializes through the bridge's single
         # daemon worker behind any pending prefetches, so main was waiting
         # several chapters' scrape time for a result it could serve from memory.
         # Cache hit → return immediately, no browser enqueue. See __init__.
@@ -1808,10 +1810,9 @@ class ComixSiteHandler(BaseSiteHandler):
 # result with a wall-clock timeout (_COMIX_DEFAULT_TIMEOUT_S, 60 s).
 # Synchronous from the caller's perspective.
 #
-# Mirrors sites/mangadex.py:_report_worker / _enqueue_report (same daemon
-# +queue pattern) and sites/mangafire_vrf_simple.py:1965-2106 (the prior
-# pattern this module used to follow before the v8 rewrite). Keep the
-# three structurally similar so the pattern stays recognizable across
+# Mirrors sites/mangadex.py:_report_worker / _enqueue_report and
+# sites/mangafire_vrf.py (grep _worker_loop): the same daemon + queue pattern.
+# Keep the three structurally similar so the pattern stays recognizable across
 # the codebase.
 
 
@@ -4944,9 +4945,8 @@ class _ComixBrowserBridge:
     through _comix_call so the underlying Patchright calls always run
     on the daemon worker thread that owns the browser instance.
 
-    Cross-file: mirrors sites/mangafire_vrf_simple.py:_VRFBridge in
-    spirit; the v8 rewrite swaps the executor for daemon+queue (see
-    block-comment near _COMIX_REQUEST_QUEUE for rationale).
+    Cross-file: same daemon+queue bridge as sites/mangafire_vrf.py (grep
+    _worker_loop); see the block comment near _COMIX_REQUEST_QUEUE for why.
     """
 
     def fetch_chapters_via_dom(

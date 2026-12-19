@@ -1,5 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- KEEP IN SYNC with DarkTokens.background in ui/theme/Color.kt (`224 15% 10%`). -->
+<!-- The dark tokens (UI-source/src/styles/globals.css, `.dark`); see values/colors.xml. -->
 <resources>
-    <color name="aio_window_background">#16181D</color>
+    <color name="aio_window_background">#16181D</color> <!-- background 224 15% 10% -->
+    <color name="aio_foreground">#E2E6E9</color> <!-- foreground 210 15% 90% -->
+    <color name="aio_muted_foreground">#838995</color> <!-- muted-foreground 220 8% 55% -->
+    <color name="aio_border">#2D3039</color> <!-- border 224 12% 20% -->
+    <color name="aio_primary">#4481E4</color> <!-- primary 217 75% 58% -->
+    <color name="aio_primary_foreground">#FFFFFF</color> <!-- primary-foreground 0 0% 100% -->
+    <color name="aio_info">#36A9E2</color> <!-- info 200 75% 55% -->
+    <color name="aio_warning">#F6A823</color> <!-- warning 38 92% 55% -->
+    <color name="aio_success">#37BE69</color> <!-- success 142 55% 48% -->
 </resources>

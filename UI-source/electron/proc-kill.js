@@ -1,12 +1,14 @@
 // ============================================================
 // PROC-KILL — kill a child process and everything it spawned
 //
-// Owns: the one tree-kill spelling shared by searcher.js and
-//   sync/find-sources.js (through Searcher). downloader.js keeps its inline
-//   copy (downloader.js cancel(), grep taskkill) because that file is
-//   in-flight; switch it here at ship time (plan open decision 3).
-// Read by: searcher.js (cancel / cancelAndWait), sync/service.js
-//   (shutdownNow → killTreeNow through Searcher.cancelNow).
+// Owns: the one tree-kill spelling shared by core/engine-host.js (search,
+//   list-chapters and the other engine ops), core/runs-host.js (download
+//   runs; the old downloader.js's inline taskkill copy retired with it in P2)
+//   and sync/find-sources.js (through core/core-searcher.js → engine-host).
+// Read by: core/engine-host.js (_cancel / cancelOwner / killAll / timeout →
+//   killTree, cancelOwnerNow → killTreeNow), core/runs-host.js
+//   (_cancel / cancelAll → killTree), sync/service.js (shutdownNow → findSources.cancelNow → core-searcher
+//   cancelNow → engine-host killTreeNow).
 // Depends on: child_process only. No electron.
 //
 // Why a tree kill: Python search/download children start Playwright, which

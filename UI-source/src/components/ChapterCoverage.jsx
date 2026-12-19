@@ -17,7 +17,7 @@
 // muted = absent. Chip colors by bucket kind (grep buildBuckets in
 // lib/chapterCoverage.js):
 //   amber  = side stories       (X.5+ kept as content)
-//   cyan   = prologue           (chapter 0 / negatives)
+//   cyan   = prologue           (every number below 1, always kept)
 //   emerald = source-only latest (above peer max — fresh releases)
 //   sky    = merged split parts (X.1/X.2/X.3 with no integer X → one chapter)
 //   orange = source-only orphans (mid-range, suspicious but kept)
@@ -86,7 +86,7 @@ export function CoverageHeadline({ model }) {
     <>
       <span
         className="text-xs text-muted-foreground tabular-nums"
-        title={`${mainAligned} distinct main chapters (34 and 34.5 count once) and ${extrasAligned} side stor${extrasAligned === 1 ? "y" : "ies"} kept, out of ${totalAligned} chapter numbers any source lists.`}
+        title={`${mainAligned} distinct main chapters (34 and 34.5 count once) and ${extrasAligned} extra${extrasAligned === 1 ? "" : "s"} (side stories and opening chapters) kept, out of ${totalAligned} chapter numbers any source lists.`}
       >
         · {mainAligned} main
         {extrasAligned > 0 && <span className="text-amber-600 dark:text-amber-400/80"> +{extrasAligned} extras</span>}

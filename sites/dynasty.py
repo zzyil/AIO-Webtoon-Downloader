@@ -115,8 +115,7 @@ class DynastySiteHandler(BaseSiteHandler):
         # field — only `tags`, `aliases`, `description`, `name`, `cover`,
         # `pages`. For Komikku-mode details.json, the status digit will be
         # "0" (Unknown). Per user direction 2026-05-19 we accept this rather
-        # than HTML-scrape the series page for an extra request. See
-        # dry_run_komikku_findings.md §C.
+        # than HTML-scrape the series page for an extra request.
         comic = {
             "hid": slug,
             "title": title,

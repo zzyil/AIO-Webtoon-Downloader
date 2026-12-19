@@ -7,8 +7,9 @@
 //     rename over the target. The rename is retried on EBUSY/EPERM/EACCES
 //     (antivirus, an indexer holding the file): RENAME_TRIES async tries with
 //     backoff, then StoreError('record-write-failed'), which aborts the run.
-//     history.js:_saveJson (102-137) is NOT the model: it falls back to a
-//     non-atomic copy and swallows errors;
+//     the old electron/history.js _saveJson (now aio_core/store/jsonfile.py,
+//     which raises instead) was NOT the model: it fell back to a non-atomic
+//     copy and swallowed errors;
 //   * writeJsonAtomicSync — the synchronous twin, for shutdownNow() only;
 //   * WriteQueue — one async single-flight writer per path that coalesces to
 //     the latest content, so overlapping writes never share a tmp file and a

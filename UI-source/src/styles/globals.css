@@ -90,7 +90,7 @@
   body {
     background-color: hsl(var(--background));
     color: hsl(var(--foreground));
-    font-family: "DM Sans", system-ui, sans-serif;
+    font-family: "DM Sans Variable", system-ui, sans-serif; /* bundled: src/main.jsx */
     margin: 0;
     padding: 0;
     overflow: hidden; /* Electron window handles its own scrolling */
@@ -150,6 +150,37 @@
    ============================================================ */
 
 @layer utilities {
+  /* ── Touch (plan android-shared-ui §16.9) ──
+     .touch-hit: a small control whose box must not grow (the × in a filter
+     pill, a clear button inside a text field) gets an invisible 10 px margin
+     of hit area on a finger-driven screen. Only for controls with nothing
+     else tappable within that margin: the later sibling's margin would win.
+     Bigger boxes are the primitives' job (`coarse:` variants, primitives.jsx).
+     An element already positioned keeps its positioning (it is the ::before's
+     containing block either way). */
+  @media (pointer: coarse) {
+    .touch-hit:not(.absolute):not(.fixed):not(.sticky) { position: relative; }
+    .touch-hit::before { content: ""; position: absolute; inset: -10px; }
+  }
+
+  /* The long-press title popover (src/lib/longPressTitle.js): a title= on a
+     touch screen, where nothing hovers. Positioned by the script. */
+  .aio-touch-tip {
+    position: fixed;
+    z-index: 100;
+    max-width: min(320px, calc(100vw - 16px));
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid hsl(var(--border));
+    background: hsl(var(--card));
+    color: hsl(var(--card-foreground));
+    box-shadow: 0 4px 16px rgb(0 0 0 / 0.18);
+    font-size: 12px;
+    line-height: 1.4;
+    white-space: pre-line;
+    pointer-events: none;
+  }
+
   /* Glass-like card effect for the sidebar and panels */
   .glass-panel {
     background: hsl(var(--card) / 0.8);

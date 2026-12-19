@@ -10,9 +10,10 @@
 //     quality_basis).
 //   * components/sync/findView.js rowQueueArgs (Device Sync's Find sources),
 //     over find-sources.js's compact candidate (same keys; qualityBasis).
-// Consumed by electron/downloader.js:start, which writes the payload to
-// ~/.aio-dl/cache/ms_prefetched_<id>.json and swaps it for
-// `multiSourcePrefetched` (grep prefetchedAlts there). The caller decides
+// Consumed by the app core at start (aio_core/downloads.py _build), which
+// writes the payload to ~/.aio-dl/cache/ms_prefetched_<id>.json
+// (resumable.write_prefetched) and swaps it for `multiSourcePrefetched`
+// (grep prefetchedAlts there). The caller decides
 // whether multi-source is on; SearchTab's confirmSearchDownload strips the
 // payload when the user turns it off.
 // ============================================================

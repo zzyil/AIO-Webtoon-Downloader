@@ -1,8 +1,9 @@
 """item_kinds: chapter and volume names must never be readable as each other.
 
 Every chapter parser in the project (library_state.CHAPTER_FILE_RE and
-RAW_IMAGE_DIR_RE, plus the Komikku and legacy forms the Electron library
-reads) must reject every name the volume kind produces. The volume parser must
+RAW_IMAGE_DIR_RE, plus the Komikku and legacy forms the library scan,
+aio_core/library/chapters.py, reads) must reject every name the volume kind
+produces. The volume parser must
 reject every chapter name, including Komikku's "Vol.01 Ch.005", where Vol is
 only the chapter's volume membership. If either direction leaks, a volume
 download is counted as a chapter (or the reverse) by the update check.
@@ -19,7 +20,8 @@ import library_state as ls
 VOLUME_LABELS = ["1", "2", "9", "10", "99", "117", "0", "2.5"]
 CHAPTER_LABELS = ["1", "5", "5.5", "10", "117", "1000"]
 
-# JS twin of library.js KOMIKKU_CH_RE, for the cross-parser assertions.
+# Same rule as KOMIKKU_CH_RE in aio_core/library/chapters.py (JS copy:
+# UI-source/electron/shared/series-identity.js), for the cross-parser assertions.
 KOMIKKU_CH_RE = re.compile(r"^(?:Vol\.\S+\s+)?Ch\.(\d+(?:\.\d+)?[a-z]?)", re.IGNORECASE)
 
 
@@ -48,8 +50,9 @@ def test_tmp_dir_name_round_trip(name, expected):
 
 
 def test_volume_tmp_prefix_is_invisible_to_old_chapter_scanners():
-    # downloader.js / aio_android.py scan with startsWith("tmp_"). A volume dir
-    # must be skipped by them, not parsed as chapter hid "vol_<hid>".
+    # Installed app versions without volume support scan the working folder for
+    # names starting with "tmp_". A volume dir must be skipped by them, not
+    # parsed as chapter hid "vol_<hid>".
     assert not ik.VOLUMES.tmp_dir_name("abc").startswith("tmp_")
 
 

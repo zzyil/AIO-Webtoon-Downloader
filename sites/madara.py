@@ -12,6 +12,7 @@ from urllib.parse import quote_plus, urljoin, urlparse
 from bs4 import BeautifulSoup
 import requests
 
+import atomic_io  # root sibling (stdlib-only kill-safe writes)
 from .base import BaseSiteHandler, SearchHit, SiteComicContext
 
 
@@ -339,17 +340,13 @@ def _cache_madara_display_cover(
 
     ext = _cover_ext_from_response(cover_url, response)
     path = os.path.join(cache_dir, key + ext)
-    tmp = path + ".tmp"
+    # atomic_io's temp is `.tmp_<key><ext>_<rand>`: it never starts with
+    # `<key>.`, so the reuse scan above cannot serve a temp a killed search
+    # left behind (the old `<key><ext>.tmp` matched it).
     try:
-        with open(tmp, "wb") as f:
-            f.write(bytes(data))
-        os.replace(tmp, path)
+        atomic_io.write_bytes(path, bytes(data))
         return Path(path).as_uri().replace("file://", "localfile://", 1)
     except OSError:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
         return None
 
 

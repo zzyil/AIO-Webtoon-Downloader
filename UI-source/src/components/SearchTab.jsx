@@ -8,6 +8,9 @@
 //   - live stderr feed during search
 //   - results: candidate list, each with source cards
 //   - chapter coverage map (multi-source only)
+//   - novels: their own rows above the comics (payload `novels`,
+//     novels/NovelResults.jsx), each card opening novels/NovelDialog.jsx. What is searched is the Comics | Novels | Both
+//     switch (searchOpts.searchKind; aio_core/search.py --search-kind)
 //
 // Result cards push downloads into the existing queue via the
 // onStartDownload callback as a "search" queue recipe
@@ -18,7 +21,7 @@
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import {
   Button, Input, Label, Switch, Slider, Select, SectionHeader, Collapsible, Badge,
-  Checkbox,
+  Checkbox, SegmentedControl,
 } from "@/components/ui/primitives";
 import {
   Search,
@@ -40,10 +43,15 @@ import { LANGUAGES } from "@/lib/constants";
 import { searchDialogInitial } from "@/lib/downloadArgs";
 import { applyEdits } from "@/lib/downloadForm";
 import { useSiteCapabilities, volumesSupportedForUrl } from "@/lib/siteCapabilities";
+import { novelLink } from "@/lib/novel";
 import ItemKindSwitch from "./ItemKindSwitch";
+import NovelDialog from "./novels/NovelDialog";
+import NovelResults from "./novels/NovelResults";
 import SearchSourceCard from "./SearchSourceCard";
+import { isLocalFileUrl } from "@/lib/fileUrl";
 import SearchChapterMap from "./SearchChapterMap";
 import FindBanner from "./sync/FindBanner";
+import { useBackHandler } from "@/hooks/useBackHandler";
 
 // Detect HTTP/S URLs in the search query — when matched, we cross-reference
 // against the resumable list (tmp_* folders) so the user can pick up a
@@ -55,12 +63,13 @@ const URL_RE = /^https?:\/\//i;
 // Normalize URLs for matching: strip trailing slash, lowercase scheme+host,
 // drop query string + fragment. Helps when the user pastes a URL with
 // slightly different formatting than what was saved in run_meta.json
-// (trailing slash being the most common drift).
-function normalizeUrl(u) {
+// (trailing slash being the most common drift). `whole` keeps both: on some
+// novel sites they alone name the series (novelarchive.st/novel?id=…).
+function normalizeUrl(u, whole) {
   if (!u) return "";
   try {
     const p = new URL(u);
-    return `${p.protocol}//${p.host.toLowerCase()}${p.pathname.replace(/\/+$/, "")}`;
+    return `${p.protocol}//${p.host.toLowerCase()}${p.pathname.replace(/\/+$/, "")}${whole ? p.search + p.hash : ""}`;
   } catch {
     return u.replace(/\/+$/, "").toLowerCase();
   }
@@ -74,8 +83,9 @@ function normalizeUrl(u) {
 // settings.collapseSplits in 2026-05-08 because the same toggle now affects
 // download behavior, not just search-display diagnostics. SearchTab's inline
 // toggle below reads/writes settings.collapseSplits directly via
-// onSaveSettings, and useSearch's runSearch injects it into opts before IPC.
+// onSaveSettings, and the core merges it under the tab's opts (aio_core/search.py tab_options).
 const DEFAULT_OPTS = {
+  searchKind: "comics",     // "comics" | "novels" | "both"; remembered (user decision 2026-12-18)
   searchLanguage: "en",
   seededOnly: true,         // user-facing default ON: faster, cleaner results
   multiSource: false,       // user opts in for the chapter-fallback feature
@@ -84,6 +94,12 @@ const DEFAULT_OPTS = {
   searchMinMatch: 0.55,
   searchParallelism: 6,
 };
+
+const SEARCH_KINDS = [
+  { value: "comics", label: "Comics" },
+  { value: "novels", label: "Novels" },
+  { value: "both", label: "Both" },
+];
 
 const DOWNLOAD_FORMATS = [
   { value: "pdf", label: "PDF" },
@@ -95,7 +111,7 @@ const DOWNLOAD_FORMATS = [
 // ── Slow/down-site recommendation (2026-07-13) ──
 // A tracked site is recommended for disabling once it has ≥2 strikes (a merely
 // slow site, seen slow in 2+ searches) OR was down/unreachable in the last run
-// (down = +2 strikes in one go — see useDownloader.setSearchSiteHealth). Mirror
+// (down = +2 strikes in one go — see aio_core/search.py fold_site_health). Mirror
 // of the ProbeFailureCache threshold: don't nag on a one-off blip.
 const RECOMMEND_STRIKE_THRESHOLD = 2;
 // Empty-roster guard: block "Disable & re-search" if it would leave fewer than
@@ -171,8 +187,15 @@ export default function SearchTab({
   onFindSearched,
   onDismissFind,
 }) {
-  const [query, setQuery] = useState(() => (findFor ? findFor.query : ""));
+  const [query, setQuery] = useState(() => (findFor ? findFor.query : searchState?.query || ""));
+  // The session lives in the core (aio_core/search.py): after a reload or a
+  // tab switch the last search's results come back, so its query fills an
+  // empty box once it is known.
+  useEffect(() => {
+    if (searchState?.query) setQuery((q) => q || searchState.query);
+  }, [searchState?.query]);
   const [downloadDialog, setDownloadDialog] = useState(null);
+  const [novelHit, setNovelHit] = useState(null); // the novel result whose dialog is open
   // Session-only "don't recommend these again" set for the SlowSitesCallout.
   // Persists nothing — a chronically-bad site re-surfaces next session, which
   // is the intended nudge. Cleared implicitly on app restart (fresh state).
@@ -191,15 +214,15 @@ export default function SearchTab({
   // When the parent's settings prop loads asynchronously from disk, sync
   // the form state once so user toggles persisted from the previous session
   // appear correctly. Only runs when settings.searchOpts changes (which is
-  // typically once on app startup, after history.json reads).
+  // typically once on app startup, after the settings load).
   useEffect(() => {
     if (settings?.searchOpts) {
       setOpts((prev) => ({ ...DEFAULT_OPTS, ...prev, ...settings.searchOpts }));
     }
   }, [settings?.searchOpts]);
 
-  // Wrap setOpts to also persist. Settings.json writes go through Electron
-  // IPC and a temp+rename on disk — cheap individually, but rapid changes
+  // Wrap setOpts to also persist. Settings.json writes go through the app
+  // core and a temp+rename on disk — cheap individually, but rapid changes
   // (text inputs in advanced options, slider drags) used to hit one write
   // per character. Debounce so the user-perceived behavior is unchanged
   // (state updates immediately) while disk I/O coalesces to a single
@@ -241,6 +264,8 @@ export default function SearchTab({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // A Device Sync find links a comic folder, so it never searches novels.
+  const kind = findFor ? "comics" : opts.searchKind;
   const isRunning = searchState?.status === "running";
   const hasResults = searchState?.status === "done" && searchState.results;
 
@@ -265,7 +290,7 @@ export default function SearchTab({
     }
     if (isRunning || ranFor.current === findToken) return;
     ranFor.current = findToken;
-    runSearch(findFor.query, opts);
+    runSearch(findFor.query, { ...opts, searchKind: "comics" });
     onFindSearched?.(findToken);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [findToken, isRunning]);
@@ -288,7 +313,7 @@ export default function SearchTab({
     e?.preventDefault();
     const q = query.trim();
     if (!q || isRunning) return;
-    runSearch(q, opts);
+    runSearch(q, { ...opts, searchKind: kind });
   };
 
   const handleClear = () => {
@@ -309,7 +334,7 @@ export default function SearchTab({
 
   // Queues a "search" recipe (lib/queueRecipe.js): the result's own args plus
   // the dialog's edits. The args are built when the download starts, by
-  // lib/downloadArgs.js:confirmSearchArgs over the settings at that moment.
+  // aio_core/recipe.py (confirm_search_args) over the settings at that moment.
   const confirmSearchDownload = (dialogEdits) => {
     if (!downloadDialog) return;
     const recipe = {
@@ -331,16 +356,18 @@ export default function SearchTab({
   // 2026-05-07 "passed a link from MF into search, didn't pick up from
   // where it left off". Matches by normalized URL (strip trailing slash,
   // lowercase host) so tiny formatting drift doesn't miss the cache.
+  const sites = useSiteCapabilities();
   const matchedResumable = useMemo(() => {
     const q = (query || "").trim();
     if (!q || !URL_RE.test(q) || !Array.isArray(resumable) || resumable.length === 0) {
       return null;
     }
-    const target = normalizeUrl(q);
+    const whole = ["only", "path"].includes(novelLink(q, sites));  // never for a comic
+    const target = normalizeUrl(q, whole);
     return (
-      resumable.find((r) => r.url && normalizeUrl(r.url) === target) || null
+      resumable.find((r) => r.url && normalizeUrl(r.url, whole) === target) || null
     );
-  }, [query, resumable]);
+  }, [query, resumable, sites]);
 
   // For each source in each candidate, pre-compute whether THIS site has
   // any official-tagged chapters in the winner_chapter_map. Done once
@@ -405,7 +432,7 @@ export default function SearchTab({
     const merged = Array.from(new Set([...cur, ...siteNames]));
     onSaveSettings?.({ disabledSites: merged });
     const q = (searchState?.query || query || "").trim();
-    if (q) runSearch(q, { ...opts, disabledSites: merged });
+    if (q) runSearch(q, { ...opts, searchKind: kind, disabledSites: merged });
   };
 
   // Dismiss = stop recommending the CURRENTLY-listed sites this session. A
@@ -425,15 +452,30 @@ export default function SearchTab({
         <FindBanner findFor={findFor} onDismiss={onDismissFind} />
         {/* ── Search bar ── */}
         <form onSubmit={handleSubmit}>
+          <div className="flex items-start justify-between gap-3">
           <Label htmlFor="search-query" className="text-sm font-semibold">
             {/* Hand-kept: the curated count = keys of sites/quality_seed.json that
                 are also registered handlers (a listed key with no handler isn't
                 searched, so it doesn't count). Update when that file changes. */}
-            Find a manga across {opts.seededOnly ? "29" : "280+"} sites
+            {kind === "novels"
+              ? "Find a light novel or web novel"
+              : `Find a ${kind === "both" ? "comic or novel" : "manga"} across ${opts.seededOnly ? "29" : "280+"} sites`}
           </Label>
+          {!findFor && (
+            <SegmentedControl
+              aria-label="What to search for"
+              options={SEARCH_KINDS}
+              value={kind}
+              onChange={(v) => set("searchKind", v)}
+              disabled={isRunning}
+              className="shrink-0"
+            />
+          )}
+          </div>
           <p className="text-xs text-muted-foreground mt-0.5 mb-2">
-            Cross-site search ranks results by title match, measured chapter
-            quality, and DMCA detection.
+            {kind === "novels"
+              ? "Searches the sites that have novels. Among the sources of one novel, AI translations come last."
+              : "Cross-site search ranks results by title match, measured chapter quality, and DMCA detection."}
           </p>
           <div className="relative flex gap-2">
             <div className="relative flex-1">
@@ -455,7 +497,7 @@ export default function SearchTab({
                   type="button"
                   onClick={handleClear}
                   aria-label="Clear search"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-muted-foreground hover:text-foreground rounded transition-colors"
+                  className="touch-hit absolute right-2 top-1/2 -translate-y-1/2 p-1 text-muted-foreground hover:text-foreground rounded transition-colors"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -511,16 +553,17 @@ export default function SearchTab({
                 // Pass format + epubLayout from the matched resumable so the
                 // resumed run uses the original output format. Without these,
                 // useDownloader.resumeDownload would forward `format: undefined`
-                // through IPC, and downloader.js's resume() fallback would
-                // default to PDF (since run_params.json deliberately omits
-                // format — see aio-dl.py:get_behavior_params). matchedResumable
-                // populates `.format` from run_meta.json which DOES carry the
-                // original --format value.
+                // and the core's resume (aio_core/argv.py build_resume_argv →
+                // resume_format) would have to re-read the tmp folder's meta
+                // files, ending at PDF when they lack it (run_params.json
+                // deliberately omits format — see aio-dl.py:get_behavior_params).
+                // matchedResumable populates `.format` from run_meta.json which
+                // DOES carry the original --format value.
                 onResumeDownload?.({
                   url: matchedResumable.url,
                   tmpDir: matchedResumable.tmpDir,
                   format: matchedResumable.format,
-                  epubLayout: matchedResumable.params?.epubLayout,
+                  epubLayout: matchedResumable.epubLayout || undefined,
                   // Name + cached count for the queued resume card.
                   title: matchedResumable.title || matchedResumable.params?.title,
                   cachedChapters: matchedResumable.cachedChapters,
@@ -533,7 +576,8 @@ export default function SearchTab({
           </div>
         )}
 
-        {/* ── Inline filters ── */}
+        {/* ── Inline filters ── (about comic sites only, like the block below) */}
+        {kind !== "novels" && (
         <div className="grid grid-cols-2 gap-3 rounded-lg border bg-card/50 p-3">
           <div className="flex items-center justify-between gap-3">
             <Label htmlFor="opt-language" className="text-xs font-medium">
@@ -602,7 +646,8 @@ export default function SearchTab({
               </Label>
               <p className="text-[10px] text-muted-foreground mt-0.5">
                 Merge X.1/X.2/X.3 splits and drop source-only .1/.2/.3/.4
-                fragment uploads (multi-source only). Default off — opt in if
+                fragment uploads (multi-source only). Chapters below 1 are
+                never touched. Default off — opt in if
                 aggregators inflate your chapter counts.
               </p>
             </div>
@@ -645,7 +690,10 @@ export default function SearchTab({
           )}
         </div>
 
+        )}
+
         {/* ── Advanced (collapsed) ── */}
+        {kind !== "novels" && (
         <Collapsible title="Advanced search options">
           <div className="space-y-3 pt-2">
             <div className="flex items-center justify-between gap-3">
@@ -713,6 +761,7 @@ export default function SearchTab({
             </div>
           </div>
         </Collapsible>
+        )}
 
         {/* ── Live progress feed during search ── */}
         {(isRunning || (searchLogs.length > 0 && !hasResults)) && (
@@ -800,8 +849,8 @@ export default function SearchTab({
           />
         )}
 
-        {/* ── Sites skipped because of THIS machine, not the site ── */}
-        {hasResults && <BusySitesNotice health={searchState.results.site_health} />}
+        {/* ── Sites left out for a reason that is not the site's health ── */}
+        {hasResults && <SkippedSitesNotice health={searchState.results.site_health} />}
 
         {/* ── Results ── */}
         {hasResults && (
@@ -810,9 +859,28 @@ export default function SearchTab({
             opts={searchState.opts}
             officialBySite={officialBySite}
             onQueue={openDownloadDialog}
+            onNovel={setNovelHit}
           />
         )}
       </div>
+      {novelHit && (
+        <NovelDialog
+          key={novelHit.url}
+          url={novelHit.url}
+          title={novelHit.title}
+          settings={settings}
+          onClose={() => setNovelHit(null)}
+          onQueue={(url, recipe) => {
+            onStartDownload?.(url, { recipe });
+            setNovelHit(null);
+          }}
+          onStartNow={() => {
+            // As the New tab would: it may be a comic after all (NovelDialog.jsx).
+            onStartDownload?.(novelHit.url, { recipe: { kind: "newTab", input: { formEdits: {}, urlCount: 1 } } });
+            setNovelHit(null);
+          }}
+        />
+      )}
       {downloadDialog && (
         <SearchDownloadOptionsDialog
           pending={downloadDialog}
@@ -826,26 +894,52 @@ export default function SearchTab({
 }
 
 // ────────────────────────────────────────────────────────────
-// BUSY-SITES NOTICE
+// SKIPPED-SITES NOTICE
 //
-// One info line naming the sites this search skipped because another AIO
-// process had their browser (site_health entries with status "busy" — today
-// only mangafire; grep SiteBusyError in sites/base.py). Deliberately NOT part of
-// SlowSitesCallout: busy is our contention, not the site's health, so it gets no
-// strike, no checkbox and no "disable" offer (useDownloader.js skips it in the
-// strike fold). Renders nothing when no site was busy.
+// One info line per reason a site was left out of this search: another AIO
+// process had its browser (site_health status "busy" — today only mangafire;
+// grep SiteBusyError in sites/base.py), or it showed a Cloudflare check
+// ("needs_check", sites/cf_state.py). Deliberately NOT part of SlowSitesCallout:
+// neither is the site's health, so no strike, no checkbox and no "disable" offer
+// (aio_core/search.py NOTICE_STATUSES). Renders nothing when no site was left out.
 // ────────────────────────────────────────────────────────────
-function BusySitesNotice({ health }) {
-  const busy = (Array.isArray(health) ? health : []).filter((h) => h?.status === "busy");
-  if (busy.length === 0) return null;
-  const names = busy.map((h) => h.display_name || h.site).join(", ");
+function SkippedSitesNotice({ health }) {
+  const named = (status) =>
+    (Array.isArray(health) ? health : [])
+      .filter((h) => h?.status === status)
+      .map((h) => h.display_name || h.site);
+  const busy = named("busy");
+  const checks = named("needs_check");
   return (
-    <div className="flex items-start gap-2 rounded-lg border border-info/25 bg-info/10 px-3 py-2 text-xs text-info-fg animate-slide-up">
+    <>
+      {busy.length > 0 && (
+        <SkippedLine>
+          Skipped {busy.join(", ")}: its browser was in use by another download or update check.
+          Search again once that finishes to include it.
+        </SkippedLine>
+      )}
+      {checks.length > 0 && (
+        <SkippedLine title={checks.join(", ")}>
+          Left out {shortList(checks)}: showing a Cloudflare check that this search did not get
+          past. You can still try a download with a link from there.
+        </SkippedLine>
+      )}
+    </>
+  );
+}
+
+// One search can meet dozens of checks; the full list is in the line's tooltip and the log.
+function shortList(names, max = 4) {
+  return names.length <= max + 1
+    ? names.join(", ")
+    : `${names.slice(0, max).join(", ")} and ${names.length - max} more sites`;
+}
+
+function SkippedLine({ children, title }) {
+  return (
+    <div title={title} className="flex items-start gap-2 rounded-lg border border-info/25 bg-info/10 px-3 py-2 text-xs text-info-fg animate-slide-up">
       <Info className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-      <span>
-        Skipped {names}: its browser was in use by another download or update check. Search
-        again once that finishes to include it.
-      </span>
+      <span>{children}</span>
     </div>
   );
 }
@@ -923,7 +1017,7 @@ function SlowSitesCallout({ sites, eligibleCount, onDisable, onDismiss, onManage
             type="button"
             onClick={onDismiss}
             aria-label="Dismiss"
-            className="shrink-0 p-1 rounded text-amber-700/60 hover:text-amber-800 hover:bg-amber-500/10 dark:text-amber-300/50 dark:hover:text-amber-200 transition-colors"
+            className="touch-hit shrink-0 p-1 rounded text-amber-700/60 hover:text-amber-800 hover:bg-amber-500/10 dark:text-amber-300/50 dark:hover:text-amber-200 transition-colors"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -1032,7 +1126,7 @@ function SlowSitesCallout({ sites, eligibleCount, onDisable, onDismiss, onManage
 // the same result. Volume mode greys out what aio-dl.py forces or ignores for
 // volumes (grep "[Volumes] Forcing"): Group, Multi-source, and Keep chapters /
 // No final file (shown ticked, since every volume is its own file).
-// lib/downloadArgs.js searchDialogArgs turns it into the args.
+// aio_core/recipe.py search_dialog_args turns it into the args.
 function SearchDownloadOptionsDialog({ pending, settings, onClose, onConfirm }) {
   const initial = searchDialogInitial(settings, pending?.args?.multiSource);
   const [edits, setEdits] = useState({});
@@ -1044,13 +1138,8 @@ function SearchDownloadOptionsDialog({ pending, settings, onClose, onConfirm }) 
   const volumesOffered = volumesSupportedForUrl(pending?.url, sites);
   const volumeMode = volumesOffered && !!form.downloadVolumes && !form.komikku;
 
-  useEffect(() => {
-    const onKeyDown = (event) => {
-      if (event.key === "Escape") onClose?.();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  // Mounted only while open; Escape / Android Back close it (lib/backStack.js).
+  useBackHandler(true, onClose);
 
   // A value equal to what the dialog shows unedited drops the edit (it then
   // follows Settings again); the side-effect writes go through the same rule.
@@ -1363,35 +1452,72 @@ function SearchDownloadOptionsDialog({ pending, settings, onClose, onConfirm }) 
 // Results renderer — the JSON payload from `aio-dl.py --search`.
 // Split out so SearchTab stays readable.
 // ────────────────────────────────────────────────────────────
-function SearchResults({ results, opts, officialBySite, onQueue }) {
-  const candidates = results?.candidates || [];
 
-  if (candidates.length === 0) {
+// What to say of the sites that gave no answer about novels, by novels/search.py error().
+const NOVEL_ERRORS = {
+  slow: (names) => `No answer about novels from ${names}. Search again to include what is missing.`,
+  check: (names) => `Left out ${names}: showing a Cloudflare check that this search did not get past. You can still try a download with a link from there.`,
+  blocked: (names) => `Left out ${names}: access refused, so nothing could be searched there.`,
+  changed: (names) => `Left out ${names}: the answer was not understood. The site may have changed.`,
+  unsupported: (names) => `Novels from ${names} can't be downloaded yet.`,
+};
+
+function SearchResults({ results, opts, officialBySite, onQueue, onNovel }) {
+  const candidates = results?.candidates || [];
+  const novels = results?.novels || [];
+  const novelErrors = results?.novel_errors || [];
+  const comicsSearched = (opts?.searchKind || "comics") !== "novels";
+  // A site that did not answer is said, or "no novel" would read as a fact.
+  const silent = novelErrors.length > 0 && Object.entries(NOVEL_ERRORS).map(([kind, text]) => {
+    const those = novelErrors.filter((e) => e.kind === kind);
+    return those.length > 0 && (
+      <SkippedLine key={kind} title={those.map((e) => `${e.label}: ${e.message}`).join("\n")}>
+        {text(shortList(those.map((e) => e.label)))}
+      </SkippedLine>
+    );
+  });
+  // A pasted novel link is about that one novel; no comic was searched for.
+  const novelOnly = !!results?.novels && URL_RE.test(results.query);
+
+  if (candidates.length === 0 && novels.length === 0) {
     return (
+      <div className="space-y-3">
+      {silent}
       <div className="flex flex-col items-center justify-center py-12 text-center animate-slide-up">
         <Sparkles className="w-12 h-12 text-muted-foreground/40 mb-3" />
         <p className="text-sm font-medium">No results for "{results.query}"</p>
         <p className="text-xs text-muted-foreground mt-1 max-w-md">
-          Try a shorter query, switch language, or turn off "Curated sites only"
-          to widen the search to the long-tail aggregators.
+          {novelOnly
+            ? "Search by the title instead."
+            : comicsSearched
+            ? `Try a shorter query, switch language, or turn off "Curated sites only" to widen the search to the long-tail aggregators.`
+            : "Try a shorter query or another of the novel's titles."}
         </p>
+      </div>
       </div>
     );
   }
 
   return (
     <div className="space-y-5">
+      {silent}
+      {novels.length > 0 && (
+        <NovelResults novels={novels} query={results.query} linked={novelOnly} onOpen={onNovel} />
+      )}
+
       {/* Header — count + chapter map (multi-source only) */}
+      {comicsSearched && !novelOnly && (
       <div className="flex items-center justify-between">
         <div>
           <span className="text-sm font-semibold">
-            {candidates.length} result{candidates.length !== 1 && "s"}
+            {candidates.length} {novels.length > 0 ? "comic" : "result"}{candidates.length !== 1 && "s"}
           </span>
           <span className="text-xs text-muted-foreground ml-2">
             for "{results.query}"
           </span>
         </div>
       </div>
+      )}
 
       {results.winner_chapter_map && (
         <SearchChapterMap chapterMap={results.winner_chapter_map} />
@@ -1435,7 +1561,7 @@ function SearchResults({ results, opts, officialBySite, onQueue }) {
                         (s) =>
                           s.url !== source.url &&
                           s.cover &&
-                          String(s.cover).startsWith("localfile://")
+                          isLocalFileUrl(s.cover)
                       )?.cover ||
                       candidate.sources.find((s) => s.url !== source.url && s.cover)?.cover ||
                       null

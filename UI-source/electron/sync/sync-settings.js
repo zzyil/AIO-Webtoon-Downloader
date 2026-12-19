@@ -60,7 +60,7 @@ function _resolveOne(spec, value) {
 }
 
 /**
- * The complete global sync settings for `saved` (history.getSettings()).
+ * The complete global sync settings for `saved` (core/mirror.js settings()).
  * Absent, mistyped or out-of-set values resolve to their defaults.
  * `chapterPatterns` is the parsed form of syncChapterPatterns for the engine.
  */

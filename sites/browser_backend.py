@@ -7,7 +7,7 @@ instances lazily.
 Who reads from it:
   * sites/mangafire_vrf.py  — MangaFire's in-page API reader (goto + evaluate only)
   * sites/playwright_utils.py — fetch_html_playwright (goto + content)
-  * sites/crawlee_utils.py  — get_cf_session (solve_challenge + cookies)
+  * sites/crawlee_utils.py  — get_cf_session (pass_quietly, solve_challenge)
 
 Depends on: nothing at import time. Patchright/Playwright are imported lazily
 inside PatchrightBackend._start, so a process that never touches a
@@ -67,6 +67,10 @@ from typing import Any, Callable, Dict, List, Optional, Protocol, runtime_checka
 # None) must be able to pass a literal null through to the page.
 NOARG = object()
 
+# How long a person has to pass a check shown to them (crawlee_utils.get_cf_session).
+# Minutes, not seconds: in the background they come through a notification.
+CHALLENGE_SOLVE_TIMEOUT_S = 180.0
+
 
 class BrowserUnavailable(RuntimeError):
     """No usable browser backend. Carries the concrete reason (missing binary,
@@ -119,10 +123,18 @@ class BrowserBackend(Protocol):
         WebView backend returns True (it can just show the page to the user)."""
         ...
 
+    def pass_quietly(self, url: str, *, rejected: str = "") -> Dict[str, Any]:
+        """Past `url`'s check without asking anybody, from any job: the pass the
+        browser holds (unless it is `rejected`, the cf_clearance just refused), or
+        one earned in a page nobody sees. {"outcome": "passed" | "check" |
+        "blocked", "cookies": [...], "user_agent": str}; "check" = a person is
+        needed. Raises when the site could not be loaded, or when unsupported."""
+        ...
+
     def solve_challenge(
         self, url: str, *, timeout_s: float = 45.0, interactive: bool = True
     ) -> Dict[str, Any]:
-        """Land on `url` past whatever interstitial guards it, then return
+        """Show `url` to the person. Land on `url` past whatever interstitial guards it, then return
         {"cookies": [...], "user_agent": str}. Raises BrowserUnavailable when
         unsupported."""
         ...
@@ -142,8 +154,8 @@ class BrowserBackend(Protocol):
 # Profiles exist because the consumers genuinely want separate browser state:
 # mangafire keeps a persistent profile so its Cloudflare cookies survive across
 # runs, while the CF solver wants a visible window and per-domain cookies. On
-# Android every profile collapses onto the single WebView, which is fine — the
-# WebView backend just ignores the name.
+# Android each profile name gets a WebView of its own (aio_android.py, grep
+# forProfile); only the cookies are shared between them.
 # ---------------------------------------------------------------------------
 
 _FACTORY: Optional[Callable[[str], BrowserBackend]] = None
@@ -155,9 +167,9 @@ def set_backend_factory(factory: Optional[Callable[[str], BrowserBackend]]) -> N
     """Install the process-wide backend factory, replacing any existing one and
     closing already-built instances.
 
-    Android calls this exactly once from aio_android.py before any handler
-    runs. Desktop never calls it — the default Patchright factory below is used
-    when this is None.
+    Android calls this once in each engine process, from aio_android.py before any
+    handler is imported. Desktop never calls it — the default Patchright factory
+    below is used when this is None.
     """
     global _FACTORY
     with _LOCK:
@@ -216,8 +228,7 @@ def available(profile: str = "default") -> bool:
 
 
 def reset() -> None:
-    """Close and forget every instance. For tests, and for the Android side
-    when the hosting Activity goes away and its WebView dies with it."""
+    """Close and forget every instance. For tests and the atexit hook below."""
     with _LOCK:
         _close_all_locked()
 
@@ -458,6 +469,9 @@ class PatchrightBackend:
         # (sites/crawlee_utils.py:_solve_cf_async). Claiming True here would
         # route CF solving away from the code that can actually finish it.
         return False
+
+    def pass_quietly(self, url: str, *, rejected: str = "") -> Dict[str, Any]:
+        raise BrowserUnavailable("PatchrightBackend has no quiet pass; desktop uses impit for that")
 
     def solve_challenge(
         self, url: str, *, timeout_s: float = 45.0, interactive: bool = True

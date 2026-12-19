@@ -1,0 +1,16 @@
+{
+ "success": false,
+ "message": "Chapter not found",
+ "code": "NOT_FOUND",
+ "context": {
+  "title_id": 1,
+  "chapter_id": 132933954,
+  "title_sqid": "WAY3xDyr",
+  "chapter_sqid": "8axekll2",
+  "chapter_row_exists": false
+ },
+ "errors": [
+  "Chapter not found"
+ ],
+ "timestamp": "2026-12-19T11:46:16.241Z"
+}

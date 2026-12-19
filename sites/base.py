@@ -149,6 +149,11 @@ def _fast_dl_retry_options(timeout: float) -> Dict[Any, Any]:
 # matching by chance is not a real possibility.
 _FAST_DL_RESUME_OVERLAP = 4096
 
+# Most bytes one chapter's unfinished pages may hold between them. A page that
+# would go over starts its next attempt from 0. Far above what a chapter with a
+# few slow pages needs; it only bounds a host that cuts every page short.
+_FAST_DL_PARTIALS_MAX_BYTES = 32 * 1024 * 1024
+
 _CONTENT_RANGE_RE = re.compile(r"^\s*bytes\s+(\d+)-(\d+)/(\d+)\s*$", re.I)
 
 
@@ -168,12 +173,13 @@ class _PartialImage:
       - a compressed body (Content-Encoding other than identity) is never held:
         curl hands back DECODED bytes, whose offsets mean nothing to Range;
       - the assembled body must be exactly the declared total long.
-    Page identity is not this class's concern: it is keyed by one page's URL
-    inside one call, so it cannot move bytes between pages. A page that never
-    assembles stays a miss for the chapter completeness gate in aio-dl.py.
-    Held in memory for the duration of one fast_download_images call; a later
-    call (the prefetch handing over to the foreground, an inline chapter
-    retry) starts the page from 0.
+    Page identity is not this class's concern: fast_download_images keys it by
+    page index, and a caller that carries it into a later call (the prefetch
+    handing over to the foreground, an inline chapter retry) first checks that
+    the index still names the same page (aio-dl.py, grep _PagePartials). A page
+    that never assembles stays a miss for the chapter completeness gate there.
+    Memory only, never disk: hours or days later the overlap window would be the
+    only evidence that the object is still the same one.
     """
 
     __slots__ = ("data", "total")
@@ -300,6 +306,17 @@ class SiteBusyError(Exception):
         self.reason = reason or "busy"
 
 
+class NovelNotSupportedError(Exception):
+    """Raised by fetch_comic_context when the link is a novel (prose): its
+    chapters are text, which the page-image pipeline cannot save. aio-dl.py main()
+    then runs novels/run.py when the handler has a `novel_source`, and otherwise
+    ends with the error code `novel_unsupported`, whose Queue-tab sentence is in
+    aio_core/progress.py FAILURE_TEXT."""
+
+    def __init__(self, title: str) -> None:
+        super().__init__(f"{title} is a novel. Novels from this site can't be downloaded yet.")
+
+
 class IncompleteChapterError(Exception):
     """Raised by handlers when a chapter cannot be fully fetched after the
     handler's own retry logic (e.g. MangaDex's MD@H node-swap loop has
@@ -344,6 +361,38 @@ class IncompleteChapterError(Exception):
         # INFRA-6: an identical second `class IncompleteChapterError` definition
         # followed here (a merge artifact that shadowed this one, byte-for-byte).
         # Removed — a single definition is authoritative.
+
+
+class ChapterPageUnavailableError(IncompleteChapterError):
+    """The site answered a chapter page request with something that is not the
+    chapter page: no image list, usually a throttle or outage page that clears by
+    itself within a minute.
+
+    For handlers that can tell that apart from a layout change. The download loop
+    retries this reason over a longer wait than any other failed page list
+    (aio-dl.py, grep _PAGE_UNAVAILABLE_BACKOFFS). Handlers must not sleep on it
+    themselves: search and the prefetch call get_chapter_images too.
+
+    The message describes the response (status, final URL, size, title, start of
+    the text), the only record of what the site actually sent.
+    """
+
+    REASON = "chapter_page_unavailable"
+
+    def __init__(self, response, soup) -> None:
+        url = str(getattr(response, "url", "") or "")
+        super().__init__(pages_ok=0, pages_total=0, host=urlparse(url).netloc,
+                         reason=self.REASON)
+        title = " ".join(soup.title.get_text().split()) if soup.title else ""
+        body = soup.body or soup
+        text = " ".join(" ".join(
+            s for s in body.find_all(string=True)
+            if s.parent.name not in ("script", "style", "title")).split())
+        self.args = (
+            f"chapter page unavailable: HTTP {getattr(response, 'status_code', '?')} "
+            f"from {url or '?'}, {len(response.text or '')} characters, "
+            f"title {title[:80]!r}, text {text[:200]!r}",
+        )
 
 
 @dataclass
@@ -421,8 +470,7 @@ class AssetSpec:
     chapter — audio to download, a motion-toon manifest/timeline to archive,
     or an external audio reference (SoundCloud) to record without downloading.
 
-    WHY this exists (faithful-archival feature, local branch — see
-    ~/.claude/plans/i-want-to-add-rustling-penguin.md): webtoons.com motion
+    WHY this exists (faithful-archival feature): webtoons.com motion
     toons and tapas.io episodes carry `.mp3` clips, a proprietary motion
     timeline, and SoundCloud embeds that the static-image pipeline throws
     away. A handler stashes a list of these on the MUTABLE chapter dict as
@@ -1034,8 +1082,8 @@ class BaseSiteHandler:
         is_cancelled: Optional[Callable[[], bool]] = None,
         record_host_failure: Optional[Callable[..., None]] = None,
         scraper: Any = None,
-        pending_suffix: str = "",
         attempts: int = _FAST_DL_DEFAULT_ATTEMPTS,
+        partials: Optional[Dict[int, _PartialImage]] = None,
     ) -> List[Tuple[int, Optional[str]]]:
         """Bulk-download chapter images via curl_cffi async + HTTP/2.
 
@@ -1093,13 +1141,13 @@ class BaseSiteHandler:
                           HTTP/1.1 (grep _fast_dl_retry_options). Callers pass
                           the user's --http-max-retries; the old hardcoded 2
                           ignored it entirely.
-          pending_suffix: Appended to the ".pending_<base>" tempfile name (NOT
-                          the final page name — finalize_pending_image renames by
-                          the explicit `base`). aio-dl.py's image-prefetch worker
-                          passes ".bgprefetch" so a background page download can't
-                          collide with the FOREGROUND writing the same page into
-                          the same tdir after it adopts the chapter (S5-2 write
-                          race); both finalize to the same page atomically.
+          partials:       {page_index: _PartialImage} of bytes earlier calls
+                          received for these same pages. Read, and updated in
+                          place: on return it holds what this call leaves
+                          unfinished (a cancelled page included), so passing
+                          the same dict again resumes. The caller vouches that
+                          an index still means the same page. None = nothing
+                          carried in or out.
 
         Returns: list of (page_index, path_or_None), ordered by page_index.
         path_or_None matches dl_image's contract — None signals failure.
@@ -1153,6 +1201,7 @@ class BaseSiteHandler:
         stall_timeout = max(1.0, float(timeout))
         ceiling = stall_timeout * _FAST_DL_CEILING_MULTIPLIER
         n_attempts = max(1, int(attempts))
+        held_pages = partials if partials is not None else {}
 
         async def _fetch_one(
             get_session, sema, page_idx: int, url: str, folder: str, filename: str
@@ -1160,7 +1209,7 @@ class BaseSiteHandler:
             base, _ = os.path.splitext(filename)
             if not base:
                 base = filename
-            pending_path = os.path.join(folder, f".pending_{base}{pending_suffix}")
+            pending_path = os.path.join(folder, f".pending_{base}")
             host = urlparse(url).netloc
 
             # Escalating attempts rather than N identical tries. Attempt 0 uses
@@ -1181,7 +1230,7 @@ class BaseSiteHandler:
             # for the rest (grep _PartialImage for the guards that keep a
             # spliced body one object).
             retry_delay = 0.0
-            partial = _PartialImage()
+            partial = held_pages.setdefault(page_idx, _PartialImage())
             for attempt in range(n_attempts):
                 if is_cancelled is not None and is_cancelled():
                     return page_idx, None
@@ -1208,6 +1257,9 @@ class BaseSiteHandler:
                         # On a transfer error curl_cffi still attaches the
                         # response with every byte received (exc.response).
                         partial.absorb_failure(getattr(exc, "response", None), asked_from)
+                        if (sum(len(p.data) for p in held_pages.values())
+                                > _FAST_DL_PARTIALS_MAX_BYTES):
+                            partial.reset()
                         # Per-attempt visibility: shows up in aio-dl's stderr
                         # which the UI's LogPanel surfaces. Ported from the
                         # 2026-05-13-deleted mangafire-specific
@@ -1326,6 +1378,7 @@ class BaseSiteHandler:
                     # letting the exception bubble out of gather and fail the
                     # whole chapter, discarding every sibling page that succeeded.
                     return page_idx, None
+                held_pages.pop(page_idx, None)
                 return page_idx, final
             return page_idx, None
 
@@ -1515,6 +1568,11 @@ class BaseSiteHandler:
         """Cheap per-series hint read from data the context fetch already has.
         None = unknown; ask get_volumes. Used for --list-chapters --with-volumes
         and for a clear `no_volumes` message."""
+        return None
+
+    def novel_source(self) -> Any:
+        """The site's novels as a novels.sources.Source, or None. Asked only after
+        fetch_comic_context raised NovelNotSupportedError (aio-dl.py _run_novel)."""
         return None
 
     @classmethod

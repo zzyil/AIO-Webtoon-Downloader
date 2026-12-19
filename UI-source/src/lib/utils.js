@@ -36,9 +36,10 @@ export function formatDuration(ms) {
 // those already sort correctly as plain strings, and numeric:true would parse
 // the digit groups across the '-' and ':' separators and break them.
 //
-// Cross-file: electron/library.js carries a MIRROR TWIN of this const (CommonJS
-// there can't import from src/), same arrangement as electron/resource-limits.js
-// vs src/lib/resourceLimits.js. Grep naturalCompare if you touch either.
+// Cross-file: the same collator options are mirrored where src/ can't be
+// imported: aio_core/library/scan.py NATURAL (library title order, collated by
+// electron/core/library-host.js host.collate) and electron/sync/chapter-labels.js
+// _collator. Keep the options equal if you touch any of them.
 export const naturalCompare = new Intl.Collator(undefined, {
   numeric: true,
   sensitivity: "base",
@@ -51,7 +52,8 @@ export const naturalCompare = new Intl.Collator(undefined, {
 // null/negative so callers can conditional-render.
 //
 // Sub-minute is the one place seconds appear, because "0m" would read as done.
-// Producer: electron/downloader.js stamps progress.etaMs per chapter tick;
+// Producer: aio_core/progress.py (Reducer._eta, run in the engine's
+// --events-jsonl sink) stamps progress.etaMs per chapter tick;
 // consumer: QueueTab's active card. Grep etaMs.
 export function formatEta(ms) {
   if (ms == null || !Number.isFinite(ms) || ms < 0) return "";
@@ -93,31 +95,16 @@ export function formatBytes(b) {
 // chaptersToRangeString. Input may be strings or numbers — mapped through
 // Number() before sorting.
 //
-// `opts.excluding` is a list of chapter numbers that MUST NOT fall inside any
-// emitted range, and it exists because this string is not only a label — the
-// update-check download paths feed it to `--chapters`, where aio-dl.py's
-// is_chapter_wanted treats "10-11" as the closed interval and would happily
-// download a 10.5 that is not in `chapters` at all. That is exactly what a
-// user who crossed out 10.5 (or unticked it) asked us not to do. So a run is
-// extended only when nothing excluded sits strictly between the two ends;
-// otherwise the range is cut and a new one started.
-//
-// With no exclusions the output is byte-identical to before — every caller
-// that just renders a label is unaffected. Note this only fixes over-selection
-// the caller KNOWS about: a range can still span an already-downloaded chapter
-// the caller never passed either list, which is long-standing behavior (that
-// chapter simply gets re-downloaded) and deliberately left alone here.
-export function chaptersToRangeString(chapters, opts = {}) {
+// A LABEL ONLY. Never feed it to `--chapters`: aio-dl.py is_chapter_wanted reads
+// "10-11" as a closed interval and would also download a 10.5 the user crossed
+// out or already has. Downloads send chapterSpec below.
+export function chaptersToRangeString(chapters) {
   if (!chapters || chapters.length === 0) return "";
   const nums = chapters.map(Number).sort((a, b) => a - b);
-  const excluded = (opts.excluding || []).map(Number).filter((n) => !Number.isNaN(n));
-  // Strict inequalities: an excluded value equal to either end would mean the
-  // two lists overlap, and then the caller's own intent is what should win.
-  const blocked = (lo, hi) => excluded.some((x) => x > lo && x < hi);
   const ranges = [];
   let start = nums[0], end = nums[0];
   for (let i = 1; i < nums.length; i++) {
-    if (nums[i] - end <= 1.001 && !blocked(end, nums[i])) {
+    if (nums[i] - end <= 1.001) {
       end = nums[i];
     } else {
       ranges.push(start === end ? String(start) : `${start}-${end}`);
@@ -127,6 +114,13 @@ export function chaptersToRangeString(chapters, opts = {}) {
   }
   ranges.push(start === end ? String(start) : `${start}-${end}`);
   return ranges.join(", ");
+}
+
+// The `--chapters` value for exactly these chapters (or volumes): every label
+// listed, no ranges, so a run can never pick up one that was not asked for. The
+// labels are the update check's own (aio-dl.py --list-chapters).
+export function chapterSpec(chapters) {
+  return [...(chapters || [])].map(String).sort((a, b) => Number(a) - Number(b)).join(",");
 }
 
 // Two-letter monogram for a cover fallback when no image is available.

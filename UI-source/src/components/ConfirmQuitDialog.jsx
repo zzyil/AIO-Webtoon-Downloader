@@ -5,7 +5,7 @@
 // mainWindow "close" listener preventDefaults whenever a download is actually
 // RUNNING and pushes "confirm-quit" with { running: [{downloadId, title, url,
 // startedAt}], sync }; this component is the answer surface and replies with
-// exactly one of confirmQuit / cancelQuit (preload.js).
+// exactly one of confirmQuit / cancelQuit (electron/aio-api.gen.js).
 //
 // `sync` is Device Sync's running job, or null: main asks only while an
 // apply, prune or rename runs (sync/contract.js QUIT_ASK_PHASES), and the
@@ -16,15 +16,16 @@
 // A React dialog rather than dialog.showMessageBox on purpose: a native modal
 // breaks Electron's renderer focus/input handling, which is why every
 // confirmation in this app is hand-rolled (see ResumeBar.jsx's delete confirm).
-// There is no Dialog primitive in ui/primitives.jsx — the shell here mirrors
-// SearchTab's download-settings modal (fixed inset-0 overlay + bordered card +
-// animate-slide-up + a justify-end footer).
+// The shell is hand-rolled, like SearchTab's download-settings modal (fixed
+// inset-0 overlay + bordered card + animate-slide-up + a justify-end footer);
+// both predate ui/overlay.jsx's Dialog.
 //
 // Mounted once from App.jsx, outside the tab switch, so it can appear no
 // matter which tab is open.
 //
 // NOTE: queued items are NOT a reason to prompt — they survive the close via
-// the queue snapshot (useDownloader.js, grep QUEUE_PERSIST_LIMIT), and
+// the queue snapshot (written by aio_core/downloads.py; grep
+// QUEUE_PERSIST_LIMIT in aio_core/resumable.py), and
 // prompting on a draining backlog would fire on nearly every close. main.js
 // owns that decision; this component just renders what it's handed.
 // ============================================================
@@ -32,6 +33,7 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Button } from "@/components/ui/primitives";
 import { AlertTriangle, FolderSync, Loader2 } from "lucide-react";
+import { useBackHandler } from "@/hooks/useBackHandler";
 
 // Cap the visible list so a "start alongside" spree can't push the buttons off
 // screen; the remainder collapses into a "+N more" line.
@@ -77,12 +79,15 @@ export default function ConfirmQuitDialog() {
 
   // Escape AND Enter both CANCEL. The safe action is the default on both keys
   // so a reflexive keypress can never kill a running download; quitting stays
-  // a deliberate click on a destructive-styled button. Capture phase +
-  // preventDefault so Enter doesn't also fire the focused button's click.
+  // a deliberate click on a destructive-styled button. Escape comes from the
+  // app's back stack (lib/backStack.js: this prompt is the newest surface);
+  // Enter is caught here, capture phase + preventDefault so it doesn't also
+  // fire the focused button's click.
+  useBackHandler(!!pending, cancel);
   useEffect(() => {
     if (!pending) return;
     const onKey = (e) => {
-      if (e.key === "Escape" || e.key === "Enter") {
+      if (e.key === "Enter") {
         e.preventDefault();
         cancel();
       }

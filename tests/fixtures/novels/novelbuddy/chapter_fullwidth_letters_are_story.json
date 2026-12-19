@@ -1,0 +1,54 @@
+{
+ "success": true,
+ "data": {
+  "content_type": "novel",
+  "chapter": {
+   "id": "YO1p6952",
+   "url": "/titles/oDbJpxD0-im-a-spider-so-what/YO1p6952-chapter-a-grey-cat-slept-near-the-old-window",
+   "name": "Chapter A-Grey: Cat Slept Near The Old Window",
+   "slug": "chapter-a-grey-cat-slept-near-the-old-window",
+   "views": 3930,
+   "comments_count": 0,
+   "updated_at": "2023-02-27T07:08:50.000Z",
+   "number": 301,
+   "cv": 1796593829629,
+   "content": "\n<p>Grey Cat Slept Near The Old</p><p>The lamp on the table burned?</p><p>Low while a grey cat slept near the old window?</p><p>And rain fell.</p><p>Over quiet fields until morning came with.</p><p>Bread tea.</p><p>And small talk the lamp on the table burned low while a grey cat.</p><p>Slept near the old window and rain fell over quiet fields until morning.</p><p>Came with bread tea and small talk the lamp on.</p><p>The table burned low while a grey cat slept near the old.</p><p> ｎ％Ｉ＝Ｗ</p><p>Window and rain fell over quiet fields until morning came with bread tea and.</p><div><div style=\"text-align:center\"></div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><p>Small talk the lamp on the.</p><p>Table burned.</p><p>Low while a grey cat slept near the old window and rain fell over.</p>\n",
+   "summary": "(filler)",
+   "word_count": 120,
+   "reading_time_minutes": 6
+  },
+  "title": {
+   "id": "oDbJpxD0",
+   "url": "/titles/oDbJpxD0-im-a-spider-so-what",
+   "name": "I'm A Spider, So What? (WN)",
+   "slug": "im-a-spider-so-what",
+   "status": "Completed",
+   "authors": [
+    {
+     "name": "Baba Okina",
+     "slug": "baba-okina"
+    }
+   ]
+  },
+  "next_chapter": {
+   "id": "8a5pWbg8",
+   "url": "/titles/oDbJpxD0-im-a-spider-so-what/8a5pWbg8-chapter-cat-slept-near-the-old-window-and",
+   "name": "Chapter Cat-Slept: Near The Old Window And",
+   "slug": "chapter-cat-slept-near-the-old-window-and",
+   "updated_at": "2023-02-27T07:08:50.000Z",
+   "number": 302,
+   "cv": 1796593829629
+  },
+  "previous_chapter": {
+   "id": "DM9p470D",
+   "url": "/titles/oDbJpxD0-im-a-spider-so-what/DM9p470D-chapter-the-8-lamp",
+   "name": "Chapter The-8: Lamp",
+   "slug": "chapter-the-8-lamp",
+   "updated_at": "2023-02-27T07:08:50.000Z",
+   "number": 300,
+   "cv": 1796593829629
+  },
+  "latest_comments": []
+ },
+ "message": "Chapter details retrieved successfully"
+}

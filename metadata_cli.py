@@ -6,7 +6,7 @@ import json
 import sys
 
 # Force UTF-8 on stdio before anything prints. When Electron spawns this
-# script (UI-source/electron/main.js:195), stdio is a pipe, not a TTY,
+# script (UI-source/electron/core/engine-host.js), stdio is a pipe, not a TTY,
 # so Python falls back to locale.getpreferredencoding(False) → cp1252 on
 # default Western Windows (ACP=1252). Metadata JSON can contain any
 # non-ASCII char (titles, author names, summaries) — cp1252 chokes on
@@ -19,6 +19,13 @@ except Exception:
     pass
 try:
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+# stdin too: the host writes the edit as UTF-8 JSON (aio_core/ops.py), and a
+# locale decode would save garbled text into the book. Strict: never replace
+# characters that end up in a file.
+try:
+    sys.stdin.reconfigure(encoding="utf-8")
 except Exception:
     pass
 
