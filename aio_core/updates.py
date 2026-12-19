@@ -248,7 +248,7 @@ class _Check:
         site = jsval.get(self._prepared["meta"], "site")
         op = Op(op_id=self._svc.engine.new_id("list"), lane=self._lane, kind="list", owner=self._owner,
                 argv=argv, timeout_ms=self._prepared.get("timeoutMs", U.LIST_TIMEOUT_MS),
-                site=site if isinstance(site, str) and site else None)
+                site=site if isinstance(site, str) and site else None, novel=self._prepared["plan"] == "novel")
         op.on_start = lambda: post(self._begin)
         # op.state is still "queued" when a cancel removed it before it ran.
         def on_done(reply: dict) -> None:

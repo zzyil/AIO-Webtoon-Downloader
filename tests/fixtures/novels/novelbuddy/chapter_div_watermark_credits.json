@@ -1,0 +1,62 @@
+{
+ "success": true,
+ "data": {
+  "content_type": "novel",
+  "chapter": {
+   "id": "YlV6eAq2",
+   "url": "/titles/j81r3EYX-t-ash-of-the-counts-family/YlV6eAq2-chapter-10-burned-low-while-3",
+   "name": "Chapter 10: Burned Low While (3)",
+   "slug": "chapter-10-burned-low-while-3",
+   "views": 15,
+   "comments_count": 0,
+   "updated_at": "2026-06-01T06:39:41.000Z",
+   "number": 10,
+   "cv": 1797577394498,
+   "content": "\n                                                                                        <div>Chapter 10: Burned Low While (3)<p> Translator: Someone\n</p><p> Editor: Someone\n</p><p> The lamp on the table burned low while a grey cat slept.\n</p><p> “Near the old window and.”\n</p><p> “Rain fell over quiet fields until morning came with.”\n</p>                                <div style=\"margin-top:0px;margin-bottom:10px;text-align:center\">\n                                <div>\n                                    \n                                </div>\n                                </div>\n                                                                <div style=\"margin-top:0px;margin-bottom:10px;text-align:center\">\n                                    <div></div>\n                                </div><p> “Bread tea and small talk the lamp on.”\n𝕗𝚛𝚎𝚎𝐰𝗲𝗯𝗻𝚘𝚟𝚎𝗹.𝕔𝐨𝕞</p>                                <div style=\"margin-top:0px;margin-bottom:10px;text-align:center\">\n                                    <div></div>\n                                </div><p> The table burned low while a grey.\n</p><p> Cat slept near the old window and rain fell over quiet fields until morning.\n</p><p> Came with bread tea and small talk the lamp on the table burned low.</p></div>\n                \n\n<div style=\"margin-top:10px;margin-bottom:0px;text-align:center\">\n    <div>\n    \n    </div>\n</div>\n\n\n\n\n                ",
+   "summary": "(filler)",
+   "word_count": 80,
+   "reading_time_minutes": 14
+  },
+  "title": {
+   "id": "j81r3EYX",
+   "url": "/titles/j81r3EYX-t-ash-of-the-counts-family",
+   "name": "T*ash of the Count's Family",
+   "slug": "t-ash-of-the-counts-family",
+   "status": "OnGoing",
+   "authors": [
+    {
+     "name": "Elegant",
+     "slug": "elegant"
+    },
+    {
+     "name": "Yoo Ryeo Han",
+     "slug": "yoo-ryeo-han"
+    },
+    {
+     "name": "유려한",
+     "slug": "유려한"
+    }
+   ]
+  },
+  "next_chapter": {
+   "id": "2pKAV1yD",
+   "url": "/titles/j81r3EYX-t-ash-of-the-counts-family/2pKAV1yD-chapter-11-while-a-grey-4",
+   "name": "Chapter 11: While A Grey (4)",
+   "slug": "chapter-11-while-a-grey-4",
+   "updated_at": "2026-06-01T06:39:50.000Z",
+   "number": 11,
+   "cv": 1797577394498
+  },
+  "previous_chapter": {
+   "id": "DbmOdjyY",
+   "url": "/titles/j81r3EYX-t-ash-of-the-counts-family/DbmOdjyY-chapter-9-grey-cat-slept-2",
+   "name": "Chapter 9: Grey Cat Slept (2)",
+   "slug": "chapter-9-grey-cat-slept-2",
+   "updated_at": "2026-06-01T06:39:41.000Z",
+   "number": 9,
+   "cv": 1797577394498
+  },
+  "latest_comments": []
+ },
+ "message": "Chapter details retrieved successfully"
+}

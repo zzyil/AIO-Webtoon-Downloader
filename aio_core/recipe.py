@@ -437,7 +437,7 @@ def novel_display_args(inp: dict, s: Any) -> dict:
     units = job.get("units")
     return js.without_undefined({"format": "epub", "seriesDir": js.or_(inp.get("folderPath", U), U), "novel": {
         "local": bool(job.get("local")), "units": None if units is None else len(units),
-        "layout": job.get("layout"), "edition": inp.get("editionName") or None}})
+        "layout": job.get("layout"), "answers": len(job.get("answers") or {}) or None, "edition": inp.get("editionName") or None}})
 
 
 def is_novel(recipe: Any) -> bool:

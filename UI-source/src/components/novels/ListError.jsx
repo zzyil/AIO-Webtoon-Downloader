@@ -1,6 +1,7 @@
 // ============================================================
 // Why a novel's chapter list could not be read, with what can be done about it.
-// Used by NovelDialog and NovelUpdates; state from useNovelListing.
+// Used by NovelDialog and NovelUpdates; state from useNovelListing. `error` is the
+// engine's own sentence and always shown.
 // ============================================================
 
 import React from "react";
@@ -8,7 +9,9 @@ import { AlertTriangle, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/primitives";
 
 // `onAccept` is offered once: an EMPTY list is refused even then (novels/identity.py
-// sync), and asking again would never end.
+// sync), and asking again would never end. "novel_list_moved" (the chapters of the list
+// are not the ones the book has in those places) has no such button on purpose: to accept
+// it would put chapters under wrong names, so nothing changes until the site does.
 export default function ListError({ error, code, accepted, onRetry, onAccept }) {
   return (
     <div className="space-y-2">

@@ -1,5 +1,6 @@
 // ============================================================
-// Which site handler a URL belongs to, and whether it offers native volumes.
+// Which site handler a URL belongs to, and whether it offers native volumes. The same
+// rows say which links lead to a novel: lib/novel.js novelLink, siteLabel.
 //
 // Source of truth: `aio-dl.py --site-capabilities` (sites.handler_capabilities),
 // fetched once per app session through electronAPI.siteCapabilities (the app
@@ -8,12 +9,13 @@
 // probe would launch its signer browser on every keystroke.
 //
 // Consumers: components/DownloadTab.jsx (Chapters | Volumes switch),
-// components/LibraryTab.jsx ("Download volumes" on a series page).
+// components/LibraryTab.jsx ("Download volumes" on a series page), SearchTab.jsx,
+// novels/NovelUpdates.jsx.
 // ============================================================
 
 import { useEffect, useState } from "react";
 
-let _cache = null; // Promise<Array<{name, domains, volumes}>> for the session
+let _cache = null; // Promise<Array<{name, display_name, domains, volumes, novels, novel_path}>> for the session
 
 export function loadSiteCapabilities() {
   if (!_cache) {

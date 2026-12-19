@@ -105,6 +105,19 @@ def repack(path, change, drop=()):
             z.writestr(k, v)
 
 
+def test_a_text_to_compare_with_is_the_one_that_was_read(novel):
+    novel.go([op(1), op(2)])
+    live = novel.store().load().live
+    assert novel.codec.blocks(live[uid(2)]) == body(2).blocks
+    novel.codec.close()
+    os.remove(novel.book)
+    novel.forget()
+    novel.go([op(1)])
+    with pytest.raises(E.Stale):
+        novel.codec.blocks(live[uid(2)])
+    novel.codec.close()
+
+
 # -- text ------------------------------------------------------------------
 
 def _random_blocks(rng):

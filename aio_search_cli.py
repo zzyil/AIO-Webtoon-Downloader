@@ -58,8 +58,9 @@ import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urlparse
 
-from sites import get_handler_by_name, novel_sources
-from sites.base import SearchHit, readable_chapters
+from novels.sources.registry import canonical, is_novel_link
+from sites import get_handler_by_name, get_handler_for_url, novel_sources
+from sites.base import NovelNotSupportedError, SearchHit, readable_chapters
 from sites.chapter_merger import _classify_main_chapters, align_chapter_lists
 from sites.fetch_memo import FetchMemo
 from sites.http_session import create_http_session
@@ -272,11 +273,12 @@ def _search_make_request_factory(timeout: float, attempts: int = 2):
     """
     pause_s = 0.5
 
-    def _mr(url, scraper):
+    def _mr(url, scraper, headers=None):
+        extra = {"headers": headers} if headers else {}
         last_exc: Optional[Exception] = None
         for i in range(attempts):
             try:
-                r = scraper.get(url, timeout=timeout)
+                r = scraper.get(url, timeout=timeout, **extra)
                 if 500 <= r.status_code < 600:
                     raise requests.exceptions.HTTPError(
                         f"search probe got server error {r.status_code}",
@@ -607,14 +609,37 @@ def _search_novels(query: str, args: Any, factory: Callable, request: Callable, 
     """{"novels": [...], "novel_errors": [...]} from every enabled site that has novels
     (novels/search.py). Takes no part in the comic search's health or failure records."""
     from novels.search import search
+    from novels.sources import Net
 
     off, sources = parse_disable_sites(args), []
     for handler, source in novel_sources():
         if handler.name.lower() not in off:
             scraper = factory(handler)
-            sources.append((source, lambda url, s=scraper: request(url, s)))
+            sources.append((source, Net(lambda url, s=scraper, **kw: request(url, s, **kw), scraper)))
     hits, failed = search(query, sources, timeout)
     return {"novels": hits, "novel_errors": failed}
+
+
+def _novel_link(url: str, args: Any, timeout: float) -> Optional[dict]:
+    """What _search_novels answers, for a pasted link that may lead to a novel: that
+    novel, or why it could not be read. None when it is a comic's."""
+    from novels.search import error, of_link
+    from novels.sources import Net
+
+    url = canonical(url)
+    handler = get_handler_for_url(url)
+    scraper, request = _scraper_factory_for(args)(handler), _search_make_request_factory(timeout=timeout)
+    try:
+        try:  # only the handler can tell, as in aio-dl.py main()
+            handler.fetch_comic_context(url, scraper, request)
+            return None
+        except NovelNotSupportedError as e:
+            source = handler.novel_source()
+            if not source.built:
+                return {"novels": [], "novel_errors": [{**error(source.site, e), "kind": "unsupported"}]}
+        return {"novels": [of_link(url, source, Net(lambda u, **kw: request(u, scraper, **kw), scraper))], "novel_errors": []}
+    except Exception as e:
+        return {"novels": [], "novel_errors": [error(handler.name, e)]}
 
 
 def run_search_mode(
@@ -653,6 +678,20 @@ def run_search_mode(
     query = (getattr(args, "search", "") or "").strip()
     if not query:
         sys.exit("--search requires a non-empty title.")
+
+    if is_novel_link(query):
+        timeout = float(getattr(args, "search_timeout", 0) or DEFAULT_PER_SITE_TIMEOUT_S)
+        found = _novel_link(query, args, timeout)
+        if found is not None:
+            for e in found["novel_errors"]:
+                print(f"[!] {e['label']}: {e['message']}", file=sys.stderr)
+            if not getattr(args, "auto_pick", False):
+                print(json.dumps({"query": query, "language": getattr(args, "search_language", None) or "en",
+                                  "candidates": [], **found}, ensure_ascii=False, indent=2))
+                return None
+            if found["novels"]:
+                return found["novels"][0]["url"]
+            sys.exit("The novel's page could not be read.")
 
     # Per-run fetch memo (sites/fetch_memo.py, 2026-07-12): shared by the
     # matched-page probe phase and the winner chapter fetch so each
@@ -885,7 +924,7 @@ def run_search_mode(
         if winner_chapter_map is not None:
             payload["winner_chapter_map"] = winner_chapter_map
         if novel_thread is not None:
-            novel_thread.join()  # it has ended long ago: its own limit is one site's
+            novel_thread.join()  # has deadlines of its own, whatever its sites do
             payload.update(novels)
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return None

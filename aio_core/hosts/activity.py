@@ -167,6 +167,10 @@ def finished_line(result: Any, title: str) -> Optional[dict]:
     status = result.get("status")
     name = str(result.get("title") or title or "Download")
     if status == "completed":
+        asks = ((result.get("novel") if isinstance(result.get("novel"), dict) else {}) or {}).get("asks") or 0
+        if asks:
+            return {"title": "Your decision is needed",
+                    "text": f"{name}: {asks} longer version{'' if asks == 1 else 's'} on the site. Open the app to choose."}
         return {"title": "Download complete", "text": name}
     if status in ("failed", "error"):
         why = result.get("failureReason") or result.get("error") or f"exit code {result.get('exitCode')}"

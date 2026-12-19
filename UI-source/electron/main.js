@@ -931,6 +931,24 @@ function setupIPC() {
   // scan-library moved to the core in P3 (aio_core/library/service.py); the
   // host serves its collation and PDF thumbnails (core/library-host.js).
 
+  // A question waits for the user (contract.py requestAttention). macOS keeps bouncing until
+  // the app is activated by itself; a flashing button has to be told to stop.
+  const calm = new WeakSet(); // windows that already stop flashing on focus
+  ipcMain.handle("request-attention", async () => {
+    const win = mainWindow;
+    if (!win || win.isDestroyed() || win.isFocused()) return { ok: false };
+    if (process.platform === "darwin") {
+      app.dock?.bounce("critical");
+    } else {
+      if (!calm.has(win)) {
+        calm.add(win);
+        win.on("focus", () => win.flashFrame(false));
+      }
+      win.flashFrame(true);
+    }
+    return { ok: true };
+  });
+
   // ── Open a web link in the system browser (renderer "Source" buttons etc.) ──
   ipcMain.handle("open-external", async (_event, url) => openExternalUrl(url));
 

@@ -8,8 +8,8 @@
 //   - live stderr feed during search
 //   - results: candidate list, each with source cards
 //   - chapter coverage map (multi-source only)
-//   - novels: their own list above the comics (payload `novels`), each opening
-//     novels/NovelDialog.jsx. What is searched is the Comics | Novels | Both
+//   - novels: their own rows above the comics (payload `novels`,
+//     novels/NovelResults.jsx), each card opening novels/NovelDialog.jsx. What is searched is the Comics | Novels | Both
 //     switch (searchOpts.searchKind; aio_core/search.py --search-kind)
 //
 // Result cards push downloads into the existing queue via the
@@ -43,9 +43,10 @@ import { LANGUAGES } from "@/lib/constants";
 import { searchDialogInitial } from "@/lib/downloadArgs";
 import { applyEdits } from "@/lib/downloadForm";
 import { useSiteCapabilities, volumesSupportedForUrl } from "@/lib/siteCapabilities";
+import { novelLink } from "@/lib/novel";
 import ItemKindSwitch from "./ItemKindSwitch";
-import NovelCard from "./novels/NovelCard";
 import NovelDialog from "./novels/NovelDialog";
+import NovelResults from "./novels/NovelResults";
 import SearchSourceCard from "./SearchSourceCard";
 import { isLocalFileUrl } from "@/lib/fileUrl";
 import SearchChapterMap from "./SearchChapterMap";
@@ -62,12 +63,13 @@ const URL_RE = /^https?:\/\//i;
 // Normalize URLs for matching: strip trailing slash, lowercase scheme+host,
 // drop query string + fragment. Helps when the user pastes a URL with
 // slightly different formatting than what was saved in run_meta.json
-// (trailing slash being the most common drift).
-function normalizeUrl(u) {
+// (trailing slash being the most common drift). `whole` keeps both: on some
+// novel sites they alone name the series (novelarchive.st/novel?id=…).
+function normalizeUrl(u, whole) {
   if (!u) return "";
   try {
     const p = new URL(u);
-    return `${p.protocol}//${p.host.toLowerCase()}${p.pathname.replace(/\/+$/, "")}`;
+    return `${p.protocol}//${p.host.toLowerCase()}${p.pathname.replace(/\/+$/, "")}${whole ? p.search + p.hash : ""}`;
   } catch {
     return u.replace(/\/+$/, "").toLowerCase();
   }
@@ -354,16 +356,18 @@ export default function SearchTab({
   // 2026-05-07 "passed a link from MF into search, didn't pick up from
   // where it left off". Matches by normalized URL (strip trailing slash,
   // lowercase host) so tiny formatting drift doesn't miss the cache.
+  const sites = useSiteCapabilities();
   const matchedResumable = useMemo(() => {
     const q = (query || "").trim();
     if (!q || !URL_RE.test(q) || !Array.isArray(resumable) || resumable.length === 0) {
       return null;
     }
-    const target = normalizeUrl(q);
+    const whole = ["only", "path"].includes(novelLink(q, sites));  // never for a comic
+    const target = normalizeUrl(q, whole);
     return (
-      resumable.find((r) => r.url && normalizeUrl(r.url) === target) || null
+      resumable.find((r) => r.url && normalizeUrl(r.url, whole) === target) || null
     );
-  }, [query, resumable]);
+  }, [query, resumable, sites]);
 
   // For each source in each candidate, pre-compute whether THIS site has
   // any official-tagged chapters in the winner_chapter_map. Done once
@@ -470,7 +474,7 @@ export default function SearchTab({
           </div>
           <p className="text-xs text-muted-foreground mt-0.5 mb-2">
             {kind === "novels"
-              ? "Searches the sites that have novels. AI translations come last."
+              ? "Searches the sites that have novels. Among the sources of one novel, AI translations come last."
               : "Cross-site search ranks results by title match, measured chapter quality, and DMCA detection."}
           </p>
           <div className="relative flex gap-2">
@@ -1448,18 +1452,32 @@ function SearchDownloadOptionsDialog({ pending, settings, onClose, onConfirm }) 
 // Results renderer — the JSON payload from `aio-dl.py --search`.
 // Split out so SearchTab stays readable.
 // ────────────────────────────────────────────────────────────
+
+// What to say of the sites that gave no answer about novels, by novels/search.py error().
+const NOVEL_ERRORS = {
+  slow: (names) => `No answer about novels from ${names}. Search again to include what is missing.`,
+  check: (names) => `Left out ${names}: showing a Cloudflare check that this search did not get past. You can still try a download with a link from there.`,
+  blocked: (names) => `Left out ${names}: access refused, so nothing could be searched there.`,
+  changed: (names) => `Left out ${names}: the answer was not understood. The site may have changed.`,
+  unsupported: (names) => `Novels from ${names} can't be downloaded yet.`,
+};
+
 function SearchResults({ results, opts, officialBySite, onQueue, onNovel }) {
   const candidates = results?.candidates || [];
   const novels = results?.novels || [];
   const novelErrors = results?.novel_errors || [];
   const comicsSearched = (opts?.searchKind || "comics") !== "novels";
   // A site that did not answer is said, or "no novel" would read as a fact.
-  const silent = novelErrors.length > 0 && (
-    <SkippedLine title={novelErrors.map((e) => `${e.site}: ${e.message}`).join("\n")}>
-      No answer about novels from {shortList(novelErrors.map((e) => e.site))}. Search again to include{" "}
-      {novelErrors.length === 1 ? "it" : "them"}.
-    </SkippedLine>
-  );
+  const silent = novelErrors.length > 0 && Object.entries(NOVEL_ERRORS).map(([kind, text]) => {
+    const those = novelErrors.filter((e) => e.kind === kind);
+    return those.length > 0 && (
+      <SkippedLine key={kind} title={those.map((e) => `${e.label}: ${e.message}`).join("\n")}>
+        {text(shortList(those.map((e) => e.label)))}
+      </SkippedLine>
+    );
+  });
+  // A pasted novel link is about that one novel; no comic was searched for.
+  const novelOnly = !!results?.novels && URL_RE.test(results.query);
 
   if (candidates.length === 0 && novels.length === 0) {
     return (
@@ -1469,7 +1487,9 @@ function SearchResults({ results, opts, officialBySite, onQueue, onNovel }) {
         <Sparkles className="w-12 h-12 text-muted-foreground/40 mb-3" />
         <p className="text-sm font-medium">No results for "{results.query}"</p>
         <p className="text-xs text-muted-foreground mt-1 max-w-md">
-          {comicsSearched
+          {novelOnly
+            ? "Search by the title instead."
+            : comicsSearched
             ? `Try a shorter query, switch language, or turn off "Curated sites only" to widen the search to the long-tail aggregators.`
             : "Try a shorter query or another of the novel's titles."}
         </p>
@@ -1482,23 +1502,11 @@ function SearchResults({ results, opts, officialBySite, onQueue, onNovel }) {
     <div className="space-y-5">
       {silent}
       {novels.length > 0 && (
-        <section className="space-y-2 animate-slide-up" aria-label="Novels">
-          <div>
-            <span className="text-sm font-semibold">
-              {novels.length} novel{novels.length !== 1 && "s"}
-            </span>
-            <span className="text-xs text-muted-foreground ml-2">for "{results.query}"</span>
-          </div>
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-2.5">
-            {novels.map((hit) => (
-              <NovelCard key={`${hit.site} ${hit.url}`} hit={hit} onOpen={onNovel} />
-            ))}
-          </div>
-        </section>
+        <NovelResults novels={novels} query={results.query} linked={novelOnly} onOpen={onNovel} />
       )}
 
       {/* Header — count + chapter map (multi-source only) */}
-      {comicsSearched && (
+      {comicsSearched && !novelOnly && (
       <div className="flex items-center justify-between">
         <div>
           <span className="text-sm font-semibold">

@@ -22,10 +22,10 @@
 // scanlation groups. The format choice is shared with chapters (user decision
 // 2026-11-06).
 //
-// NOVELS. Whether a link leads to a novel is known only once the site is read, so
-// Start on a single link of a site that has novels opens novels/NovelDialog.jsx,
-// which reads it and waits for the choices (user decision 2026-12-18). A comic link
-// there is queued as the normal download it would have been.
+// NOVELS. Start on a single link that leads or may lead to a novel (lib/novel.js
+// novelLink) opens novels/NovelDialog.jsx, which reads it and waits for the choices
+// (user decision 2026-12-18). On a site where only reading tells ("maybe"), a comic
+// link is then queued as the normal download it would have been.
 //
 // SCROLL FIX: The form area uses flex-1 + overflow-y-auto so
 // it scrolls when content is taller than the window. The Start
@@ -45,7 +45,8 @@ import {
   applyEdits,
   recompressAllowed as isRecompressAllowed,
 } from "@/lib/downloadForm";
-import { siteForUrl, useSiteCapabilities, volumesSupportedForUrl } from "@/lib/siteCapabilities";
+import { useSiteCapabilities, volumesSupportedForUrl } from "@/lib/siteCapabilities";
+import { novelLink } from "@/lib/novel";
 import ItemKindSwitch from "./ItemKindSwitch";
 import NovelDialog from "./novels/NovelDialog";
 import { hasCap } from "@/lib/platform";
@@ -312,7 +313,7 @@ export default function DownloadTab({
   const volumesOffered = urlList.length === 1 && volumesSupportedForUrl(urlList[0], sites);
   const volumeMode = volumesOffered && !!form.downloadVolumes && !form.komikku;
 
-  const novelSite = urlList.length === 1 && !!siteForUrl(urlList[0], sites)?.novels;
+  const novel = urlList.length === 1 ? novelLink(urlList[0], sites) : null;
   // {url, recipe}: Start was pressed on such a link; `recipe` is the plain download.
   const [asking, setAsking] = useState(null);
 
@@ -332,7 +333,7 @@ export default function DownloadTab({
     // --jobs N (the builder sets it); Python handles the parallelism. Where the
     // platform cannot run that batch (caps.batchUrls false: Android), the core
     // queues one download per URL instead (aio_core/downloads.py _enqueue_each).
-    if (novelSite) {
+    if (novel) {
       setAsking({ url: urls[0], recipe });
       return;
     }
@@ -407,12 +408,14 @@ export default function DownloadTab({
               onLogin={() => window.electronAPI?.comixLogin?.()}
             />
           )}
-          {novelSite && (
+          {novel && (
             <p className="mt-2 flex items-start gap-2 rounded-md border border-info/25 bg-info/10 px-3 py-2 text-[11px] leading-snug text-info-fg animate-slide-up">
               <BookOpen className="mt-px h-3.5 w-3.5 shrink-0" />
               <span>
-                This site also has novels. If the link leads to one, Start asks for the translation and the files first. The
-                options below are for comics.
+                {novel === "maybe"
+                  ? "This site also has novels. If the link leads to one, Start asks for the translation and the files first."
+                  : "This link leads to a novel. Start asks for the translation and the files first."}{" "}
+                The options below are for comics.
               </span>
             </p>
           )}

@@ -1,0 +1,52 @@
+{
+ "success": true,
+ "data": {
+  "chapters": [
+   {
+    "id": "DQkjrld8",
+    "url": "/titles/vKY5Lk89-reverend-insanity/DQkjrld8-chapter-2334-lamp-on-the-table-burned-low-while-a-grey",
+    "name": "Chapter 2334 (Lamp) - ‌On‌ ‌The‌ ‌Table‌ ‌Burned‌ ‌Low‌ ‌While‌ ‌A‌ ‌Grey‌ ‌‌",
+    "slug": "chapter-2334-lamp-on-the-table-burned-low-while-a-grey",
+    "views": 6268,
+    "comments_count": 11,
+    "updated_at": "2023-02-25T07:23:43.000Z",
+    "number": 2334,
+    "cv": 1797667066193
+   },
+   {
+    "id": "2KZrmOND",
+    "url": "/titles/vKY5Lk89-reverend-insanity/2KZrmOND-chapter-2333-the-lamp-on-the-table",
+    "name": "Chapter 2333 - The‌ ‌Lamp‌ ‌On‌ ‌The‌ ‌Table!‌ ‌‌",
+    "slug": "chapter-2333-the-lamp-on-the-table",
+    "views": 5898,
+    "comments_count": 1,
+    "updated_at": "2023-02-25T07:23:43.000Z",
+    "number": 2333,
+    "cv": 1797667066193
+   },
+   {
+    "id": "Y5OdmQn2",
+    "url": "/titles/vKY5Lk89-reverend-insanity/Y5OdmQn2-chapter-2-grey-cat-slept-near-the-500-old-window-and",
+    "name": "Chapter 2: Grey Cat Slept Near The 500 Old Window And",
+    "slug": "chapter-2-grey-cat-slept-near-the-500-old-window-and",
+    "views": 8867,
+    "comments_count": 1,
+    "updated_at": "2023-02-25T06:30:45.000Z",
+    "number": 2,
+    "cv": 1797667066193
+   },
+   {
+    "id": "8a5maoZ8",
+    "url": "/titles/vKY5Lk89-reverend-insanity/8a5maoZ8-chapter-1-while-a-grey-a-cat-slept-near-the-old-window-and",
+    "name": "Chapter 1: While A Grey a Cat Slept Near The Old Window And",
+    "slug": "chapter-1-while-a-grey-a-cat-slept-near-the-old-window-and",
+    "views": 11981,
+    "comments_count": 8,
+    "updated_at": "2023-02-25T06:30:45.000Z",
+    "number": 1,
+    "cv": 1797667066193
+   }
+  ]
+ },
+ "message": "Chapter list retrieved successfully"
+}

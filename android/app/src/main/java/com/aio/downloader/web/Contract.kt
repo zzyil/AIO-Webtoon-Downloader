@@ -17,7 +17,7 @@ import org.json.JSONObject
 
 object Contract {
     /** Sent in core.hello; the core refuses a host generated from another contract. */
-    const val CONTRACT_HASH = "c766eeb20081f103"
+    const val CONTRACT_HASH = "b535d4f7e06f4254"
     const val PROTOCOL = 1
 
     const val ASSET_HOST = "appassets.androidplatform.net"
@@ -70,6 +70,7 @@ object Contract {
         "core.history.list",
         "core.library.delete",
         "core.library.merge",
+        "core.library.questions",
         "core.library.saveMeta",
         "core.library.scan",
         "core.library.setIgnored",

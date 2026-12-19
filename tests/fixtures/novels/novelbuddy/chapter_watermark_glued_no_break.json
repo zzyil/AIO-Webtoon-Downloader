@@ -1,0 +1,54 @@
+{
+ "success": true,
+ "data": {
+  "content_type": "novel",
+  "chapter": {
+   "id": "DV97ZBmY",
+   "url": "/titles/X08AX2po-only-i-level-up/DV97ZBmY-chapter-1",
+   "name": "Chapter 1",
+   "slug": "chapter-1",
+   "views": 422,
+   "comments_count": 0,
+   "updated_at": "2023-02-27T12:04:01.000Z",
+   "number": 1,
+   "cv": 1797518595318,
+   "content": "\n<p> </p>Chapter 1: Chapter 1: Prologue<p></p><p> The lamp on.\n</p><p> The table burned low while.\n</p><p> A grey cat slept near the old.\n</p><p> Window and rain fell over quiet fields until morning came with bread tea.\n</p><p> And small talk the lamp on the table burned low while a grey cat.\n</p> <p> ***\n</p><p> ***\n</p><p> “......”\n</p><p> ***\n</p><p> “....”\n</p><p> “....”\n</p> <p> Slept near the old window and rain.\n</p><p> “Fell over quiet fields.”\n</p><p> &lt; Chapter 1 &gt; Fin.𝙛𝙧𝙚𝒆𝘸𝚎𝙗𝒏oν𝙚𝘭.𝐜𝒐m</p> \n",
+   "summary": "(filler)",
+   "word_count": 67,
+   "reading_time_minutes": 12
+  },
+  "title": {
+   "id": "X08AX2po",
+   "url": "/titles/X08AX2po-only-i-level-up",
+   "name": "Only I Level Up",
+   "slug": "only-i-level-up",
+   "status": "Completed",
+   "authors": [
+    {
+     "name": "Jang Sung-lak",
+     "slug": "jang-sung-lak"
+    },
+    {
+     "name": "Chugong",
+     "slug": "chugong"
+    },
+    {
+     "name": "추공",
+     "slug": "추공"
+    }
+   ]
+  },
+  "next_chapter": {
+   "id": "9j81BvYX",
+   "url": "/titles/X08AX2po-only-i-level-up/9j81BvYX-chapter-2",
+   "name": "Chapter 2",
+   "slug": "chapter-2",
+   "updated_at": "2020-09-15T18:04:15.000Z",
+   "number": 2,
+   "cv": 1797518595318
+  },
+  "previous_chapter": null,
+  "latest_comments": []
+ },
+ "message": "Chapter details retrieved successfully"
+}

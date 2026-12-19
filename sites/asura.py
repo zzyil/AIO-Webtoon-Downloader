@@ -29,6 +29,11 @@ class AsuraSiteHandler(BaseSiteHandler):
     _BASE_URL = "https://asurascans.com"
     _COMICS_HREF_RE = re.compile(r"^/comics/[a-z0-9\-]+/?$")
 
+    def novel_source(self):
+        from novels.sources.asura import AsuraNovels
+
+        return AsuraNovels()
+
     def configure_session(self, scraper, args) -> None:
         if "Referer" not in scraper.headers:
             scraper.headers.update(

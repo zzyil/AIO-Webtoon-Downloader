@@ -1,0 +1,54 @@
+{
+ "success": true,
+ "data": {
+  "content_type": "novel",
+  "chapter": {
+   "id": "YXQkL06D",
+   "url": "/titles/WAY3xDyr-lord-of-the-mysteries/YXQkL06D-chapter-1432-while-1432-bonus-chapter-a-grey-2",
+   "name": "Chapter 1432-While - 1432 Bonus Chapter: A Grey (2)",
+   "slug": "chapter-1432-while-1432-bonus-chapter-a-grey-2",
+   "views": 13725,
+   "comments_count": 0,
+   "updated_at": "2023-02-26T14:04:38.000Z",
+   "number": 1432,
+   "cv": 1797562660612,
+   "content": "<p>1432 Bonus Chapter: The Table (2)</p><br /><p>The lamp on the table.</p><br /><p>“Burned low while.”</p><br /><p>“A grey cat slept near the old window and rain fell over quiet fields.”</p><br /><br /><p>…</p><br /><br /><p>…</p><br /><br /><p>“Until morning came with bread tea and small talk the lamp on the table.”</p><br /><p>“Burned low while a grey cat slept near the old window and rain fell.”</p><br /><p>Thank you for reading on ReadNovelFull.com</p><br />",
+   "summary": "(filler)",
+   "word_count": 64,
+   "reading_time_minutes": 10
+  },
+  "title": {
+   "id": "WAY3xDyr",
+   "url": "/titles/WAY3xDyr-lord-of-the-mysteries",
+   "name": "Lord of the Mysteries",
+   "slug": "lord-of-the-mysteries",
+   "status": "Completed",
+   "authors": [
+    {
+     "name": "Cuttlefish That Loves Diving",
+     "slug": "cuttlefish-that-loves-diving"
+    },
+    {
+     "name": "爱潜水的乌贼",
+     "slug": "爱潜水的乌贼"
+    },
+    {
+     "name": "Cuttlefish That Loves Diving",
+     "slug": "cuttlefish-that-loves-diving"
+    }
+   ]
+  },
+  "next_chapter": null,
+  "previous_chapter": {
+   "id": "DV9mLBvY",
+   "url": "/titles/WAY3xDyr-lord-of-the-mysteries/DV9mLBvY-chapter-1431-1431-bonus-chapter-grey-cat-1",
+   "name": "Chapter 1431 - 1431 Bonus Chapter: Grey Cat (1)",
+   "slug": "chapter-1431-1431-bonus-chapter-grey-cat-1",
+   "updated_at": "2023-02-26T14:04:36.000Z",
+   "number": 1431,
+   "cv": 1797562660612
+  },
+  "latest_comments": []
+ },
+ "message": "Chapter details retrieved successfully"
+}

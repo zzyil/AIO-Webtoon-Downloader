@@ -1,7 +1,5 @@
-"""The small parts of the prose engine: the cleaner, matching a fresh chapter list
-with the known one, chapters waiting on disk, the locks, the atsu.moe reader, and
-how --chapters is read. The atsu.moe answers are written by hand in the shape the
-API had on 2026-12-18.
+"""The small parts of the prose engine: matching a fresh chapter list with the known
+one, chapters waiting on disk, the locks, and how --chapters is read.
 """
 from __future__ import annotations
 
@@ -9,118 +7,16 @@ import json
 import random
 import subprocess
 import sys
-from types import SimpleNamespace
 
 import pytest
 
-from novels import clean, identity, locks, run
+from novels import identity, locks, run
 from novels import text as T
 from novels.pending import Pending
-from novels.sources import BadBody, Net, SourceError
-from novels.sources.atsu import AtsuNovels, to_blocks
 
 
 def p(text, kind="", marks=()):
     return ["p", kind, text, [list(m) for m in marks]]
-
-
-STORY = [p(f"Sentence {n} of a story that goes on for a good while and says many things.") for n in range(60)]
-
-
-def cleaned(blocks, title="Chapter 767: The Birth (1)", **kw):
-    out, removed, flags = clean.clean(blocks, title, **kw)
-    return [b[2] for b in out], removed, flags
-
-
-# -- cleaner --------------------------------------------------------------------
-
-@pytest.mark.parametrize("line", ["Chapter 767: The Birth (1)", "<The Birth (1)>", "The Birth (1)"])
-def test_the_title_is_not_repeated_in_the_text(line):
-    out, removed, _ = cleaned([p(line), *STORY])
-    assert out == [b[2] for b in STORY] and removed == [["title", line]]
-
-
-@pytest.mark.parametrize("lines", [["TCF 767", "<The Birth (1)>"], ["The Birth (1)", "TCF 767"],
-                                   ["Chapter 767: The Birth (1)", "TCF 767", "The Birth (1)"]])
-def test_a_title_over_several_lines_goes_with_them(lines):
-    assert cleaned([*map(p, lines), *STORY])[0] == [b[2] for b in STORY]
-
-
-@pytest.mark.parametrize("title,lines", [
-    ("Chapter 12: Help Me", ["\u201cHelp me!\u201d"]), ("Chapter 12: Run Away", ["Run away!", "Run away!!", "Run away..."]),
-    ("Chapter 5: The Trial", ["DAY 5"]), ("Chapter 100: The Dungeon", ["HP 100"]), ("Chapter 3: Rain", ["Rain", "Rain"])])
-def test_a_story_that_opens_with_its_title_keeps_its_lines(title, lines):
-    out, _removed, _ = cleaned([*map(p, lines), *STORY], title)
-    assert out[-len(STORY) - (1 if lines[0] == lines[-1] and len(lines) > 1 else len(lines))] == lines[0]
-
-
-@pytest.mark.parametrize("line", [
-    "He turned to the advanced chapters on sword intent and began to read.",
-    "The captain pinned the new posting schedule to the barracks door.",
-    "\u201cThe release schedule was moved up,\u201d the producer said.",
-    "He typed the address the stalker had sent him, discord.gg/raven, and waited.",
-    "T/N: The pun here is on the moon. A longer explanation is on our discord.gg/abc server.",
-    "Translator\u2019s note: thank you Anna (patreon.com/x) for checking our Latin."])
-def test_a_story_or_a_note_that_sounds_like_a_promo_stays(line):
-    out, removed, _ = cleaned([p(line), *STORY, p(line)])
-    assert out.count(line) == 2 and not removed
-
-
-@pytest.mark.parametrize("line", [
-    "Support us at patreon.com/abc to read ahead.", "discord.gg/abc", "Posting schedule: every day at 10 GMT",
-    "Advanced chapters are available on our website!", "Read the latest chapters at site.com"])
-def test_a_promo_goes(line):
-    assert cleaned([*STORY, p(line)])[1] == [["promo", line]]
-
-
-def test_error_pages_and_chapters_called_like_one():
-    assert all(map(clean.is_junk_title, ["Error 404 - Page Not Found.", "404", "Page not found", "404 Not Found"]))
-    assert not any(map(clean.is_junk_title, ["Chapter 3: Error 404", "", "Page Not Found in the Book", "Chapter 404"]))
-
-
-def test_page_footers_by_their_numbers():
-    foot = " Somebody | uploads.com"
-    texts = ["One. 7" + foot, "8" + foot + " starts the page", "cut in the mid9" + foot, "OceanofPDF.com", "In February 2021" + foot,
-             "Last." + foot]
-    out = clean.clean([p(t) for t in texts], "Volume 1", site="atsumaru", volume=True)[0]
-    assert [b[2] for b in out] == ["One.", "starts the page", "cut in the mid", "In February 2021", "Last."]
-
-
-def test_headings_in_the_notes_at_the_end_are_no_contents():
-    bold = lambda t: p(t, marks=[[0, len(t), "b"]])  # noqa: E731
-    out = clean.clean([*STORY, bold("Chapter 1: A"), p("note"), bold("Chapter 2: B")], "Volume 1", volume=True)[0]
-    assert not [b for b in out if b[0] == "h"]
-    out = clean.clean([bold("Chapter 1: A"), *STORY, bold("Chapter 2: B"), *STORY], "Volume 1", volume=True)[0]
-    assert len([b for b in out if b[0] == "h"]) == 2
-
-
-@pytest.mark.parametrize("line", ["Chapter", "TCF 76", "The Birth of a nation was long.", "767"])
-def test_a_first_line_that_is_not_the_title_stays(line):
-    assert cleaned([p(line), *STORY])[0][0] == line
-
-
-def test_promos_go_only_from_the_edges_and_are_kept_on_record():
-    line = "Join us at discord.gg/abc for more."
-    out, removed, _ = cleaned([*STORY[:30], p(line), *STORY[30:], p(line)])
-    assert out.count(line) == 1 and removed == [["promo", line]]
-
-
-@pytest.mark.parametrize("line", ["T/N: a pun on the word for moon.", "Translator: A  Editor: B", "I hate F**k ups", "* * *"])
-def test_notes_credits_and_odd_lines_stay(line):
-    assert cleaned([*STORY, p(line)])[0][-1] == line
-
-
-def test_a_cleaner_that_would_take_too_much_takes_nothing():
-    long = "Read the latest chapters at site.com " + "and then we walked home together in the rain " * 8
-    out, removed, flags = cleaned([*STORY[:20], p(long)])
-    assert out[-1] == long and removed == [] and flags
-
-
-def test_a_page_footer_glued_to_a_sentence_is_cut_off_with_its_marks():
-    text = "She spoke to them. 47 Somebody | uploads.com"
-    out, removed, _ = clean.clean([p(text, marks=[[0, 3, "i"], [4, len(text), "b"]])], "Volume 1", site="atsumaru", volume=True)
-    assert out[0][2] == "She spoke to them." and out[0][3] == [[0, 3, "i"], [4, 18, "b"]] and removed[0][0] == "site tail"
-    assert cleaned([p(text)], site="other")[0] == [text]
 
 
 # -- the fresh list against the known one ------------------------------------------
@@ -254,72 +150,6 @@ def test_a_lock_holds_against_another_process(tmp_path):
             assert other() == "locked"
         assert other() == "locked"
     assert other() == "got"
-
-
-# -- atsu.moe --------------------------------------------------------------------------
-
-CHAPTER = {"paragraphs": ["One \U0001f600 two three", "[Level up]", "* * *"], "kinds": ["", "system"],
-           "marks": [{"at": 0, "from": 7, "to": 10, "style": "i"}, {"at": 9, "from": 0}, {"at": "x"}],
-           "images": [{"at": 1, "key": "/novels/a.avif", "alt": "A"}, {"at": 99, "key": "static/z.avif"}], "wordCount": 9}
-
-
-def test_atsu_text_marks_kinds_and_pictures():
-    assert to_blocks(CHAPTER) == [
-        ["p", "", "One \U0001f600 two three", [[6, 9, "i"]]],  # the site counts an emoji as two
-        ["img", "https://cdn.atsu.moe/static/novels/a.avif", "A", ""],
-        ["p", "system", "[Level up]", []], ["p", "", "* * *", []],
-        ["img", "https://cdn.atsu.moe/static/z.avif", "", ""]]
-
-
-def test_an_atsu_picture_at_an_odd_place_does_not_cost_the_chapter():
-    out = to_blocks({"paragraphs": ["a"], "images": [{"at": "0", "key": "a"}, {"at": {"x": 1}, "key": "b"}, {"at": None, "key": "c"}]})
-    assert [b[1][-1:] for b in out if b[0] == "img"] == ["a", "c", "b"]
-
-
-@pytest.mark.parametrize("text,want", [
-    ("*Source: Yen Press, Vol. 1*", "Source: Yen Press, Vol. 1"), ("a [Spanish](https://x.y/z_(b)) b", "a Spanish b"),
-    ("What the F**k is *this* and F**k", "What the F**k is this and F**k"), ("**Bold** 2 * 3 * 4", "Bold 2 * 3 * 4")])
-def test_a_synopsis_loses_its_markdown_only(text, want):
-    from novels.sources.atsu import _plain
-    assert _plain(text) == want
-
-
-def test_an_atsu_chapter_cut_short_is_refused():
-    with pytest.raises(BadBody, match="cut short"):
-        to_blocks({"paragraphs": ["a few words"], "wordCount": 900})
-
-
-def _net(answers):
-    def request(url):
-        path = url.split("/api/")[1].split("?")[0]
-        status, payload = answers[path]
-        return SimpleNamespace(status_code=status, text=str(payload), content=b"", json=lambda: payload)
-    return Net(request)
-
-
-def test_an_atsu_series_and_its_translations():
-    def row(i, group, index, title):
-        return {"id": i, "scanlationMangaId": group, "index": index, "title": title, "number": 1.5}
-    listed = {"chapters": [row("B", "g1", 2, " Chapter\ufe0f  2 "), row("b", "g1", 1, ""), row("-c", "g2", 1, "X"), {"no": "id"}]}
-    page = {"mangaPage": {"title": "A Tale (Volume)", "medium": "Novel", "synopsis": "**Bold** one", "poster": {"image": "posters/x.jpg"},
-                          "authors": [{"name": "W", "type": "Author"}, {"name": "D", "type": "Artist"}],
-                          "genres": [{"name": "Drama", "weight": "Unweighted"}, {"name": "Cook", "weight": "Incidental"}],
-                          "scanlators": [{"id": "g1", "name": "One"}]}}
-    net = _net({"manga/page": (200, page), "manga/allChapters": (200, listed)})
-    src = AtsuNovels()
-    s = src.series("https://atsu.moe/manga/aB-1", net)
-    assert (s.id, s.form, s.authors, s.tags, s.description) == ("aB-1", "light_novel", ["W"], ["Drama"], "Bold one")
-    assert s.cover == "https://cdn.atsu.moe/static/posters/x.jpg"
-    assert [(e.id, e.name, e.count) for e in s.editions] == [("g1", "One", 2), ("g2", "g2", 1)]
-    assert [(u["sid"], u["label"], u["volume"]) for u in src.units(s, "g1", net)] == [
-        ("b", "Chapter 1", "Chapter 1"), ("B", "Chapter 2", "Chapter 2")]
-
-
-@pytest.mark.parametrize("answer", [(404, "Chapter not found"), (200, {}), (200, []), (503, "busy")])
-def test_an_atsu_answer_that_is_no_chapter_is_an_error_not_a_chapter(answer):
-    s = SimpleNamespace(id="m")
-    with pytest.raises(SourceError):
-        AtsuNovels().text(s, {"sid": "c"}, _net({"read/novelChapter": answer}))
 
 
 # -- --chapters and names ------------------------------------------------------------------

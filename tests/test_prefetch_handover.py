@@ -190,7 +190,7 @@ def _requests(label, site="primaryfake"):
     return out
 
 
-def _until(cond, seconds=10):
+def _until(cond, seconds=60):  # only a hang gets there; 10 s was too short on a busy machine
     deadline = time.monotonic() + seconds
     while not cond():
         assert time.monotonic() < deadline

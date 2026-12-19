@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from typing import Any, Dict, Iterable, List, Optional
 
+from novels.sources import registry as novel_sites
+
 from .base import BaseSiteHandler
+from .novel_only import NovelOnlySiteHandler
 from .atsumaru import AtsumaruSiteHandler
 from .asura import AsuraSiteHandler
 from .artlapsa import ArtlapsaSiteHandler
@@ -57,10 +60,10 @@ from .manhuaus import ManhuaUSSiteHandler
 #
 # All three pull in `cryptography` (mangareader additionally imports Pillow).
 # On desktop those always resolve, so this block is a no-op and the registry
-# stays at the documented REGISTERED: 303 / BASE: 42.
+# keeps its full count.
 #
 # WHY GUARD AT ALL: every import in this file runs before `_BASE_HANDLERS` is
-# built, so ONE missing wheel takes down the ENTIRE registry — all 303 domains
+# built, so ONE missing wheel takes down the ENTIRE registry — every site
 # — rather than the 3 sites that actually need it. That is a real platform, not
 # a hypothetical: Android via Chaquopy is the live case.
 #
@@ -229,6 +232,7 @@ _REGISTERED_HANDLERS: Iterable[BaseSiteHandler] = tuple(
     list(_BASE_HANDLERS)
     + _MANGATHEMESIA_HANDLERS
     + _build_madara_extras_skipping_dups()
+    + [NovelOnlySiteHandler(_site) for _site in novel_sites.SITES if _site.only]
 )
 
 
@@ -273,40 +277,45 @@ def iter_search_capable_handlers() -> Iterable[BaseSiteHandler]:
 
 
 def novel_sources() -> Iterable[tuple]:
-    """(handler, its novel_source()) of every site that has novels."""
+    """(handler, its novel_source()) of every site whose novels can be had."""
     for handler in _REGISTERED_HANDLERS:
         source = handler.novel_source()
-        if source is not None:
+        if source is not None and source.built:
             yield handler, source
 
 
 def handler_capabilities() -> List[Dict[str, Any]]:
     """What each registered handler can do, for UIs that adapt to the site.
 
-    One row per handler: name, display_name, domains, and these capability
-    flags:
+    One row per handler: name, display_name, domains, and these capabilities:
       search:  overrides BaseSiteHandler.search
       volumes: overrides get_volumes (native volume releases; see
                BaseSiteHandler.supports_volumes)
-      novels:  overrides novel_source; a link there may lead to a novel
-    Every flag is DERIVED from the code by an override check, never declared,
-    so a UI can't offer something a handler doesn't implement.
+      novels:  which links there lead to a novel: "only" (all), "path" (those below
+               novel_path), "maybe" (known when the page is read), or None. Twin of
+               the rule: novels/sources/registry.py is_novel_link
+    Each is DERIVED from the code, never declared, so a UI can't offer something a
+    handler doesn't implement: the flags by an override check, `novels` from the
+    handlers that novel_sources() gives.
 
     Readers: aio-dl.py --site-capabilities (the app core caches it per session;
     grep site-capabilities in aio_core/ops.py) and api.py /api/handlers.
     """
     rows: List[Dict[str, Any]] = []
     base_search = BaseSiteHandler.search
+    novels = {id(handler): novel_sites.BY_NAME.get(source.site) for handler, source in novel_sources()}
     for handler in _REGISTERED_HANDLERS:
         cls = type(handler)
+        site = novels.get(id(handler))
         rows.append(
             {
                 "name": getattr(handler, "name", None),
-                "display_name": getattr(handler, "display_name", None),
+                "display_name": getattr(handler, "display_name", None) or (site.label if site else None),
                 "domains": list(getattr(handler, "domains", ()) or ()),
                 "search": cls.search is not base_search,
                 "volumes": cls.supports_volumes(),
-                "novels": cls.novel_source is not BaseSiteHandler.novel_source,
+                "novels": site.links if site else None,
+                "novel_path": (site.path or None) if site else None,
             }
         )
     return rows

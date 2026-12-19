@@ -29,7 +29,7 @@ from typing import Any, List, Optional
 from urllib.parse import quote, urlencode, urlparse
 
 from novels.search import Hit
-from novels.sources import BadBody, Edition, LIGHT, Net, Series, Source, SourceError, UNKNOWN
+from novels.sources import BadBody, Edition, LIGHT, Net, Page, Rules, Series, Source, SourceError, UNKNOWN
 
 _API = "https://atsu.moe/api"
 _STATIC = "https://cdn.atsu.moe/static/"
@@ -64,8 +64,17 @@ def _plain(markdown: str) -> str:
     return re.sub(r"(?<![\w*])(\*{1,3})(?=[^\s*])([^*\n]*[^\s*])\1(?![\w*])", r"\2", s)
 
 
+# An uploader's page footer on volumes made from a PDF, glued to the end of a page's last
+# paragraph or to the start of the next: "... spoke. 7 Name | site.com". The number is the
+# page's only when it fits the page before (novels/clean.py _tails).
+_FOOTER = r"(?P<page>\d{1,4})? ?(?P<name>\b[^\W\d]\w* \| [\w-]+\.com)"
+
+
 class AtsuNovels(Source):
     site = "atsumaru"
+    keeps = frozenset({"italics", "pictures", "count"})
+    rules = Rules(lines=(re.compile(r"\W*oceanofpdf\.com\W*"),),
+                  tails=(re.compile(rf"\s*{_FOOTER}$"), re.compile(rf"^{_FOOTER}(?:\s+|$)")))
 
     def _id(self, url: str) -> str:
         parts = [p for p in urlparse(url).path.split("/") if p]
@@ -142,20 +151,18 @@ class AtsuNovels(Source):
             out.append({"sid": str(r["id"]), "label": label, "volume": label if series.form == LIGHT else "", "state": "open"})
         return out
 
-    def text(self, series: Series, row: dict, net: Net) -> list:
+    def text(self, series: Series, row: dict, net: Net) -> Page:
         data = net.json(f"{_API}/read/novelChapter?mangaId={quote(series.id, safe='')}&chapterId={quote(row['sid'], safe='')}")
         c = data.get("readNovelChapter") if isinstance(data, dict) else None
         if not isinstance(c, dict) or not isinstance(c.get("paragraphs"), list):
             raise BadBody("atsu.moe returned no text")
-        return to_blocks(c)
+        want = c.get("wordCount")
+        # Equal to the words of the paragraphs on every sample.
+        return Page(to_blocks(c), stated=want if isinstance(want, int) else None)
 
 
 def to_blocks(c: dict) -> list:
     paragraphs = [p if isinstance(p, str) else "" for p in c["paragraphs"]]
-    n, want = sum(len(p.split()) for p in paragraphs), c.get("wordCount")
-    # Equal on every sample; a few words either way is another idea of a space.
-    if isinstance(want, int) and n < want * 0.98 - 5:
-        raise BadBody(f"the chapter arrived cut short ({n} of {want} words)")
     kinds = c.get("kinds") if isinstance(c.get("kinds"), list) else []
     marks: dict = {}
     for m in _rows(c.get("marks")):

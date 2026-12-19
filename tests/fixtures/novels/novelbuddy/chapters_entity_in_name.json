@@ -1,0 +1,30 @@
+{
+ "success": true,
+ "data": {
+  "chapters": [
+   {
+    "id": "DVdB0Om8",
+    "url": "/titles/6DQkPzA8-mtl-weibo-teaser/DVdB0Om8-chapter-1-low-while",
+    "name": "Chapter 1: Low While",
+    "slug": "chapter-1-low-while",
+    "views": 0,
+    "comments_count": 0,
+    "updated_at": "2026-08-20T14:13:14.000Z",
+    "number": 1,
+    "cv": 1787235194759
+   },
+   {
+    "id": "DMABwzJD",
+    "url": "/titles/6DQkPzA8-mtl-weibo-teaser/DMABwzJD-chapter-1-burned-low-while",
+    "name": "Chapter 1: Burned&#039; Low While",
+    "slug": "chapter-1-burned-low-while",
+    "views": 0,
+    "comments_count": 0,
+    "updated_at": "2026-08-20T14:13:14.000Z",
+    "number": 1,
+    "cv": 1787235194759
+   }
+  ]
+ },
+ "message": "Chapter list retrieved successfully"
+}

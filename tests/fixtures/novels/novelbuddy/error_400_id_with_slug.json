@@ -1,0 +1,14 @@
+{
+ "success": false,
+ "message": "Title ID must contain only alphanumeric characters",
+ "errors": [
+  "Title ID must contain only alphanumeric characters"
+ ],
+ "details": [
+  {
+   "field": "title_sqid",
+   "message": "Title ID must contain only alphanumeric characters",
+   "value": "WAY3xDyr-lord-of-the-mysteries"
+  }
+ ]
+}

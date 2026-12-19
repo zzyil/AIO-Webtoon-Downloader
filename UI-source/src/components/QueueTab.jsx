@@ -106,14 +106,14 @@ function itemAbbr(dl) {
 
 const isNovel = (dl) => dl?.progress?.itemKind === "novel" || !!dl?.args?.novel;
 
-// args.novel (aio_core/recipe.py novel_display_args): {local, units, layout, edition}.
+// args.novel (aio_core/recipe.py novel_display_args): {local, units, layout, edition, answers}.
 function NovelBadges({ novel }) {
   if (!novel) return null;
   const chip = (text) => <Badge variant="secondary" className="max-w-[24rem]"><span className="truncate">{text}</span></Badge>;
   return (
     <>
       {chip("Novel")}
-      {novel.local && chip(novel.layout ? `Files: ${filesText(novel.layout)}` : "Finish the book")}
+      {novel.local && chip(novel.layout ? `Files: ${filesText(novel.layout)}` : novel.answers ? "Your choice of versions" : "Finish the book")}
       {novel.edition && chip(novel.edition)}
       {novel.units != null && chip(`${novel.units} chosen`)}
     </>

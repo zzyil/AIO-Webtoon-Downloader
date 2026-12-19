@@ -424,6 +424,11 @@ def _counted(u: dict) -> Optional[str]:
     return "ignored" if u.get("ignored") else u["is"]
 
 
+# Parts of the counts above, by the engine's `why`: chapters that were locked on the site
+# at the last download, and volumes the site has added text to.
+_PART = {"unlocked": "opened", "grown": "grown"}
+
+
 def _named(units: list) -> list:
     """The chapters a row names: what would be fetched, then what is crossed out."""
     offered = [u for u in units if _offered(u)][:NOVEL_ITEMS]
@@ -452,8 +457,7 @@ def diff_novel(prepared: dict, listing: Any) -> tuple:
     edition = next((e for e in listing.get("editions") or [] if e.get("id") == listing.get("edition")), {})
     novel = {
         **counts,
-        # Of `new`: chapters that were locked on the site at the last download.
-        "opened": sum(1 for u in units if _offered(u) and u.get("why") == "unlocked"),
+        **{part: sum(1 for u in units if _offered(u) and u.get("why") == why) for why, part in _PART.items()},
         "held": int(listing.get("held") or 0), "unproven": int(listing.get("unproven") or 0),
         "unfinished": bool(listing.get("unfinished")), "busy": bool(listing.get("busy")),
         "form": listing.get("form"), "edition": {k: edition.get(k) for k in ("id", "name", "ai")},
@@ -489,8 +493,9 @@ def patch_novel_ignored(row: dict, units: Optional[list], uids: Any, on: bool) -
             novel[_counted(u)] -= 1
             u["ignored"] = on
             novel[_counted(u)] += 1
-            if u.get("why") == "unlocked":
-                novel["opened"] += -1 if on else 1
+            part = _PART.get(u.get("why"))
+            if part:
+                novel[part] = (novel.get(part) or 0) + (-1 if on else 1)
     novel["items"] = _named(units)
     return {**row, "novel": novel, "state": _novel_state(novel)}
 
@@ -571,7 +576,7 @@ def resolve_row(row: dict) -> Optional[dict]:
     if isinstance(novel, dict):
         # What is doubtful, locked or crossed out stays true of it.
         return {**row, "state": "uptodate", "novel": {
-            **novel, "new": 0, "opened": 0, "recheck": 0, "waiting": 0, "unfinished": False,
+            **novel, "new": 0, "opened": 0, "recheck": 0, "grown": 0, "waiting": 0, "unfinished": False,
             "partial": True,  # a chapter restored here later is not "everything new" (lib/novel.js rowPlan)
             "items": [u for u in novel["items"] if not _offered(u)]}}
     return {**{k: v for k, v in row.items() if k not in ("newChapters", "newVolumes")}, "state": "uptodate"}

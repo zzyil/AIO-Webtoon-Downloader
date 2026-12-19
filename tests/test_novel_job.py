@@ -14,7 +14,7 @@ import pytest
 import metadata_editor
 from novels import job, plan, run
 from novels.identity import Synced
-from novels.sources import LIGHT, Edition, Series, SourceError
+from novels.sources import LIGHT, Edition, Page, Series, SourceError
 from novels.store import INDEX, Copy, IndexUnusable, State, Store
 from tests.test_novel_run import HID, Env, chapters, picture  # noqa: F401
 from tests.test_novel_run import env, kill_at  # noqa: F401 - fixture
@@ -177,7 +177,8 @@ def test_waiting_chapters_are_known_again_after_a_new_import(env, capsys):
     data = look(env, capsys)
     assert classes(data)["Chapter 1"] == "waiting" == classes(data)["Chapter 2"] and data["fixed"] == "waiting"
     env.run(order(units=[{"uid": u["uid"], "sid": u["sid"]} for u in data["units"][:3]]))
-    assert env.src.asked == ["Chapter 3"] and env.labels() == chapters(1, 2, 3)
+    # The first two only to compare them with what is waiting (novels/identity.py settle).
+    assert env.src.asked == chapters(1, 2, 3) and env.labels() == chapters(1, 2, 3)
 
 
 def test_errors_of_a_check_are_for_the_app_too(env, capsys):
@@ -421,6 +422,22 @@ def test_lost_pictures_are_named_and_had_again_when_chosen(env, capsys):
     env.run(order(units=[{"uid": u["uid"], "sid": u["sid"]}]))
     assert env.src.asked == ["Chapter 1"]
     assert ["nopic" in x for x in look(env, capsys)["units"]] == [False, True]
+
+
+@pytest.mark.parametrize("worse", ["a picture less", "cut short"])
+def test_a_chapter_asked_for_again_is_not_replaced_by_a_worse_one(env, capsys, worse):
+    two = [["p", "", "word " * 100, []], ["img", "https://volfake.test/pic", "", ""], ["img", "https://volfake.test/gone", "", ""]]
+    env.pics.pop("https://volfake.test/gone", None)
+    env.src.text = lambda *a: [list(b) for b in two]
+    env.run("--chapters", "1")
+    before = (env.folder / env.books()[0]).read_bytes()
+    if worse == "a picture less":
+        del env.pics["https://volfake.test/pic"]
+    else:
+        env.pics["https://volfake.test/gone"] = picture()
+        env.src.text = lambda *a: Page([["p", "", "word " * 94, []], *map(list, two[1:])], stated=100)
+    env.run("--chapters", "1")
+    assert "Yours stays" in capsys.readouterr().out and (env.folder / env.books()[0]).read_bytes() == before
 
 
 def test_chapters_typed_for_a_batch_are_no_places(env):

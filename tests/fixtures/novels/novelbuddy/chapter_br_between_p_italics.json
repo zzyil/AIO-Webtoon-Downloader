@@ -1,0 +1,54 @@
+{
+ "success": true,
+ "data": {
+  "content_type": "novel",
+  "chapter": {
+   "id": "8AXekll2",
+   "url": "/titles/WAY3xDyr-lord-of-the-mysteries/8AXekll2-chapter-1-the",
+   "name": "Chapter 1 - The",
+   "slug": "chapter-1-the",
+   "views": 23700,
+   "comments_count": 23,
+   "updated_at": "2023-02-26T13:30:01.000Z",
+   "number": 1,
+   "cv": 1797562660612,
+   "content": "Chapter 1: The<br /><br /><p><strong>Translator: </strong>The <strong>Editor: </strong>Lamp</p><br /><p><em>On!</em></p><br /><p><em>The table!</em></p><br /><p><em>Burned low while a grey!</em></p><br /><p>Cat slept near the old window and rain fell over quiet fields until morning!</p><br /><p>Came with bread tea and small talk the lamp on the table burned low.</p><br /><p>While a grey cat slept near the old window and rain fell over quiet.</p><br /><p>Fields until morning came with bread tea and small talk the lamp on the.</p><br />",
+   "summary": "(filler)",
+   "word_count": 71,
+   "reading_time_minutes": 9
+  },
+  "title": {
+   "id": "WAY3xDyr",
+   "url": "/titles/WAY3xDyr-lord-of-the-mysteries",
+   "name": "Lord of the Mysteries",
+   "slug": "lord-of-the-mysteries",
+   "status": "Completed",
+   "authors": [
+    {
+     "name": "Cuttlefish That Loves Diving",
+     "slug": "cuttlefish-that-loves-diving"
+    },
+    {
+     "name": "爱潜水的乌贼",
+     "slug": "爱潜水的乌贼"
+    },
+    {
+     "name": "Cuttlefish That Loves Diving",
+     "slug": "cuttlefish-that-loves-diving"
+    }
+   ]
+  },
+  "next_chapter": {
+   "id": "Yeob9dg2",
+   "url": "/titles/WAY3xDyr-lord-of-the-mysteries/Yeob9dg2-chapter-2-on",
+   "name": "Chapter 2 - On",
+   "slug": "chapter-2-on",
+   "updated_at": "2023-02-26T13:30:01.000Z",
+   "number": 2,
+   "cv": 1797562660612
+  },
+  "previous_chapter": null,
+  "latest_comments": []
+ },
+ "message": "Chapter details retrieved successfully"
+}

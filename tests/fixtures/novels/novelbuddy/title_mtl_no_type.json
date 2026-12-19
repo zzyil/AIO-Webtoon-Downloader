@@ -1,0 +1,201 @@
+{
+ "success": true,
+ "data": {
+  "title": {
+   "id": "MDoaLQ8v",
+   "url": "/titles/MDoaLQ8v-mtl-reverend-insanity-gu-daoist-master",
+   "name": "MTL - Reverend Insanity (Gu Daoist Master)",
+   "alt_names": [
+    {
+     "name": "蛊真人"
+    },
+    {
+     "name": "Gu Daoist Master"
+    }
+   ],
+   "alt_name": "蛊真人",
+   "slug": "mtl-reverend-insanity-gu-daoist-master",
+   "cover": "https://rs.novelbuddy.me/covers/mtl-reverend-insanity-gu-daoist-master.webp",
+   "summary": "<p>Filler synopsis, first paragraph.</p>\n<p>Second &amp; last.</p>",
+   "status": "Hiatus",
+   "content_rating": null,
+   "rating": 5,
+   "stats": {
+    "views": 338942,
+    "day_views": 0,
+    "week_views": 0,
+    "month_views": 0,
+    "bookmarks_count": 10,
+    "comments_count": 1,
+    "manga_only_comments_count": 1,
+    "chapters_count": 2378,
+    "ratings_count": 4,
+    "reviews_count": 4
+   },
+   "updated_at": "2023-02-27T08:08:08.000Z",
+   "release_date": null,
+   "cv": 1797556796119,
+   "genres": [
+    {
+     "name": "Action",
+     "slug": "action",
+     "titles_count": 11224
+    },
+    {
+     "name": "Adventure",
+     "slug": "adventure",
+     "titles_count": 9457
+    },
+    {
+     "name": "Fantasy",
+     "slug": "fantasy",
+     "titles_count": 21756
+    },
+    {
+     "name": "Martial Arts",
+     "slug": "martial-arts",
+     "titles_count": 2543
+    },
+    {
+     "name": "Mature",
+     "slug": "mature",
+     "titles_count": 1990
+    },
+    {
+     "name": "Psychological",
+     "slug": "psychological",
+     "titles_count": 779
+    },
+    {
+     "name": "Xianxia",
+     "slug": "xianxia",
+     "titles_count": 1889
+    }
+   ],
+   "authors": [
+    {
+     "name": "Gu Zhen Ren",
+     "slug": "gu-zhen-ren"
+    }
+   ],
+   "artists": [],
+   "themes": [],
+   "demographics": [],
+   "formats": [],
+   "type": null,
+   "latest_chapters": [
+    {
+     "id": "DV9pm1zY",
+     "url": "/titles/MDoaLQ8v-mtl-reverend-insanity-gu-daoist-master/DV9pm1zY-section-367-3-low-while-a-grey",
+     "name": "~ Section 367: 3 Low While A Grey!",
+     "slug": "section-367-3-low-while-a-grey",
+     "updated_at": "2023-02-27T08:08:08.000Z",
+     "number": null,
+     "cv": 1797556796119
+    },
+    {
+     "id": "81xJlLP2",
+     "url": "/titles/MDoaLQ8v-mtl-reverend-insanity-gu-daoist-master/81xJlLP2-section-366-a-grey",
+     "name": "~ Section 366: A Grey",
+     "slug": "section-366-a-grey",
+     "updated_at": "2023-02-27T08:08:08.000Z",
+     "number": null,
+     "cv": 1797556796119
+    }
+   ],
+   "tags": [
+    {
+     "name": "Ability Steal",
+     "slug": "ability-steal"
+    },
+    {
+     "name": "Academy",
+     "slug": "academy"
+    },
+    {
+     "name": "Acting",
+     "slug": "acting"
+    },
+    {
+     "name": "Action",
+     "slug": "action"
+    }
+   ],
+   "first_chapter": {
+    "id": "DM9pmgpD",
+    "url": "/titles/MDoaLQ8v-mtl-reverend-insanity-gu-daoist-master/DM9pmgpD-section-1-cat-slept-near-the-old-window-and-rain-fell",
+    "name": "~ Section 1: Cat Slept Near The Old Window And Rain Fell",
+    "slug": "section-1-cat-slept-near-the-old-window-and-rain-fell",
+    "updated_at": "2023-02-27T07:39:27.000Z",
+    "number": null,
+    "cv": 1797556796119
+   },
+   "is_new": false,
+   "is_hot": false,
+   "is_adult": false,
+   "cover_censored": false,
+   "trackers": [],
+   "redirect_slug": null,
+   "content_version": 1797556796119,
+   "first_chapter_updated_at": "2023-02-27T07:39:27.000Z",
+   "volumes": [],
+   "rating_stats": {
+    "average": 0,
+    "total": 0,
+    "distribution": [
+     {
+      "rating": 5,
+      "count": 0,
+      "percentage": 0
+     },
+     {
+      "rating": 4,
+      "count": 0,
+      "percentage": 0
+     },
+     {
+      "rating": 3,
+      "count": 0,
+      "percentage": 0
+     },
+     {
+      "rating": 2,
+      "count": 0,
+      "percentage": 0
+     },
+     {
+      "rating": 1,
+      "count": 0,
+      "percentage": 0
+     }
+    ]
+   },
+   "chapters": [
+    {
+     "id": "DV9pm1zY",
+     "url": "/titles/MDoaLQ8v-mtl-reverend-insanity-gu-daoist-master/DV9pm1zY-section-367-3-low-while-a-grey",
+     "name": "~ Section 367: 3 Low While A Grey!",
+     "slug": "section-367-3-low-while-a-grey",
+     "views": 137,
+     "comments_count": 0,
+     "updated_at": "2023-02-27T08:08:08.000Z",
+     "number": 2398,
+     "cv": 1797556796119
+    },
+    {
+     "id": "81xJlLP2",
+     "url": "/titles/MDoaLQ8v-mtl-reverend-insanity-gu-daoist-master/81xJlLP2-section-366-a-grey",
+     "name": "~ Section 366: A Grey",
+     "slug": "section-366-a-grey",
+     "views": 125,
+     "comments_count": 0,
+     "updated_at": "2023-02-27T08:08:08.000Z",
+     "number": 2397,
+     "cv": 1797556796119
+    }
+   ]
+  },
+  "latest_comments": []
+ },
+ "message": "Manga details retrieved successfully"
+}

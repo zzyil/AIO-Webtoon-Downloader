@@ -1,0 +1,9 @@
+{
+ "success": false,
+ "message": "Resource not found",
+ "code": "NOT_FOUND",
+ "errors": [
+  "Resource not found"
+ ],
+ "timestamp": "2026-12-19T11:46:12.589Z"
+}

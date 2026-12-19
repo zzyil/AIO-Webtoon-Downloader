@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useDownloader } from "@/hooks/useDownloader";
+import { useNovelQuestions } from "@/hooks/useNovelQuestions";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useDeviceSync } from "@/hooks/useDeviceSync";
 import DownloadTab from "@/components/DownloadTab";
@@ -10,6 +11,7 @@ import SettingsTab from "@/components/SettingsTab";
 import LibraryTab from "@/components/LibraryTab";
 import ResumeBar from "@/components/ResumeBar";
 import ConfirmQuitDialog from "@/components/ConfirmQuitDialog";
+import NovelQuestions from "@/components/novels/NovelQuestions";
 import CoreStatusBanner from "@/components/CoreStatusBanner";
 import SyncTab from "@/components/sync/SyncTab";
 import ConnectPrompt, { RailBadge } from "@/components/sync/ConnectPrompt";
@@ -57,6 +59,8 @@ export default function App() {
 
   // Central hook that manages all download state and Electron IPC
   const dl = useDownloader();
+  // Longer versions of novel volumes that only the user may take over, asked about over any tab.
+  const choices = useNovelQuestions({ queue: dl.queue, activeDownloads: dl.activeDownloads, onStart: dl.queueDownload });
 
   // Re-scan a library that was already listed when what the scan can see
   // changed: the saved library folder (Android's libraryDir; desktop's
@@ -345,6 +349,7 @@ export default function App() {
               updateCheck={dl.updateCheck}
               syncLibrary={syncLibrary}
               onOpenInSync={openInSync}
+              onNovelDecide={choices.questions.length ? choices.show : undefined}
             />
           )}
           {activeTab === "new" && (
@@ -490,6 +495,7 @@ export default function App() {
           "confirm-quit" push, renders null the rest of the time). Sits outside
           the tab-content area so it overlays whatever tab is open. */}
       <ConfirmQuitDialog />
+      {choices.open && <NovelQuestions questions={choices.questions} onAnswer={choices.answer} onClose={choices.hide} />}
 
       {/* Device Sync connect cards (UI-pass U3): bottom-right over any tab,
           non-blocking. Review lands on the Sync tab's series list for that

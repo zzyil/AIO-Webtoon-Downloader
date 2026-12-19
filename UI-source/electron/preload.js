@@ -30,6 +30,7 @@ const INVOKE_CHANNELS = new Set([
   "quit:cancel",
   "quit:confirm",
   "reinstall-python",
+  "request-attention",
   "retry-setup",
   "save-settings",
   "sync:apply",

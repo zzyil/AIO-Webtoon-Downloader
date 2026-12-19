@@ -1,0 +1,26 @@
+{
+ "novels": [],
+ "pagination": {
+  "page": 1,
+  "per_page": 30,
+  "total": 0,
+  "total_pages": 1,
+  "has_prev": false,
+  "has_next": false
+ },
+ "filters": {
+  "search": "so im a spider so what",
+  "genres_include": [],
+  "genres_exclude": [],
+  "genre_match": "all",
+  "sort": "recent",
+  "status": "all",
+  "ai_generated": "exclude"
+ },
+ "search_info": {
+  "query": "so im a spider so what",
+  "exact_matches": 0,
+  "title_matches": 0,
+  "used_fuzzy": false
+ }
+}

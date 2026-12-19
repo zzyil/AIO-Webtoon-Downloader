@@ -34,6 +34,7 @@ from typing import Any, Callable, Optional
 
 from .. import jsval
 from .covers import CoverWorker, cleanup_orphan_covers
+from .questions import open_questions
 from .root import library_root
 from .scan import scan_library
 from .writes import LibraryWrites
@@ -62,6 +63,7 @@ class Library:
         w = self.writes
         return {
             "core.library.scan": self._scan_call,
+            "core.library.questions": lambda p: open_questions(self.root()),
             "core.library.setIgnored": lambda p: self._writer.submit(self._set_ignored, p),
             "core.library.saveMeta": lambda p: self._writer.submit(w.save_meta, p),
             "core.library.delete": lambda p: self._writer.submit(w.delete, p),

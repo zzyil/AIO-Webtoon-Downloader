@@ -1421,8 +1421,10 @@ def log_debug(*args, **kwargs):
 
 
 
-def make_request(url: str, scraper):
-    """HTTP GET with retries/backoff + cross-process shared cooldown."""
+def make_request(url: str, scraper, headers: Optional[Dict[str, str]] = None):
+    """HTTP GET with retries/backoff + cross-process shared cooldown. `headers`: for
+    this request only (novels/sources/__init__.py Net)."""
+    extra = {"headers": headers} if headers else {}
     host = urlparse(url).netloc
 
     max_retries = int(globals().get("_HTTP_MAX_RETRIES", 6))
@@ -1437,7 +1439,7 @@ def make_request(url: str, scraper):
 
         try:
             with _net_guard(f"GET {host}"):
-                r = scraper.get(url, timeout=timeout)
+                r = scraper.get(url, timeout=timeout, **extra)
 
             if r.status_code >= 400:
                 txt = ""
@@ -7654,8 +7656,10 @@ def _build_update_children(
     return children
 
 
-def _run_novel(source: Any, args: argparse.Namespace, parser: argparse.ArgumentParser, scraper: Any) -> None:
-    """The prose engine's run (novels/run.py), given the parts of this file it uses."""
+def _run_novel(source: Any, args: argparse.Namespace, parser: argparse.ArgumentParser, scraper: Any,
+               exit_if_check_pending: Callable[[], None] = lambda: None) -> None:
+    """The prose engine's run (novels/run.py), given the parts of this file it uses.
+    `exit_if_check_pending`: main()'s, for a list that could not be read."""
     from novels import run as novel_run
 
     def find_folder(title: str, *, hid: str, root: str, site: str, url: str, series_dir: Optional[str]) -> Optional[str]:
@@ -7696,11 +7700,13 @@ def _run_novel(source: Any, args: argparse.Namespace, parser: argparse.ArgumentP
     try:
         novel_run.main(novel_run.Host(
             # scraper None: a local job, which asks no site for anything.
-            request=lambda url: make_request(url, scraper), emit=_emit, beat=_hb, find_folder=find_folder,
+            request=lambda url, **kw: make_request(url, scraper, **kw), session=scraper, emit=_emit, beat=_hb, find_folder=find_folder,
             claim_folder=claim_folder, rm_tree=rm_tree, parse_size=parse_size, sanitize=sanitize_filename,
             warn_duplicates=lambda folder, **kw: _warn_duplicate_series_folders(os.path.dirname(folder), folder, **kw),
             save_params=save_params, restore_params=restore_params), source, args, args.comic_url)
     except novel_run.Stop as e:
+        if e.code == "novel_failed":  # any other reason is not the site's answer
+            exit_if_check_pending()
         if getattr(args, "list_chapters", False):  # aio_core/library/update_check.py listing_needs_check
             print(json.dumps({"error": e.code, "message": str(e)}))
         _emit("error", code=e.code, message=str(e))
@@ -10052,6 +10058,12 @@ def main():
         "(--split, --keep-chapters, --komikku, or none for one book). Without it a novel keeps its files.",
     )
     p.add_argument(
+        "--replace-longer",
+        action="store_true",
+        help="Novels only: when the site has a longer version of a volume you have, take it. Without this it is "
+        "put aside and yours stays.",
+    )
+    p.add_argument(
         "--novel-job",
         metavar="JSON|@FILE",
         help=argparse.SUPPRESS,  # the app's order for one novel: novels/job.py
@@ -11238,8 +11250,10 @@ def main():
         )
     except NovelNotSupportedError as e:
         novel_source = handler.novel_source()
-        if novel_source is not None:
-            return _run_novel(novel_source, args, p, scraper)
+        if novel_source is not None and novel_source.built:
+            return _run_novel(novel_source, args, p, scraper, _exit_if_check_pending)
+        if getattr(args, "list_chapters", False):  # as _run_novel does
+            print(json.dumps({"error": "novel_unsupported", "message": str(e)}))
         _emit("error", code="novel_unsupported", message=str(e))
         sys.exit(f"[!] {e}")
     except Exception as e:

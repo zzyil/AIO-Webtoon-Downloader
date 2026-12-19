@@ -1,0 +1,38 @@
+{
+ "unknown novel": {
+  "status": 404,
+  "body": {
+   "error": "Novel not found"
+  }
+ },
+ "malformed id": {
+  "status": 400,
+  "body": {
+   "error": "Invalid novel id"
+  }
+ },
+ "uppercase id": {
+  "status": 404,
+  "body": {
+   "error": "Novel not found"
+  }
+ },
+ "unknown chapter": {
+  "status": 404,
+  "body": {
+   "error": "Chapter does not exist"
+  }
+ },
+ "chapter 0": {
+  "status": 400,
+  "body": {
+   "error": "Invalid chapter number"
+  }
+ },
+ "unknown source": {
+  "status": 404,
+  "body": {
+   "error": "Source has no copy of this novel"
+  }
+ }
+}

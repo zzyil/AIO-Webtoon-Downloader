@@ -34,6 +34,9 @@ class Job:
     default_layout: Optional[dict] = None  # the app's setting, for a series that has none yet
     accept_list: bool = False            # the user has seen that the site's list really is this short
     discard: bool = False                # drop chapters waiting in another translation than `edition`
+    # {uid: "replace" | "keep"}, local only: what the user said to the longer versions that a
+    # download has put aside (novels/run.py _ask).
+    answers: Optional[dict] = None
     places: bool = True                  # a --chapters beside this job was typed for this very link
 
 
@@ -64,6 +67,9 @@ def parse(text: str) -> Job:
         for k in ("layout", "default_layout"):
             if getattr(job, k) is not None:
                 setattr(job, k, layout(getattr(job, k)))
+        if job.answers is not None and not (job.local and isinstance(job.answers, dict)
+                                            and set(job.answers.values()) <= {"replace", "keep"}):
+            raise ValueError("unknown answers")
         if job.local and not job.hid:
             raise ValueError("no series named")
         return job

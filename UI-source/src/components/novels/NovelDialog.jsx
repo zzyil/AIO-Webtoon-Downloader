@@ -2,7 +2,7 @@
 // Download options of one novel link: translation, files, chapters.
 //
 // Opened by a novel search result (SearchTab) and by Start on a pasted link of a
-// site that also has novels (DownloadTab). The link is read first, and until the
+// site that has novels (DownloadTab). The link is read first, and until the
 // answer is here nothing starts: the first download settles the translation and the
 // files. "Start now" takes the app's choices instead (user decision 2026-12-18). A
 // link that turns out to be a comic (a "novel" of scanned pages) goes back to the
@@ -18,17 +18,18 @@ import { AlertTriangle, Download, Loader2 } from "lucide-react";
 import { Badge, Button, Checkbox } from "@/components/ui/primitives";
 import { Dialog } from "@/components/ui/overlay";
 import { cn } from "@/lib/utils";
-import { count, filesText, jobUnits, novelFiles, novelRecipe, offered } from "@/lib/novel";
+import { askable, count, filesText, listNotes, listPlan, novelFiles, novelRecipe, offered } from "@/lib/novel";
 import ListError from "./ListError";
 import NovelFiles from "./NovelFiles";
-import UnitPicker from "./UnitPicker";
+import UnitPicker, { AskHint } from "./UnitPicker";
 import { useNovelListing } from "./useNovelListing";
 
 export default function NovelDialog({ url, title, settings, onClose, onQueue, onStartNow, onComic }) {
   const { status, listing, error, code, accepted, load } = useNovelListing();
   const [edition, setEdition] = useState(null); // asked for; null = the engine's pick
   const [chosenFiles, setFiles] = useState(null); // null = not touched
-  const [off, setOff] = useState(() => new Set());
+  const [off, setOff] = useState(() => new Set()); // unticked, of what is offered
+  const [on, setOn] = useState(() => new Set()); // ticked, of what is only asked for by name (lib/novel.js askable)
   const [picking, setPicking] = useState(false);
   const [discard, setDiscard] = useState(false);
 
@@ -47,33 +48,37 @@ export default function NovelDialog({ url, title, settings, onClose, onQueue, on
   const choose = (id) => {
     setEdition(id);
     setOff(new Set());
+    setOn(new Set());
     setDiscard(false);
     load(url, { edition: id });
   };
 
   const units = useMemo(() => listing?.units || [], [listing]);
   const can = useMemo(() => units.filter(offered), [units]);
+  const ask = useMemo(() => units.filter(askable).length, [units]);
   const form = listing?.form;
   const shown = edition ?? listing?.edition;
   const other = !!listing && listing.saved_edition != null && listing.saved_edition !== shown;
   const fixed = other && listing.fixed === "text";
+  // The chosen translation could not be read: the chapters here are still the last one's.
+  const unread = status === "error" && !!listing && shown !== listing.edition;
   const waits = other && listing.fixed === "waiting";
   // The layout is settled once a book has text; before that, an earlier run's choice is
   // only where the choosing starts.
   const saved = !!listing?.files && listing.fixed === "text";
   const files = chosenFiles ?? { ...novelFiles(settings), ...listing?.files };
-  const picked = can.filter((u) => !off.has(u.uid)).length;
+  const plan = listPlan(listing, off, on);
+  const notes = listNotes(listing);
   const waiting = units.filter((u) => u.is === "waiting").length;
-  const locked = units.filter((u) => u.is === "locked").length;
-  const finishing = can.length === 0 && waiting > 0;
+  const extra = units.some((u) => askable(u) && on.has(u.uid));
   const nameOf = (id) => listing?.editions.find((e) => e.id === id)?.name || "another translation";
-  const ready = status === "ready" && !fixed && (!waits || discard) && !listing.busy && (picked > 0 || finishing);
+  const ready = status === "ready" && !fixed && (!waits || discard) && !listing.busy && (plan.count > 0 || plan.finish);
 
   const queue = () => {
     onQueue(url, novelRecipe({
       job: {
         edition: listing.edition,
-        units: jobUnits(units, off),
+        units: plan.units,
         layout: saved ? undefined : files,
         discard: waits || undefined,
         accept_list: accepted || undefined,
@@ -91,10 +96,11 @@ export default function NovelDialog({ url, title, settings, onClose, onQueue, on
       onClose={onClose}
       width={660}
       title={listing?.title || title || "Novel"}
-      description={listing ? [listing.authors?.join(", "), listing.site, listing.status].filter(Boolean).join(" · ") : url}
+      description={listing ? [listing.authors?.join(", "), listing.site_label, listing.status].filter(Boolean).join(" · ") : url}
       footer={
-        <>
-          {status !== "ready" && status !== "comic" && !listing && (
+        <div className="flex w-full flex-wrap items-center justify-end gap-2">
+          {/* A list that does not fit the book is refused by the download as well. */}
+          {status !== "ready" && status !== "comic" && !listing && !code?.startsWith("novel_list_") && (
             <Button
               type="button"
               variant="outline"
@@ -109,9 +115,17 @@ export default function NovelDialog({ url, title, settings, onClose, onQueue, on
           <Button type="button" variant="outline" size="sm" onClick={onClose}>Cancel</Button>
           <Button type="button" size="sm" className="gap-1.5" disabled={!ready && !comic} onClick={comic ? onStartNow : queue}>
             <Download className="h-3.5 w-3.5" />
-            {comic ? "Download as a comic" : status !== "ready" ? "Download" : finishing ? `Put ${count(waiting, form)} in the book` : `Download ${count(picked, form)}`}
+            {comic
+              ? "Download as a comic"
+              : status !== "ready"
+              ? "Download"
+              : plan.finish
+              ? waiting > 0 ? `Put ${count(waiting, form)} in the book` : "Finish the book"
+              : plan.count > 0
+              ? `Download ${count(plan.count, form)}`
+              : can.length > 0 || ask > 0 ? "Nothing ticked" : "Nothing to download"}
           </Button>
-        </>
+        </div>
       }
     >
       {status === "error" && (
@@ -143,6 +157,7 @@ export default function NovelDialog({ url, title, settings, onClose, onQueue, on
       {listing && (
         <div className={cn("space-y-5", status === "loading" && "opacity-60")} aria-busy={status === "loading"}>
           {listing.busy && <Note>A download of this novel is running. Wait for it to end.</Note>}
+          {listing.remarks.map((r) => <Note key={r}>{r}</Note>)}
 
           <section>
             <Head>Translation</Head>
@@ -170,7 +185,10 @@ export default function NovelDialog({ url, title, settings, onClose, onQueue, on
                       {e.count > 1 ? `${e.first} – ${e.last}` : e.first}
                     </span>
                   </span>
-                  <span className="shrink-0 font-mono tabular-nums text-muted-foreground">{count(e.count, form)}</span>
+                  <span className="shrink-0 text-right font-mono tabular-nums text-muted-foreground">
+                    {count(e.count, form)}
+                    {e.locked > 0 && <span className="block text-[11px]">{e.locked.toLocaleString("en-US")} locked</span>}
+                  </span>
                 </button>
               ))}
             </div>
@@ -208,25 +226,29 @@ export default function NovelDialog({ url, title, settings, onClose, onQueue, on
           <section>
             <div className="mb-1.5 flex items-center justify-between gap-2">
               <Head flush>{form === "light_novel" ? "Volumes" : "Chapters"}</Head>
-              {can.length > 0 && (
+              {can.length + ask > 0 && !unread && (
                 <Button type="button" variant="ghost" size="sm" className="h-7 text-xs" aria-expanded={picking} onClick={() => setPicking(!picking)}>
                   {picking ? "Hide the list" : "Choose…"}
                 </Button>
               )}
             </div>
             <p className="text-xs text-muted-foreground">
-              {[
-                can.length === 0
-                  ? waiting > 0 ? "Nothing new on the site" : "Everything the site offers is in your book"
-                  : picked === can.length
+              {unread ? `The list of ${nameOf(shown)} could not be read.` : [
+                notes.none && plan.count === 0
+                  ? notes.none
+                  : extra
+                  ? `${count(plan.count, form)} chosen`
+                  : plan.count === can.length
                   ? `All ${count(can.length, form, listing.held > 0 ? "missing" : "")}`
-                  : `${picked.toLocaleString("en-US")} of ${count(can.length, form)}`,
+                  : `${plan.count.toLocaleString("en-US")} of ${count(can.length, form)}`,
                 listing.held > 0 && `${listing.held.toLocaleString("en-US")} in your book`,
                 waiting > 0 && `${waiting.toLocaleString("en-US")} downloaded, not in a book yet`,
-                locked > 0 && `${locked.toLocaleString("en-US")} locked on the site`,
+                ...notes.facts,
               ].filter(Boolean).join(" · ")}
             </p>
-            {picking && <div className="mt-2"><UnitPicker units={units} off={off} onOff={setOff} /></div>}
+            {ask > 0 && !unread && <AskHint />}
+            {/* Its search, range and place belong to one list. */}
+            {picking && !unread && <div className="mt-2"><UnitPicker key={listing.edition} units={units} off={off} onOff={setOff} on={on} onOn={setOn} /></div>}
           </section>
 
           <p className="text-[11px] text-muted-foreground">

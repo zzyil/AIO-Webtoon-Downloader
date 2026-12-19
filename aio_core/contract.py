@@ -265,6 +265,14 @@ RENDERER_METHODS: tuple[RendererMethod, ...] = (
         "The library's series (aio_core/library/scan.py). "
         "Missing covers follow on onThumbnailReady. A call made while a scan runs is "
         "answered by the next scan.")),
+    _c("novelQuestions", "core.library.questions", doc=(
+        "Longer versions of novel volumes that wait for the user's word: [{folderPath, title, hid, "
+        "site, url, asks:[{uid, label, ours, theirs}]}] (aio_core/library/questions.py). Answered "
+        "with a \"novel\" recipe whose job is {local, hid, answers} (novels/job.py).")),
+    _h("requestAttention", "request-attention", platforms=DESKTOP, doc=(
+        "The app has a question while its window is not in front: the taskbar button flashes "
+        "(macOS: the Dock icon bounces; Linux: if the desktop supports it) until the window is "
+        "focused. Nothing happens when it is in front. Android has its finished notice instead.")),
     _h("openFile", "open-file", ["path"], doc=(
         "Open a library file in the system's app for it: {ok} or {ok:false, error}. Android: a "
         "chooser over a one-time content:// grant, only for files inside the library folder; a "
@@ -425,6 +433,7 @@ CORE_METHODS: tuple[CoreMethod, ...] = (
     # Engine operations (aio_core/engine.py). Long renderer methods answer
     # {accepted:true} at once; the result is the ops.done event.
     CoreMethod("core.library.scan", (), "The library's series entries (aio_core/library/service.py)."),
+    CoreMethod("core.library.questions", (), "Open questions about novels' longer versions (library/questions.py)."),
     CoreMethod("core.library.delete", ("folderPath",), "Delete one series folder (library/writes.py)."),
     CoreMethod("core.library.merge", ("opts",), "Merge duplicate series folders (library/merge.py)."),
     CoreMethod("core.library.saveMeta", ("folderPath", "metaData"),

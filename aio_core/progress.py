@@ -118,7 +118,9 @@ class Reducer:
             u["stillMissed"] = n
         elif kind == "novel_result":
             # What the finished card says: exit code 0 alone reads as "all of it".
-            u["novel"] = {k: int(ev.get(k) or 0) for k in ("saved", "missed", "vanished", "waiting")}
+            # Twin: UI-source/src/lib/novel.js runNotes.
+            u["novel"] = {k: int(ev.get(k) or 0) for k in (
+                "saved", "missed", "vanished", "waiting", "locked", "empty", "unasked", "asks")}
         elif kind == "pending_finish":
             u["openFiles"] = [str(f) for f in ev.get("files") or []]
         elif kind == "done":

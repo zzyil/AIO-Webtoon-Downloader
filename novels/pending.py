@@ -5,6 +5,10 @@ selection or setting uses what it finds here and never wipes it. Each file prove
 itself: its first line is the SHA-1 of the rest, and it names its series, so a
 half-written file or one of another series is never taken for a chapter.
 
+The same files hold the longer version of a volume that the user has not decided on yet
+(novels/run.py _ask). They lie in CHOICE inside the novel's own folder: a tmpnovel_
+folder goes away with its run, and one that stays is offered as a download to resume.
+
 Counted by aio_core/resumable.py cached_chapters (grep UNIT_EXT there).
 """
 from __future__ import annotations
@@ -13,12 +17,13 @@ import base64
 import hashlib
 import json
 import os
-from typing import Dict, Iterator, List, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 
 import atomic_io
 from novels.text import Body
 
 UNITS = "units"
+CHOICE = ".aio_novel_choice"
 EXT = ".unit"
 _V = 1
 
@@ -85,10 +90,22 @@ class Pending:
     def ops(self) -> List[dict]:
         """What novels/store.py Store.converge takes. The text is read when a book
         is written, so a long novel is never in memory at once. `redo` in a record:
-        fetched again on request, to replace the text a book has (novels/run.py)."""
+        fetched again on request, to replace the text a book has; `short`: the site stated
+        more words than it sent. Both are for novels/run.py and stay out of the book."""
         return [{"id": rec["uid"], "op": "text", "correction": bool(rec.get("redo")), "hash": h,
-                 "rec": {k: v for k, v in rec.items() if k != "redo"},
+                 "rec": {k: v for k, v in rec.items() if k not in ("redo", "short")},
                  "fetch": lambda p=self._path(rec["uid"]): self._body(p)} for rec, h in self.items()]
+
+    def one(self, uid: str) -> Optional[Tuple[dict, str, Body]]:
+        """(record, hash, text) of one chapter; None when it is not here in good order."""
+        try:
+            d = self._load(self._path(uid))
+            return d["rec"], d["hash"], self._body(self._path(uid))
+        except (Foreign, OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def body(self, uid: str) -> Body:
+        return self._body(self._path(uid))
 
     def drop(self, uid: str) -> None:
         self._discard(self._path(uid))
@@ -99,6 +116,14 @@ class Pending:
             os.remove(path)
         except OSError:
             pass
+
+    def tidy(self) -> None:
+        """The folders themselves, when nothing is in them."""
+        for d in (self.dir, os.path.dirname(self.dir)):
+            try:
+                os.rmdir(d)
+            except OSError:
+                return
 
     def empty(self) -> bool:
         """No chapter file of any kind: only then may the folder be deleted."""

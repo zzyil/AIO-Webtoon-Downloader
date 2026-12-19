@@ -31,13 +31,14 @@ Facts and owners
   old copy cannot bring them back), the series settings as of that write, the
   metadata we wrote.
 - index (`.aio_novel.json`): the same records as a cache, units that have no text
-  yet, `notes` (cross-outs, the site's state, tried sources) and file stamps.
+  yet, `notes` (cross-outs, the site's state, tried sources, open questions) and file stamps.
   Losing it costs the notes only.
 
 Record: uid, key (fixed-width sort key: the reading order), rev, hash, size,
 trans ("own" | "other" | "ai"), placed (proven to be the right chapter), edited,
 fill (the source chapter a stand-in came from), absorbed (hashes of edits already
-taken in), nopic (pictures the site no longer had), part + layout (split books), retired (the site split or merged it),
+taken in), nopic (pictures the site no longer had), parts (of a volume put together from
+several rows: how many the site had), part + layout (split books), retired (the site split or merged it),
 info (label, title, site id, volume; opaque here apart from label and volume).
 
 Read by: novels/run.py. Tests: tests/test_novel_store.py stops at every write of
@@ -690,6 +691,7 @@ class Store:
         """Bring the folder to its settled state with `pending` applied.
 
         records: units the site lists, {uid: {key, info}}: new ones, or changes.
+        notes: {uid: fields}, added to what is noted there; None takes a field away.
         settings: group/split/keep regroup the series; `other` alone does not.
         Raises Busy when it could not finish deciding; no text is lost."""
         kept: List[str] = []
@@ -723,7 +725,7 @@ class Store:
                     s.live[uid].rec = s.recs[uid]
         self._place(s, gen)
         for uid, n in notes.items():
-            s.notes[uid] = {**(s.notes.get(uid) or {}), **n}
+            s.notes[uid] = {k: v for k, v in {**(s.notes.get(uid) or {}), **n}.items() if v is not None}
         taken = self._apply(s, pending, gen, res)
 
         slots = self._slots(s)
@@ -907,6 +909,15 @@ class Store:
             self.disk.remove(os.path.join(d, name))
         self.disk.rmdir(d)
         self.disk.rmdir(self._p(STAGE))
+
+    def note(self, uid: str, fields: dict) -> None:
+        """Notes something without touching a book, for a run that may change nothing else.
+        Without a usable index it is not noted (set_ignored says why none is started)."""
+        idx = self._load_index()
+        if idx:
+            notes = idx.setdefault("notes", {})
+            notes[uid] = {**(notes.get(uid) or {}), **fields}
+            self._save_index(idx)
 
     def set_ignored(self, uids: Iterable[str], on: bool) -> None:
         """Crosses chapters out, or takes that back. Only the index changes and no book

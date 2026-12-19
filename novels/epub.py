@@ -502,6 +502,22 @@ class Epub:
     def fetch(self, path: str, uid: str) -> Raw:
         return Raw(path, uid)
 
+    def blocks(self, c: Copy) -> list:
+        """A copy's text, to compare with; its pictures keep whatever address they have.
+        The book stays open: `close`."""
+        got = c.fetch()
+        if isinstance(got, T.Body):
+            return got.blocks
+        if isinstance(got, Raw):
+            src = self._open(got.path)
+            page = src.page(got.uid) if got.uid in src.entries else None
+            if page is None:
+                raise Stale(got.path)
+            data, entry = src.z.read(page), src.entries[got.uid]
+        else:
+            data, entry = got.page, got.entry
+        return _own(data.decode("utf-8", "replace"), c.rec["uid"], entry["label"])
+
     def read(self, path: str) -> Optional[Book]:
         self.close()
         try:
@@ -937,7 +953,8 @@ class Epub:
 
     def _gap(self, w: _Writer, gaps: list, toc: list) -> Tuple[str, str]:
         name = f"text/gap-{gaps[0][0]}.xhtml"
-        words = {"missing": "could not be downloaded", "locked": "locked on the site", "gone": "no longer on the site"}
+        words = {"missing": "could not be downloaded", "locked": "locked on the site", "gone": "no longer on the site",
+                 "empty": "the site has no text for it"}
         lines = [f"{label or 'A chapter'}: {words.get(state, 'could not be downloaded')}" for _k, label, state in gaps[:40]]
         if len(gaps) > 40:
             lines.append(f"and {len(gaps) - 40} more")

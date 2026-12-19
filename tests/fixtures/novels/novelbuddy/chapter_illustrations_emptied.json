@@ -1,0 +1,50 @@
+{
+ "success": true,
+ "data": {
+  "content_type": "novel",
+  "chapter": {
+   "id": "DVL61r58",
+   "url": "/titles/EDVo1k2v-the-unification-of-another-world-by-the-failure-warlord-cautious-ieyasu-and-the-elf-princess/DVL61r58-chapter-0volume-1-illustrations",
+   "name": "Chapter 0Volume 1 - Illustrations",
+   "slug": "chapter-0volume-1-illustrations",
+   "views": 73,
+   "comments_count": 0,
+   "updated_at": "2025-02-26T17:34:21.000Z",
+   "number": 1,
+   "cv": 1773495039000,
+   "content": "\n                                                                                                        <div><p> \n</p><p>This chapter is updat𝓮d by freēwebnovel.com.</p><p> </p></div>\n                      \n                <div style=\"margin-top:0px;margin-bottom:0px;text-align:center\">\n<div>\n\n</div>\n\n\n \n \n \n \n \n</div>                ",
+   "summary": "(filler)",
+   "word_count": 6,
+   "reading_time_minutes": 1
+  },
+  "title": {
+   "id": "EDVo1k2v",
+   "url": "/titles/EDVo1k2v-the-unification-of-another-world-by-the-failure-warlord-cautious-ieyasu-and-the-elf-princess",
+   "name": "The Unification of Another World By The Failure Warlord 'Cautious Ieyasu' and the Elf Princess",
+   "slug": "the-unification-of-another-world-by-the-failure-warlord-cautious-ieyasu-and-the-elf-princess",
+   "status": "OnGoing",
+   "authors": [
+    {
+     "name": "Mikage Kasuga",
+     "slug": "mikage-kasuga"
+    },
+    {
+     "name": "春日みかげ",
+     "slug": "春日みかげ"
+    }
+   ]
+  },
+  "next_chapter": {
+   "id": "DLQJAgP2",
+   "url": "/titles/EDVo1k2v-the-unification-of-another-world-by-the-failure-warlord-cautious-ieyasu-and-the-elf-princess/DLQJAgP2-chapter-1volume-1",
+   "name": "Chapter 1Volume .1",
+   "slug": "chapter-1volume-1",
+   "updated_at": "2026-03-14T13:30:39.000Z",
+   "number": 2,
+   "cv": 1773495039000
+  },
+  "previous_chapter": null,
+  "latest_comments": []
+ },
+ "message": "Chapter details retrieved successfully"
+}

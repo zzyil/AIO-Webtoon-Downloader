@@ -98,7 +98,7 @@ class Env:
         monkeypatch.setenv("AIO_COORD_ENABLED", "0")
         self.pics = {"https://volfake.test/pic": picture(), "https://volfake.test/cover": picture("PNG")}
 
-    def request(self, url, scraper):
+    def request(self, url, scraper, headers=None):
         class R:
             status_code, content, text = 200, self.pics.get(url, b""), ""
         return R
@@ -502,7 +502,8 @@ def test_the_list_changes_between_a_kill_and_its_resume(env, again):
         env.src.units = lambda *a: [{**r, "sid": "new" + r["sid"]} for r in units(*a)]
     env.run()
     assert env.labels() == ["Prologue", "Foreword", *chapters(1, 2, 3, 4, 5)]
-    assert env.src.asked == ["Prologue", "Foreword", *chapters(4, 5)]
+    # New ids: what is waiting is compared with the site before its titles are believed.
+    assert env.src.asked == [*(chapters(1, 2, 3) if again else ()), "Prologue", "Foreword", *chapters(4, 5)]
     env.run()
     assert env.src.asked == []
 
@@ -604,7 +605,7 @@ def test_a_picture_that_is_gone_or_broken_costs_only_itself(env, fmt):
     if fmt == "404":
         real = env.request
 
-        def request(url, scraper):
+        def request(url, scraper, headers=None):
             r = real(url, scraper)
             r.status_code = 404 if url.endswith("/pic") else 200
             return r
@@ -630,7 +631,7 @@ def test_a_site_that_is_down_puts_no_placeholders_into_a_book(env):
     class Down:
         status_code, content, text = 503, b"", ""
     real = env.request
-    env.mp.setattr(env.aio, "make_request", lambda url, scraper: Down if url.endswith("/pic") else real(url, scraper))
+    env.mp.setattr(env.aio, "make_request", lambda url, scraper, headers=None: Down if url.endswith("/pic") else real(url, scraper))
     assert "HTTP 503" in env.stop()
     assert env.books() == []
 

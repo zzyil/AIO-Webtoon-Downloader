@@ -1477,6 +1477,7 @@ function DetailView({
   // Device Sync (U4): this series' libraryStatus rows + the configured
   // targets, or null while sync is off; onOpenInSync(folderPath).
   syncLibrary, onOpenInSync,
+  onNovelDecide, // opens the prompt about longer versions (App.jsx); undefined when none is open
 }) {
   const [deleting, setDeleting] = useState(false);
   // Two-step delete confirmation (avoids window.confirm which breaks
@@ -1731,6 +1732,7 @@ function DetailView({
               onSwitchTab={onSwitchTab}
               settings={settings}
               onSetChaptersIgnored={onSetChaptersIgnored}
+              onDecide={onNovelDecide}
             />
           ) : (
             <UpdateSection
@@ -1876,7 +1878,7 @@ export default function LibraryTab({
   // Device Sync (UI pass U4): {bySeries, targets} from useDeviceSync's
   // libraryStatus + config, or null while sync is off (no chip, no line).
   // onOpenInSync(folderPath) is App's deep link into the Sync tab.
-  syncLibrary = null, onOpenInSync,
+  syncLibrary = null, onOpenInSync, onNovelDecide,
 }) {
   const entries = libraryEntries || [];
   const loading = libraryLoading || libraryEntries === null;
@@ -2424,6 +2426,7 @@ export default function LibraryTab({
         onSetChaptersIgnored={setRowIgnored}
         syncLibrary={syncLibrary}
         onOpenInSync={onOpenInSync}
+        onNovelDecide={onNovelDecide}
       />
     );
   }

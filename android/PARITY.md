@@ -32,6 +32,8 @@ It is in git at `1d8e8b5`.
 - After a failed start, Retry restarts the app.
 - A metadata edit runs inside the app's process, so a crash in an image library would
   close the app. On the desktop it is a separate program.
+- A question about a novel (a longer version of a volume is on the site) is a notification when
+  the app is not in front; the desktop lights up its taskbar button. The prompt is the same.
 - Not on Android: Device Sync, the setup wizard, Python paths, the quit dialog.
 
 ## Does not work

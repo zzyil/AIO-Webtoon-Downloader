@@ -34,7 +34,7 @@ from typing import Any, Callable, Optional
 
 from item_kinds import parse_tmp_dir_name, tmp_prefix
 from novels.job import VERSION as JOB_VERSION
-from novels.sources import is_novel_host
+from novels.sources.registry import is_novel_link
 
 from . import argv as A
 from . import recipe as R
@@ -171,7 +171,7 @@ class Downloads:
                 download_args = {**rest, "multiSourcePrefetched": prefetched}
             except (OSError, TypeError, ValueError) as e:
                 self.model.effects.append(("log", run_id, f"[!] Failed to write prefetched alts: {e}; falling back to search", "warning"))
-        if (item.get("recipe") or {}).get("kind") == "newTab" and is_novel_host(item.get("url")):
+        if (item.get("recipe") or {}).get("kind") == "newTab" and is_novel_link(item.get("url")):
             # It may lead to a novel, which then is saved as novels are. A comic's run
             # ignores it.
             download_args = {**download_args, "novelJob": json.dumps({
@@ -352,11 +352,11 @@ class Downloads:
         if isinstance(url, list) and len(url) > 1 and not self._batch_urls:
             return self._enqueue_each(url, p)
         recipe = p.get("recipe")
-        if isinstance(url, list) and len(url) > 1 and any(map(is_novel_host, url)):
+        if isinstance(url, list) and len(url) > 1 and any(map(is_novel_link, url)):
             # One batch process cannot hold a novel's order and its pause. What is
             # left over stays one batch.
-            comics = [u for u in url if not is_novel_host(u)]
-            parts = ([comics if len(comics) > 1 else comics[0]] if comics else []) + [u for u in url if is_novel_host(u)]
+            comics = [u for u in url if not is_novel_link(u)]
+            parts = ([comics if len(comics) > 1 else comics[0]] if comics else []) + [u for u in url if is_novel_link(u)]
             return self._enqueue_parts(parts, p, len(url))
         if recipe is not None:
             return self.model.enqueue(url, recipe=recipe)
@@ -384,7 +384,7 @@ class Downloads:
                     **recipe["input"], "urlCount": len(part) if isinstance(part, list) else 1,
                     # Chapters typed for a batch are numbers of comics; a novel takes
                     # them as places in its list (_build, novels/job.py places).
-                    **({"fromBatch": True} if is_novel_host(part) else {})}}
+                    **({"fromBatch": True} if is_novel_link(part) else {})}}
             res = self._enqueue(sub)
             first = first or res
         return {**first, "count": count}

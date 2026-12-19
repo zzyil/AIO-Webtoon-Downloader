@@ -452,6 +452,14 @@ def test_a_run_that_ends_out_of_sight_is_announced_once(engines, conn):
     assert port.finished == [{"title": "Download complete", "text": "Fake Series"}]
 
 
+def test_a_question_left_by_a_run_is_what_the_notice_says():
+    from aio_core.hosts.activity import finished_line
+    done = {"status": "completed", "title": "T"}
+    assert finished_line({**done, "novel": {"asks": 2}}, "") == {
+        "title": "Your decision is needed", "text": "T: 2 longer versions on the site. Open the app to choose."}
+    assert finished_line({**done, "novel": {"asks": 0}}, "") == {"title": "Download complete", "text": "T"}
+
+
 def test_the_time_limit_pauses_the_queue_and_the_next_start_lifts_it(engines, conn):
     c, port, _tmp = conn
     _booted(c, port)

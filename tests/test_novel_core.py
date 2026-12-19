@@ -15,7 +15,6 @@ from contextlib import redirect_stdout
 
 import pytest
 
-import sites
 from aio_core import recipe as R
 from aio_core import resumable
 from aio_core import search as core_search
@@ -26,7 +25,7 @@ from aio_core.ops import EngineOps
 from aio_core.progress import Reducer
 from novels import job, locks
 from novels.search import search
-from novels.sources import HOSTS, SourceError, is_novel_host
+from novels.sources import Net, SourceError
 from novels.sources.atsu import AtsuNovels
 from novels.store import INDEX
 from tests.test_aio_core_downloads import S1, call as core_call, make, until
@@ -168,7 +167,7 @@ def test_the_sweep_shows_a_novel_and_follows_a_cross_out(env, writes, tmp_path):
     call(upd, "core.updates.startSweep", {"opts": {}})
     ev.wait(lambda e: len(eng.running) == 1)
     op = eng.running.popitem()[1]
-    assert op.timeout_ms == 180_000
+    assert op.timeout_ms == 180_000 and op.novel
     cross(writes, env, [json.loads(out)["units"][3]["uid"]])  # while the check runs
     op.on_done({"exitCode": 0, "signal": None, "timedOut": False, "cancelled": False, "spawnError": None,
                 "stdout": out, "stderrTail": ""})
@@ -220,12 +219,6 @@ def test_a_novel_without_a_book_is_not_deleted_under_its_first_download(env, wri
     env.src.hook = hook
     env.run()
     assert seen[0]["ok"] is False and "being downloaded" in seen[0]["error"] and env.labels() == chapters(1, 2, 3, 4, 5)
-
-
-def test_the_known_hosts_are_those_of_the_handlers():
-    have = {d: h.name for h, _source in sites.novel_sources() for d in h.domains}
-    assert {d.removeprefix("www.") for d in have} == set(HOSTS) and set(have.values()) == set(HOSTS.values())
-    assert is_novel_host("https://WWW.atsu.moe/x") and not is_novel_host("https://atsu.moe.evil.com/") and not is_novel_host(None)
 
 
 def recipe(**job_fields):
@@ -310,6 +303,21 @@ def test_novel_links_leave_the_batch(tmp_path):
     core_call(svc, "core.shutdown")
 
 
+def test_pasted_comics_of_a_site_with_novels_stay_one_batch(tmp_path):
+    svc, host, *_ = make(tmp_path, settings={})
+    core_call(svc, "core.runs.adopt", {"hostSession": "h", "paths": {"workingDirDefault": str(tmp_path)}})
+    comics = [f"https://asurascans.com/comics/{n}" for n in "ab"]
+    res = core_call(svc, "core.queue.enqueue", {"url": [*comics, "https://asurascans.com/novels/c"], "recipe": {
+        "kind": "newTab", "input": {"formEdits": {}, "urlCount": 3}}})
+    assert res["count"] == 3
+    (first,) = until(lambda: host.starts)
+    assert first["argv"][-2:] == comics and "--novel-job" not in first["argv"]
+    core_call(svc, "core.runs.exited", {"runId": first["runId"], "exitCode": 0})
+    second = until(lambda: host.starts[1:])[0]
+    assert second["argv"][-1] == "https://asurascans.com/novels/c" and "--novel-job" in second["argv"]
+    core_call(svc, "core.shutdown")
+
+
 def test_a_link_started_at_once_keeps_its_typed_places(env):
     env.run("--chapters", "2-3", "--novel-job", json.dumps({"v": 1, "default_layout": {"group": "chapter", "split": None}}))
     assert env.src.asked == chapters(2, 3) and len(env.books()) == 2
@@ -381,19 +389,19 @@ def test_novel_hits_are_labelled_and_empty_ones_left_out():
         return answer({"title": "MTL - A", "authors": ["NovelFire", "Real One"]}, {"title": "B (Volume)", "chapterCount": 3},
                       {"title": "C", "chapterCount": 0}, {"title": "D", "medium": "Comic"},
                       {"title": "E", "otherNames": ["e e", "Echo", "\u6b4c"]}, "junk" and {"title": ""})
-    hits, failed = search("x", [(AtsuNovels(), request)], 5)
+    hits, failed = search("x", [(AtsuNovels(), Net(request))], 5)
     assert failed == [] and "medium%3A%3DNovel" in asked[0]
     assert [(h["title"], h["ai"], h["form"]) for h in hits] == [
-        ("B (Volume)", False, "light_novel"), ("E", False, "unknown"), ("A", True, "unknown")]
-    assert hits[2]["authors"] == ["Real One"] and hits[1]["alt_titles"] == ["Echo", "\u6b4c"]
-    assert hits[2]["url"] == "https://atsu.moe/manga/MTL - A"
+        ("B (Volume)", False, "light_novel"), ("A", True, "unknown"), ("E", False, "unknown")]
+    assert hits[1]["authors"] == ["Real One"] and hits[2]["alt_titles"] == ["Echo", "\u6b4c"]
+    assert hits[1]["url"] == "https://atsu.moe/manga/MTL - A"
 
 
 def test_a_site_that_fails_or_hangs_costs_only_itself():
     class Slow(AtsuNovels):
         site = "slow"
     hang = threading.Event()
-    hits, failed = search("x", [(AtsuNovels(), lambda u: answer(status=500)), (Slow(), lambda u: hang.wait(20))], 0.2)
+    hits, failed = search("x", [(AtsuNovels(), Net(lambda u: answer(status=500))), (Slow(), Net(lambda u: hang.wait(20)))], 0.2)
     hang.set()
     assert hits == [] and {f["site"] for f in failed} == {"atsumaru", "slow"}
 
@@ -480,5 +488,5 @@ def test_the_card_knows_what_a_run_left_undone(env):
     for e in env.events:
         red.apply(e)
     st = red.state
-    assert st["novel"] == {"saved": 4, "missed": 1, "vanished": 0, "waiting": 0} and st["phase"] == "done"
+    assert st["novel"] == {"saved": 4, "missed": 1, "vanished": 0, "waiting": 0, "locked": 0, "empty": 0, "unasked": 0, "asks": 0} and st["phase"] == "done"
     assert st["itemKind"] == "novel" and st["chapterLabel"] == "Chapter 5" and st["totalChapters"] == 5

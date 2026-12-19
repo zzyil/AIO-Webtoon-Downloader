@@ -55,6 +55,7 @@
     "syncLink": ["desktop"],
     "syncReview": ["desktop"],
     "comixLogin": ["desktop"],
+    "requestAttention": ["desktop"],
     "retrySetup": ["desktop"],
     "reinstallPython": ["desktop"],
     "quitApp": ["desktop"],
@@ -318,6 +319,14 @@
     // The library's series (aio_core/library/scan.py). Missing covers follow on
     // onThumbnailReady. A call made while a scan runs is answered by the next scan.
     scanLibrary: () => core("core.library.scan", {}),
+    // Longer versions of novel volumes that wait for the user's word: [{folderPath, title, hid,
+    // site, url, asks:[{uid, label, ours, theirs}]}] (aio_core/library/questions.py). Answered
+    // with a "novel" recipe whose job is {local, hid, answers} (novels/job.py).
+    novelQuestions: () => core("core.library.questions", {}),
+    // The app has a question while its window is not in front: the taskbar button flashes
+    // (macOS: the Dock icon bounces; Linux: if the desktop supports it) until the window is
+    // focused. Nothing happens when it is in front. Android has its finished notice instead.
+    requestAttention: () => host("request-attention", true, []),
     // Open a library file in the system's app for it: {ok} or {ok:false, error}. Android: a
     // chooser over a one-time content:// grant, only for files inside the library folder; a
     // chapter FOLDER (image-only series) opens its first page.

@@ -18,6 +18,8 @@ _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
+pytest.register_assert_rewrite("tests.novel_site_contract")  # not a test_*.py, so its asserts would explain nothing
+
 # No test may launch a browser. Every mangafire.to API read runs inside a
 # Chromium page (sites/mangafire_vrf.py), so ANY test that calls a MangaFire
 # handler method would otherwise boot a real browser and hit the network —

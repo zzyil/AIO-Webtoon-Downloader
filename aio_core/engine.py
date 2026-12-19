@@ -21,7 +21,8 @@ none of them saw the others. Lanes:
   interactive   4                          0         FIFO (single check, caps, metadata)
   search-tab    1                          0         newest wins per owner
   login         1                          0         FIFO
-  sweep         checkAllConcurrency (≤8)   1         site-aware (main.js claimNext, ported)
+  sweep         checkAllConcurrency (≤8)   1         site-aware (main.js claimNext, ported);
+                                                     one novel list per site at a time
   sync-search   1                          2         only while no sweep is active and no
                                                      Search-tab search exists (find-sources'
                                                      isBlocked rule, grep it in electron/sync/)
@@ -96,6 +97,7 @@ class Op:
     timeout_ms: Optional[int] = None
     stream: bool = False  # forward stderr lines (search log)
     site: Optional[str] = None
+    novel: bool = False  # reads a novel's list (_pick)
     holds: tuple = ()
     on_lines: Optional[Callable[[list], None]] = None
     on_done: Optional[Callable[[dict], None]] = None
@@ -231,17 +233,20 @@ class EngineModel:
             return next((o for o in cands if self._grantable(o, held)), None)
         # Site-aware (main.js claimNext before P3): prefer a site no sweep job is
         # on; otherwise the first job whose site is under its cap (1 for a
-        # browser-profile site); otherwise wait rather than pile on.
+        # browser-profile site); otherwise wait rather than pile on. Novel lists
+        # count apart, with a cap of 1: the sites are small, and one that has comics
+        # too must not read those any slower.
+        def key(o: Op) -> tuple:
+            return o.site or "_", o.novel
         per_site: dict = {}
         for o in self._lane_running("sweep"):
-            per_site[o.site or "_"] = per_site.get(o.site or "_", 0) + 1
+            per_site[key(o)] = per_site.get(key(o), 0) + 1
         for o in cands:
-            if not per_site.get(o.site or "_") and self._grantable(o, held):
+            if not per_site.get(key(o)) and self._grantable(o, held):
                 return o
         for o in cands:
-            s = o.site or "_"
-            cap = 1 if s in SERIAL_PROFILE_SITES else self.limits["sweep"]
-            if per_site.get(s, 0) < cap and self._grantable(o, held):
+            cap = 1 if o.novel or o.site in SERIAL_PROFILE_SITES else self.limits["sweep"]
+            if per_site.get(key(o), 0) < cap and self._grantable(o, held):
                 return o
         return None
 

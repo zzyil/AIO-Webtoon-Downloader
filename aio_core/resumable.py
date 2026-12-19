@@ -23,7 +23,7 @@ import time
 from typing import Any, Callable, Iterable, Optional
 
 from item_kinds import NOVEL, parse_tmp_dir_name
-from novels.sources import is_novel_host
+from novels.sources.registry import is_novel_link
 
 QUEUE_PERSIST_LIMIT = 200  # was useDownloader.js QUEUE_PERSIST_LIMIT before P2
 
@@ -110,7 +110,7 @@ def is_local_novel(item: Any) -> bool:
 
 def _maybe_novel(item: dict) -> bool:
     """A novel's order, or a link pasted in the New tab that may lead to one."""
-    return is_novel_item(item) or (item.get("type") != "resume" and is_novel_host(item.get("url")))
+    return is_novel_item(item) or (item.get("type") != "resume" and is_novel_link(item.get("url")))
 
 
 def backfill(items: list[dict], history: list[dict]) -> list[dict]:

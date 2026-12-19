@@ -1,0 +1,201 @@
+{
+ "success": true,
+ "data": {
+  "title": {
+   "id": "98v0NMDd",
+   "url": "/titles/98v0NMDd-classroom-of-the-elite",
+   "name": "Classroom of the Elite (LN)",
+   "alt_names": [
+    {
+     "name": "Classroom of the Elite (LN)"
+    }
+   ],
+   "alt_name": "Classroom of the Elite (LN)",
+   "slug": "classroom-of-the-elite",
+   "cover": "https://rs.novelbuddy.me/covers/classroom-of-the-elite.png",
+   "summary": "<p>Filler synopsis, first paragraph.</p>\n<p>Second &amp; last.</p>",
+   "status": "Ongoing",
+   "content_rating": null,
+   "rating": 5,
+   "stats": {
+    "views": 9051231,
+    "day_views": 0,
+    "week_views": 0,
+    "month_views": 0,
+    "bookmarks_count": 422,
+    "comments_count": 39,
+    "manga_only_comments_count": 1,
+    "chapters_count": 755,
+    "ratings_count": 1,
+    "reviews_count": 1
+   },
+   "updated_at": "2023-04-20T18:02:06.000Z",
+   "release_date": null,
+   "cv": 1797513862735,
+   "genres": [
+    {
+     "name": "Comedy",
+     "slug": "comedy",
+     "titles_count": 5470
+    },
+    {
+     "name": "Drama",
+     "slug": "drama",
+     "titles_count": 3184
+    },
+    {
+     "name": "Harem",
+     "slug": "harem",
+     "titles_count": 5655
+    },
+    {
+     "name": "Psychological",
+     "slug": "psychological",
+     "titles_count": 779
+    },
+    {
+     "name": "Romance",
+     "slug": "romance",
+     "titles_count": 15718
+    },
+    {
+     "name": "School Life",
+     "slug": "school-life",
+     "titles_count": 1235
+    },
+    {
+     "name": "Seinen",
+     "slug": "seinen",
+     "titles_count": 365
+    }
+   ],
+   "authors": [
+    {
+     "name": "Kinugasa Shougo",
+     "slug": "kinugasa-shougo"
+    }
+   ],
+   "artists": [],
+   "themes": [],
+   "demographics": [],
+   "formats": [],
+   "type": {
+    "name": "Japanese",
+    "slug": "japanese"
+   },
+   "latest_chapters": [
+    {
+     "id": "2z3pEEG8",
+     "url": "/titles/98v0NMDd-classroom-of-the-elite/2z3pEEG8-vol-17-chapter-epl-vol-17-epilogue",
+     "name": "Vol 17 Chapter epl: Vol 17 Epilogue",
+     "slug": "vol-17-chapter-epl-vol-17-epilogue",
+     "updated_at": "2023-02-21T08:33:56.000Z",
+     "number": null,
+     "cv": 1797513862735
+    },
+    {
+     "id": "8d4yKKJ8",
+     "url": "/titles/98v0NMDd-classroom-of-the-elite/8d4yKKJ8-vol-17-chapter-6-2",
+     "name": "Vol 17 Chapter 6.2",
+     "slug": "vol-17-chapter-6-2",
+     "updated_at": "2023-02-21T08:33:56.000Z",
+     "number": null,
+     "cv": 1797513862735
+    }
+   ],
+   "tags": [
+    {
+     "name": "Academy",
+     "slug": "academy"
+    },
+    {
+     "name": "Adapted to Anime",
+     "slug": "adapted-to-anime"
+    },
+    {
+     "name": "Adapted to Drama CD",
+     "slug": "adapted-to-drama-cd"
+    },
+    {
+     "name": "Adapted to Manga",
+     "slug": "adapted-to-manga"
+    }
+   ],
+   "first_chapter": {
+    "id": "24wWXBWD",
+    "url": "/titles/98v0NMDd-classroom-of-the-elite/24wWXBWD-vol-0-chapter-0-prologue",
+    "name": "Vol 0 Chapter 0: Prologue",
+    "slug": "vol-0-chapter-0-prologue",
+    "updated_at": "2023-02-21T08:14:44.000Z",
+    "number": null,
+    "cv": 1797513862735
+   },
+   "is_new": false,
+   "is_hot": false,
+   "is_adult": false,
+   "cover_censored": false,
+   "trackers": [],
+   "redirect_slug": null,
+   "content_version": 1797513862735,
+   "first_chapter_updated_at": "2023-02-21T08:14:44.000Z",
+   "volumes": [],
+   "rating_stats": {
+    "average": 5,
+    "total": 1,
+    "distribution": [
+     {
+      "rating": 5,
+      "count": 1,
+      "percentage": 100
+     },
+     {
+      "rating": 4,
+      "count": 0,
+      "percentage": 0
+     },
+     {
+      "rating": 3,
+      "count": 0,
+      "percentage": 0
+     },
+     {
+      "rating": 2,
+      "count": 0,
+      "percentage": 0
+     },
+     {
+      "rating": 1,
+      "count": 0,
+      "percentage": 0
+     }
+    ]
+   },
+   "chapters": [
+    {
+     "id": "2z3pEEG8",
+     "url": "/titles/98v0NMDd-classroom-of-the-elite/2z3pEEG8-vol-17-chapter-epl-vol-17-epilogue",
+     "name": "Vol 17 Chapter epl: Vol 17 Epilogue",
+     "slug": "vol-17-chapter-epl-vol-17-epilogue",
+     "views": 10399,
+     "comments_count": 2,
+     "updated_at": "2023-02-21T08:33:56.000Z",
+     "number": 726,
+     "cv": 1797513862735
+    },
+    {
+     "id": "8d4yKKJ8",
+     "url": "/titles/98v0NMDd-classroom-of-the-elite/8d4yKKJ8-vol-17-chapter-6-2",
+     "name": "Vol 17 Chapter 6.2",
+     "slug": "vol-17-chapter-6-2",
+     "views": 10319,
+     "comments_count": 0,
+     "updated_at": "2023-02-21T08:33:56.000Z",
+     "number": 725,
+     "cv": 1797513862735
+    }
+   ]
+  },
+  "latest_comments": []
+ },
+ "message": "Manga details retrieved successfully"
+}

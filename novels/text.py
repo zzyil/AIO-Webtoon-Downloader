@@ -14,7 +14,7 @@ canon(b) is what lets a book be checked against its own hashes.
 survives a converter that turns <i> into styled spans; the second also covers
 emphasis, paragraph breaks and pictures. Compare halves with `same_text`.
 
-Used by: novels/epub.py, clean.py, pending.py, sources/. Stdlib only.
+Used by: novels/epub.py, clean.py, markup.py, pending.py, sources/. Stdlib only.
 """
 from __future__ import annotations
 
@@ -160,7 +160,9 @@ MARK = re.compile(r"aio\.([0-9a-f]{16})\.(\d+)\.([0-9a-f]{32})\Z")
 STOP = "aio-"
 
 
-class _Reader(HTMLParser):
+class Reader(HTMLParser):
+    """read() for a book's pages; novels/markup.py builds its reader of a site's on it."""
+
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.parts: list = [(None, [])]  # (marker, blocks), see read()
@@ -250,7 +252,7 @@ def read(xhtml: str) -> Tuple[list, Dict[str, str]]:
     marker: the MARK match of a chapter's start, the id itself (a str) after a STOP
     id, None for what comes before the first id (a converter may have cut a chapter in
     two there)."""
-    r = _Reader()
+    r = Reader()
     r.feed(xhtml)
     r.close()
     r._flush()

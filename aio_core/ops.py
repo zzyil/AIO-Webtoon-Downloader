@@ -45,7 +45,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Optional
 
 from novels.job import VERSION as JOB_VERSION
-from novels.sources import is_novel_host
+from novels.sources.registry import is_novel_link
 
 from .engine import Engine, Op, failure_text, last_json_line
 from .library import update_check as U
@@ -171,8 +171,8 @@ class EngineOps:
         list_json), {ok:true, novel:false} for a comic's link, or {ok:false, error, message}."""
         op_id = LongOps.op_id(p)
         url, folder, edition = p.get("url"), p.get("folderPath"), p.get("edition")
-        if not isinstance(url, str) or not is_novel_host(url):
-            raise ValueError("not a link to a site that has novels")
+        if not isinstance(url, str) or not is_novel_link(url):
+            raise ValueError("not a link that can lead to a novel")
         argv = ["--list-chapters", "--novel-job", json.dumps(
             {"v": JOB_VERSION, "edition": edition, **({"accept_list": True} if p.get("acceptShorter") is True else {})})]
         if isinstance(folder, str) and folder:

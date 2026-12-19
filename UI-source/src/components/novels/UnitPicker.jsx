@@ -10,6 +10,12 @@
 // Without `onOff` nothing can be ticked (UpdatesCenter, when a row names only some of
 // the new chapters).
 //
+// `on` / `onOn`: the chapters that are asked for only when they are named (lib/novel.js
+// askable: their page looked locked, or had no text). They start unticked, so they are
+// held the other way round. Each is ticked by hand: "All", Shift and what lies inside
+// "From – to" pass them by, while whatever unticks takes them along. Without `onOn`
+// they have no box.
+//
 // "From – to" replaces the typed range of comics: labels are no numbers, and a touch
 // screen has no Shift key.
 // ============================================================
@@ -18,23 +24,36 @@ import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Search, Undo2, X } from "lucide-react";
 import { Badge, Button, Checkbox, Input } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
-import { between, crossable, offered, unitTag } from "@/lib/novel";
+import { askable, between, chosen, crossable, offered, onlyBetween, unitTag } from "@/lib/novel";
 
 const ROW = 36; // px; the row's h-9
 const SPARE = 6; // rows kept above and below the view
+const NONE = new Set();
 const TONE = { muted: "token-muted", info: "token-info", warning: "token-warning" };
 
-export default function UnitPicker({ units, off, onOff, onCross, busy, height = 288 }) {
+// Beside a list with askable chapters (NovelDialog, NovelUpdates), also while it is closed.
+export function AskHint() {
+  return (
+    <p className="mt-1 text-[11px] text-muted-foreground">
+      What looked locked or had no text is not asked for again by itself. To try it once more, tick it in the list.
+    </p>
+  );
+}
+
+export default function UnitPicker({ units, off, onOff, on = NONE, onOn, onCross, busy, height = 288 }) {
   const [query, setQuery] = useState("");
   const [top, setTop] = useState(0);
   const [range, setRange] = useState(null); // null | "start" | the first row's uid
   const last = useRef(null);
   const box = useRef(null);
 
+  const tickable = (u) => !!onOff && (offered(u) || (!!onOn && askable(u)));
+  const ticked = (u) => (offered(u) ? !off.has(u.uid) : on.has(u.uid));
+
   // Open at the first chapter there is to download: an update adds a few rows below
   // hundreds already held. Only once, or a tick would move the list.
   useLayoutEffect(() => {
-    const i = units.findIndex(offered);
+    const i = units.some(offered) ? units.findIndex(offered) : units.findIndex(tickable);
     if (i > 0 && box.current) box.current.scrollTop = (i - 1) * ROW;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -44,26 +63,44 @@ export default function UnitPicker({ units, off, onOff, onCross, busy, height = 
     return q ? units.filter((u) => `${u.volume || ""} ${u.label}`.toLowerCase().includes(q)) : units;
   }, [units, query]);
   const can = useMemo(() => (onOff ? shown.filter(offered) : []), [shown, onOff]);
-  const picked = useMemo(() => units.reduce((n, u) => n + (offered(u) && !off.has(u.uid) ? 1 : 0), 0), [units, off]);
+  const picked = useMemo(() => chosen(units, off, on).length, [units, off, on]);
+  const extra = useMemo(() => shown.filter((u) => askable(u) && on.has(u.uid)).map((u) => u.uid), [shown, on]);
 
-  const tick = (uids, on) => {
+  // Offered chapters only.
+  const tick = (uids, yes) => {
     const next = new Set(off);
     for (const uid of uids) {
-      if (on) next.delete(uid);
+      if (yes) next.delete(uid);
       else next.add(uid);
     }
     onOff(next);
   };
+  const ask = (uids, yes) => {
+    const next = new Set(on);
+    for (const uid of uids) {
+      if (yes) next.add(uid);
+      else next.delete(uid);
+    }
+    onOn(next);
+  };
+  const clear = () => {
+    tick(can.map((u) => u.uid), false);
+    if (extra.length) ask(extra, false);
+  };
 
   const press = (u, shift) => {
-    if (!onOff || !offered(u)) return;
-    if (range === "start") {
+    if (!tickable(u)) return;
+    // Exactly the range stays: the usual wish is "only 400 to 450". None yet, or one whose
+    // first row is gone: this press is the first one.
+    const only = range && onlyBetween(units, range, u.uid);
+    if (range && !only) {
       setRange(u.uid);
-    } else if (range) {
-      // Exactly this range stays: the usual wish is "only 400 to 450".
-      const keep = new Set(between(units, range, u.uid));
-      onOff(new Set(units.filter((x) => offered(x) && !keep.has(x.uid)).map((x) => x.uid)));
+    } else if (only) {
+      onOff(only.off);
+      onOn?.(only.on);
       setRange(null);
+    } else if (!offered(u)) {
+      ask([u.uid], !on.has(u.uid));
     } else {
       const to = off.has(u.uid);
       tick(shift && last.current ? between(shown, last.current, u.uid) : [u.uid], to);
@@ -96,7 +133,7 @@ export default function UnitPicker({ units, off, onOff, onCross, busy, height = 
         <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" disabled={!can.length} onClick={() => tick(can.map((u) => u.uid), true)}>
           {query ? "Tick found" : "All"}
         </Button>
-        <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" disabled={!can.length} onClick={() => tick(can.map((u) => u.uid), false)}>
+        <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" disabled={!can.length && !extra.length} onClick={clear}>
           {query ? "Untick found" : "None"}
         </Button>
         <Button
@@ -129,21 +166,27 @@ export default function UnitPicker({ units, off, onOff, onCross, busy, height = 
                 style={{ position: "absolute", top: (first + i) * ROW, left: 0, right: 0 }}
                 className={cn(
                   "flex h-9 items-center gap-2 border-b border-border/40 px-2.5 text-xs",
-                  offered(u) ? "cursor-pointer hover:bg-accent/40" : "text-muted-foreground",
+                  tickable(u) && "cursor-pointer hover:bg-accent/40",
+                  !offered(u) && !(tickable(u) && ticked(u)) && "text-muted-foreground",
                   range === u.uid && "bg-primary/10"
                 )}
                 onClick={(e) => press(u, e.shiftKey)}
               >
                 {/* The whole row is the target; the box serves the keyboard and screen readers. */}
                 <span className="flex w-4 shrink-0" onClick={(e) => e.stopPropagation()}>
-                  {onOff && offered(u) && (
-                    <Checkbox checked={!off.has(u.uid)} aria-label={u.label} onCheckedChange={() => press(u, false)} />
+                  {tickable(u) && (
+                    <Checkbox
+                      checked={ticked(u)}
+                      aria-label={offered(u) || !tag ? u.label : `${u.label}, ${tag.text}`}
+                      onCheckedChange={() => press(u, false)}
+                    />
                   )}
                 </span>
-                <span className={cn("min-w-0 flex-1 truncate", u.ignored && crossable(u) && "line-through")} title={u.label}>
+                <span className={cn("min-w-[5.5rem] flex-1 truncate", u.ignored && crossable(u) && "line-through")} title={u.label}>
                   {u.volume && u.volume !== u.label ? `${u.volume} · ` : ""}{u.label}
                 </span>
-                {tag && <Badge variant={TONE[tag.tone]} className="shrink-0 text-[10px]">{tag.text}</Badge>}
+                {/* On a phone the tag gives way before the label's number does. */}
+                {tag && <Badge variant={TONE[tag.tone]} className="min-w-0 text-[10px]" title={tag.text}><span className="truncate">{tag.text}</span></Badge>}
                 {onCross && crossable(u) && (
                   <button
                     type="button"
